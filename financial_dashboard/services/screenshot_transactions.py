@@ -41,8 +41,12 @@ from financial_dashboard.services.assistant.contracts import (
     UpiParty,
 )
 from financial_dashboard.services.assistant.mutations import MutationRejected
+from financial_dashboard.services.categorization.engine import requeue_after_enrichment
 from financial_dashboard.services.categorization.manual import (
     assign_category_no_commit,
+)
+from financial_dashboard.services.categorization.self_transfer import (
+    apply_reference_self_transfer_rule,
 )
 from financial_dashboard.services.settings import (
     get_self_identifier_tokens,
@@ -50,12 +54,15 @@ from financial_dashboard.services.settings import (
     is_telegram_assistant_enabled,
     is_telegram_configured,
 )
+from financial_dashboard.services.statements.bank import is_placeholder_counterparty
+from financial_dashboard.services.statements.cc import takes_narration
 from financial_dashboard.services.transaction_attachments import (
     StoredAttachment,
     attach_downloaded_attachment,
     resolve_attachment_path,
 )
 from financial_dashboard.services.transactions import set_transaction_voided_no_commit
+from financial_dashboard.services.txn_merge import shortened_reference_match
 
 logger = logging.getLogger(__name__)
 
@@ -1005,6 +1012,94 @@ def _row_fields(read: ScreenshotTransaction, target: ScreenshotTarget) -> dict:
     }
 
 
+async def _categorize_attached_screenshot(
+    session: AsyncSession,
+    txn: Transaction,
+    action: ScreenshotTransactionConfirmation,
+    changed: list[str],
+) -> None:
+    """Apply the screenshot's transfer evidence or retry categorization.
+
+    Args:
+        session: The confirmation session.
+        txn: The transaction with the attachment.
+        action: The confirmed screenshot action.
+        changed: The names of the transaction details that changed.
+
+    Returns:
+        None.
+    """
+    if "reference_number" in changed:
+        await apply_reference_self_transfer_rule(session, txn)
+    if action.self_transfer or is_self_transfer(
+        action.read, get_self_identifier_tokens()
+    ):
+        if not txn.category or txn.category_method != "manual":
+            await assign_category_no_commit(
+                session, txn.id, "self_transfer", actor="screenshot"
+            )
+    elif changed:
+        await requeue_after_enrichment(session, txn)
+
+
+def _enrich_from_screenshot(txn: Transaction, read: ScreenshotTransaction) -> list[str]:
+    """Fill missing or less specific details with values from a screenshot.
+
+    Args:
+        txn: The stored duplicate transaction.
+        read: The fields read off the screenshot.
+
+    Returns:
+        The names of the transaction details that changed.
+    """
+    changed = []
+    reference = (txn.reference_number or "").strip()
+    if (
+        read.utr
+        and reference_form(read.utr) is not None
+        and (
+            not reference
+            or (
+                reference_form(reference) is None
+                and len(reference) < len(read.utr)
+                and shortened_reference_match(reference, read.utr)
+            )
+        )
+    ):
+        txn.reference_number = read.utr
+        changed.append("reference_number")
+
+    counterparty = (txn.counterparty or "").strip()
+    vpa = (read.vpa or "").strip()
+    if (
+        (incoming_counterparty := (read.counterparty or "").strip() or vpa)
+        and incoming_counterparty != counterparty
+        and (
+            is_placeholder_counterparty(counterparty)
+            or takes_narration(txn, incoming_counterparty)
+        )
+    ):
+        txn.counterparty = incoming_counterparty
+        changed.append("counterparty")
+    if vpa and not (txn.raw_description or "").strip():
+        txn.raw_description = vpa
+        changed.append("raw_description")
+    if (
+        read.occurred_at is not None
+        and read.occurred_at.date() == txn.transaction_date
+        and (txn.transaction_time is None or txn.transaction_time_is_received_time)
+    ):
+        txn.transaction_time = read.occurred_at.time()
+        txn.transaction_time_is_received_time = False
+        changed.append("transaction_time")
+    if not (txn.channel or "").strip():
+        txn.channel = read.channel
+        changed.append("channel")
+    if changed:
+        txn.enriched_at = datetime.datetime.now(datetime.UTC)
+    return changed
+
+
 async def save_screenshot_transaction(
     session: AsyncSession,
     action: ScreenshotTransactionConfirmation,
@@ -1050,6 +1145,9 @@ async def save_screenshot_transaction(
         await attach_downloaded_attachment(
             session, found.id, stored, interaction_id=interaction_id
         )
+        changed = _enrich_from_screenshot(found, read)
+        await session.flush()
+        await _categorize_attached_screenshot(session, found, action, changed)
         if found.voided:
             await set_transaction_voided_no_commit(session, found.id, False)
             return f"Attached the screenshot to #{found.id} and un-voided it."

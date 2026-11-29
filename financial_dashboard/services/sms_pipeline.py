@@ -155,7 +155,7 @@ async def _find_completion_primary(
     """
     from sqlalchemy import func as sa_func, select
 
-    from financial_dashboard.services.txn_merge import _shortened_reference_match
+    from financial_dashboard.services.txn_merge import shortened_reference_match
 
     reference = (txn_data.get("reference_number") or "").strip()
     channel = txn_data.get("channel")
@@ -186,7 +186,7 @@ async def _find_completion_primary(
         c
         for c in coarse
         if not (c.reference_number or "").strip()
-        or _shortened_reference_match(c.reference_number, reference)
+        or shortened_reference_match(c.reference_number, reference)
     ]
     if len(candidates) != 1:
         return CompletionMatch(None, len(candidates))

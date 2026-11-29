@@ -168,6 +168,7 @@ _GENERIC_COUNTERPARTIES = {"payment received", "payment successful", "payment do
 _MASK_ONLY_COUNTERPARTY = re.compile(
     r"(?:mobile|acct|account)?\s*x{3,}\d+", re.IGNORECASE
 )
+_CODED_COUNTERPARTY = re.compile(r"BIL\*(?:NEFT|RTGS|IMPS|UPI)\*[A-Z0-9]+", re.I)
 
 
 class BankStatementProcessingError(Exception):
@@ -951,14 +952,18 @@ def reconcile_bank_statement(
 def is_placeholder_counterparty(value: str) -> bool:
     """Say whether a stored counterparty names nobody.
 
-    An SMS alert often identifies the other party only by a mask, such as
-    "Mobile XXXXXXXXX006", or by a fixed phrase like "payment received". Both
-    carry no identity, so a real name from a statement must replace them.
+    Args:
+        value: The counterparty text.
+
+    Returns:
+        True for a mask, a generic phrase, or a coded transfer label.
     """
     cleaned = value.strip()
-    if cleaned.lower() in _GENERIC_COUNTERPARTIES:
-        return True
-    return bool(_MASK_ONLY_COUNTERPARTY.fullmatch(cleaned))
+    return (
+        cleaned.lower() in _GENERIC_COUNTERPARTIES
+        or _MASK_ONLY_COUNTERPARTY.fullmatch(cleaned) is not None
+        or _CODED_COUNTERPARTY.fullmatch(cleaned) is not None
+    )
 
 
 async def enrich_matched_transactions(recon: dict) -> int:
