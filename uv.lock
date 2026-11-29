@@ -48,7 +48,7 @@ wheels = [
 [[package]]
 name = "bank-email-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-email-parser#0c31378d90dc33b4eea9d0dfd9db300bb1efdfea" }
+source = { git = "https://github.com/akhilnarang/bank-email-parser#0de46db39933506ccf994b55fa8b667f7ed9d88d" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "pydantic" },
@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "bank-sms-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-sms-parser#f2f5f778eb1328fa976cb5b6d866980e75a085ae" }
+source = { git = "https://github.com/akhilnarang/bank-sms-parser#862f386e5a499f29364c51039b440c21efa53c8b" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
