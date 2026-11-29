@@ -41,7 +41,32 @@ Once running:
 | `POLL_FETCH_LIMIT_PER_RULE` | `50` | Max new emails fetched per rule per poll cycle |
 | `TELEGRAM_BOT_TOKEN` | (optional) | Telegram bot token for real-time transaction notifications |
 | `TELEGRAM_CHAT_ID` | (optional) | Telegram chat ID to send notifications to |
-| `MCP_TOKEN` | (empty) | Bearer token of the read-only MCP endpoint at `/api/mcp`. Empty turns the endpoint off. |
+
+## Authentication
+
+Every route needs a credential. Only the sign-in pages under `/auth/` and the files under `/static/` are open.
+
+- **Web UI: passkeys.** The browser signs in with a WebAuthn passkey and gets a session cookie. The session lasts 7 days, and each use extends it. A passkey works only on the host name it was added on (for example `dash.example`), and the page must be served over HTTPS or from `localhost`.
+- **Machine clients: API tokens.** A client sends `Authorization: Bearer fd_...`. A token can use every `/api/` route. `/api/mcp` takes a token only, never the session cookie. HTML pages do not take a token.
+- **Cross-site writes are refused.** A browser request that can change state must come from this site (`Sec-Fetch-Site`, or `Origin` matching `Host`).
+
+Add the first passkey from the server shell:
+
+```bash
+uv run python -m scripts.auth enroll        # prints a one-time code, valid 15 minutes
+```
+
+Open `/auth/enroll`, type the code, and follow the browser prompt. Do the same to recover if every passkey is lost. When you are signed in, **Settings → Passkeys → Add a passkey** needs no code.
+
+Make and revoke API tokens in **Settings → API tokens**, or from the shell:
+
+```bash
+uv run python -m scripts.auth token create "sms forwarder"   # prints the token once
+uv run python -m scripts.auth token list
+uv run python -m scripts.auth token revoke "sms forwarder"
+```
+
+The dashboard stores only the SHA-256 of each token. The old `AUTH_USERNAME`, `AUTH_PASSWORD` and `MCP_TOKEN` keys do nothing; startup logs a warning until you remove them from `.env`. **Settings → Passkeys → Sign out everywhere** ends every web session.
 
 ## Key Features
 
@@ -413,7 +438,7 @@ Reduced schema (source-less entries):
 - **Safe deep link.** The "Open Paisa" link is re-validated as `http`/`https` on every render, so a stored `javascript:` value can never produce a script `href`.
 - **Status is fetched client-side** so a down/slow Paisa never blocks a page render. The status badge is built via DOM APIs (`createElement`/`classList`/`replaceChildren` + a text node), never `innerHTML`, so a misconfigured or hostile upstream string in `mode`/`label`/`reason` cannot inject markup.
 - **Flash query values are URL-encoded** so spaces, `&`, `#`, or Unicode in an error/outcome flash can never corrupt the redirect `Location` header.
-- **Optional dashboard auth.** The web UI uses HTTP basic auth only when `AUTH_USERNAME`/`AUTH_PASSWORD` are set (off by default); otherwise run on a trusted network or behind a reverse proxy with auth.
+- **Dashboard auth.** Every dashboard route needs a passkey session or an API token. See [Authentication](#authentication).
 
 ### Synthetic data & contract probe
 
@@ -509,6 +534,11 @@ scripts/
 | `PersonIdentifier` | `person_identifiers` | A counterparty, VPA or phone that names a person in bank text; keyed by the normalized person name, not by receivable |
 | `ReceivableMatchPrompt` | `receivable_match_prompts` | One Telegram prompt per transaction that offers to link it to the open receivables it can pay |
 | `Setting` | `settings` | Small key/value store for app-level settings |
+| `ApiToken` | `api_tokens` | A named bearer token for a machine client; stores only the SHA-256 of the token |
+| `Passkey` | `passkeys` | A WebAuthn credential that can sign in to the web UI, with its public key, sign count and RP ID |
+| `WebSession` | `web_sessions` | A signed-in browser; stores the SHA-256 of the cookie and a sliding expiry |
+| `EnrollmentCode` | `enrollment_codes` | A one-time code from `scripts.auth enroll` that lets a browser add a passkey |
+| `SpentChallenge` | `spent_challenges` | A WebAuthn challenge that a valid passkey has signed; its unique key refuses a replay. A challenge carries its own kind and expiry under an HMAC, so starting a ceremony writes nothing |
 | `ExtensionRun` | `extension_runs` | Audit/state row for a single extension operation (probe/generate/sync, manual or automatic); generic over `extension_id`, stores no credentials and never duplicates financial rows |
 | `ExtensionSyncState` | `extension_sync_state` | Per-extension current sync-state singleton (Paisa today): trigger-bumped `desired_revision` vs coordinator-advanced `applied_revision`, dirty window, published/remote/healthy hashes, retry backoff, diagnosis state, one-shot force-reload flag, and a single-flight lease. Exactly one row per extension; never stores credentials or duplicates financial rows |
 
@@ -840,6 +870,44 @@ erDiagram
         datetime resolved_at
     }
 
+    API_TOKENS {
+        int id PK
+        string name UK
+        string token_hash UK
+        datetime created_at
+        datetime last_used_at
+    }
+
+    PASSKEYS {
+        int id PK
+        string name
+        string credential_id UK
+        string public_key
+        int sign_count
+        string rp_id
+        datetime created_at
+        datetime last_used_at
+    }
+
+    WEB_SESSIONS {
+        int id PK
+        string token_hash UK
+        datetime created_at
+        datetime expires_at
+    }
+
+    ENROLLMENT_CODES {
+        int id PK
+        string code_hash UK
+        datetime expires_at
+    }
+
+    SPENT_CHALLENGES {
+        int id PK
+        string challenge UK
+        datetime expires_at
+    }
+
     TELEGRAM_CONVERSATIONS {
         int id PK
         int chat_id
@@ -1006,6 +1074,7 @@ Relationship notes:
 - `transactions.account_id` and `transactions.card_id` are the canonical account/card links after the linker runs; `card_mask` and `account_mask` remain as parser-derived denormalized hints.
 - `balance_snapshots.portfolio_key` is a CAS forward-fill key for investment rows, not a foreign key. Parser/linker hints such as `card_mask` and `account_mask` remain denormalized text.
 - `settings` is intentionally standalone and has no foreign-key links.
+- `api_tokens`, `passkeys`, `web_sessions`, `enrollment_codes` and `spent_challenges` are standalone. The app has one user, so no row names a user.
 - `person_identifiers` is standalone: `person` matches `receivables.person` after lowercasing and collapsing spaces, not by foreign key. `receivable_match_prompts.candidate_ids` lists receivable ids as JSON, not as foreign keys.
 - `extension_runs` is intentionally standalone: `extension_id` is a free-form string matching a registered extension manifest id (today only `paisa`), not a foreign key. It records what an extension did (operation/status/outcome/counts/hashes) and never stores credentials or duplicates financial rows.
 - `extension_sync_state` is likewise a standalone singleton keyed by `extension_id` (a free-form string, today only `paisa`), not a foreign key. It records where each extension's reconciled state is *right now* (desired vs applied revision, dirty window, hashes, retry backoff, diagnosis, lease) — exactly one row per extension, never growing with operation count. `extension_runs` is the per-operation audit log; this row is the per-extension current state.
@@ -1035,6 +1104,7 @@ Relationship notes:
 - `(receivable_id, transaction_id)` is unique on `receivable_links`, and `role` is `charge` or `payment`. For a receivable the charge is a debit and the payment a credit; a payable flips both. A partial unique index on `transaction_id` where `role = 'payment'` lets a payment row pay one receivable only, so its money counts once. A merge moves a deleted row's links to the keeper and drops a link the keeper already has (or a payment link when the keeper already pays a receivable); a plain delete drops them.
 - `(person, kind, value)` is unique on `person_identifiers`, and `kind` is `counterparty`, `vpa` or `phone`. A counterparty value keeps only alphanumerics (4+); a VPA is lowercase `name@handle`; a phone is a 10-digit mobile number.
 - `receivable_match_prompts.transaction_id` is unique, so a row is prompted once. `status` is `pending`, `linked` or `dismissed`; a tap acts only on a `pending` prompt. A merge or delete of the row removes its prompt and cancels its unsent message. The prompt's outbox row is owned by an `audit_interactions` row with `trigger = receivable_match`.
+- `api_tokens.name`, `api_tokens.token_hash`, `passkeys.credential_id`, `web_sessions.token_hash` and `enrollment_codes.code_hash` are unique. A token, cookie or code is looked up by its hash only. An enrollment code is deleted when it adds a passkey. A WebAuthn challenge holds its kind (`enroll` or `login`), the enrollment code id and a 5-minute expiry, signed with an HMAC key that lives in process memory. A restart cancels a ceremony in flight. `spent_challenges` gets a row only after a passkey signs. A row is deleted 5 minutes after its challenge expires, so a replay that passed the expiry check just in time still finds it.
 - `(portfolio_key, statement_date)` is unique on `cas_uploads` so re-importing the same CAS period replaces the prior upload.
 - `investment_lots` carries a natural unique key `(cas_upload_id, source_ref, instrument_id, acquired_on, reference, source_occurrence)`. `source_occurrence` preserves genuine multiplicity inside one source statement, while idempotent normalization cannot insert the same occurrence twice. Rows repeated by overlapping CAS periods remain attached to every contributing upload; the investment service exposes a deterministic canonical multiset keyed by portfolio/source transaction identity/instrument/date/reference/quantity/cost and retains all contributing upload provenance. A lot is only created when the source states quantity, per-unit cost, cost basis, currency and acquisition date explicitly and consistently (`quantity * unit_cost == cost_basis` to the penny); value-only holdings and demat movements (CAS prints no cost) are excluded and reported as diagnostics, never fabricated into a lot. Acquisition cost facts are never derived from a current NAV/value. Current valuation facts are read separately from the latest statement per portfolio and preserve demat-account/folio identity even when the same ISIN is held in several sources. These rows are **not** consumed by the Paisa projection, which represents CAS as an aggregate valuation only; they remain available to the dashboard and to a future cost-basis feature.
 - `snapshot_holdings` has nullable investment-detail columns (`instrument_id`, `quantity`, `unit_price`, `currency`, `cost_basis`, `acquired_on`). CAS ingestion still aggregates holdings by asset class for the net-worth breakdown, so these stay NULL on those rows; they are populated only when a holding represents a single instrument the CAS explicitly priced.
@@ -1122,7 +1192,7 @@ uv run python scripts/seed.py
 | `PATCH` | `/api/receivables/{id}` | Change `amount`, `note`, `status`, or `person` |
 | `POST`/`DELETE` | `/api/receivables/{id}/links[/{transaction_id}]` | Link a row with a `role`, or unlink it |
 | `GET`/`POST` | `/api/receivables/identifiers` | List person identifiers, or store one (`person`, `kind` = `counterparty`/`vpa`/`phone`, `value`) |
-| `POST` | `/api/mcp` | Read-only MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs `Authorization: Bearer $MCP_TOKEN` and no `Origin`; skips Basic auth. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`) and reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`) |
+| `POST` | `/api/mcp` | Read-only MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`) and reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`) |
 
 The full Paisa JSON surface (`/accounts`, `/probe`, `/preview`, `/generate`, `/sync`) is documented in [Extensions → Routes](#routes).
 

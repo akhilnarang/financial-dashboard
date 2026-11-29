@@ -21,6 +21,7 @@ from financial_dashboard.db.active_statement import set_active_statement
 from financial_dashboard.db.init_db import init_db as _init_db
 from financial_dashboard.db.models import (
     Account,
+    ApiToken,
     AuditAction,
     AuditInteraction,
     BankStatementUpload,
@@ -30,6 +31,7 @@ from financial_dashboard.db.models import (
     CasUpload,
     Email,
     EmailSource,
+    EnrollmentCode,
     ExtensionRun,
     ExtensionSyncState,
     FetchRule,
@@ -37,6 +39,7 @@ from financial_dashboard.db.models import (
     ManualItem,
     MerchantRule,
     CategoryReviewDecision,
+    Passkey,
     PersonIdentifier,
     Receivable,
     ReceivableLink,
@@ -44,11 +47,13 @@ from financial_dashboard.db.models import (
     Setting,
     SmsMessage,
     SnapshotHolding,
+    SpentChallenge,
     StatementUpload,
     TelegramConversation,
     TelegramMessageContext,
     TelegramOutboundDelivery,
     Transaction,
+    WebSession,
 )
 
 engine = create_async_engine(settings.db_url, echo=False)
@@ -122,6 +127,7 @@ async def init_db() -> None:
 
 __all__ = [
     "Account",
+    "ApiToken",
     "AuditAction",
     "AuditInteraction",
     "AsyncSession",
@@ -134,6 +140,7 @@ __all__ = [
     "Email",
     "EmailKind",
     "EmailSource",
+    "EnrollmentCode",
     "ExtensionRun",
     "ExtensionSyncState",
     "FetchRule",
@@ -143,6 +150,7 @@ __all__ = [
     "ManualKind",
     "MerchantRule",
     "CategoryReviewDecision",
+    "Passkey",
     "PaymentStatus",
     "PersonIdentifier",
     "Receivable",
@@ -154,11 +162,13 @@ __all__ = [
     "SnapshotHolding",
     "SnapshotKind",
     "SnapshotSource",
+    "SpentChallenge",
     "StatementUpload",
     "TelegramConversation",
     "TelegramMessageContext",
     "TelegramOutboundDelivery",
     "Transaction",
+    "WebSession",
     "async_session",
     "engine",
     "init_db",

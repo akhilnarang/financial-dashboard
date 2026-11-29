@@ -22,7 +22,6 @@ Set this to true to downgrade that fatal refusal to a warning (e.g. for a
 throwaway/dev DB you don't mind re-entering secrets in).
 """
 
-from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,26 +55,20 @@ class Settings(BaseSettings):
     # encrypted data from a fatal SystemExit to a warning. See module docstring.
     allow_ephemeral_master_key: bool = False
 
-    # HTTP Basic Auth — both must be set to enable, or both unset to disable.
+    # Removed settings. They are still accepted so an old .env does not stop
+    # startup, but they do nothing.
     auth_username: str = ""
-    auth_password: SecretStr = SecretStr("")
-
-    # Bearer token of the MCP endpoint at /api/mcp. Empty turns the endpoint off.
-    mcp_token: SecretStr = SecretStr("")
-
-    @model_validator(mode="after")
-    def _validate_auth_pair(self):
-        has_user = bool(self.auth_username)
-        has_pass = bool(self.auth_password.get_secret_value())
-        if has_user != has_pass:
-            raise ValueError(
-                "AUTH_USERNAME and AUTH_PASSWORD must both be set or both be empty."
-            )
-        return self
+    auth_password: str = ""
+    mcp_token: str = ""
 
     @property
-    def auth_enabled(self) -> bool:
-        return bool(self.auth_username)
+    def removed_keys_set(self) -> list[str]:
+        """Return the names of the removed settings that the .env still sets."""
+        return [
+            name.upper()
+            for name in ("auth_username", "auth_password", "mcp_token")
+            if getattr(self, name)
+        ]
 
 
 settings = Settings()

@@ -9,7 +9,6 @@ All values here are fully synthetic.
 """
 
 import pytest
-from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import financial_dashboard.services.settings as settings_mod
@@ -28,8 +27,6 @@ def _settings(*, master_key: str = "", allow_ephemeral: bool = False) -> Setting
     return Settings(
         email_source_master_key=master_key,
         allow_ephemeral_master_key=allow_ephemeral,
-        auth_username="",
-        auth_password=SecretStr(""),
     )
 
 

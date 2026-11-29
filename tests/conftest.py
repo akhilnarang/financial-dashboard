@@ -19,6 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 import financial_dashboard
 from financial_dashboard.api import get_router as get_api_router
+from financial_dashboard.core.auth import SESSION_COOKIE, start_web_session
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.db.models import Account, Base
 from financial_dashboard.services.extensions import bootstrap_extensions
@@ -107,6 +108,13 @@ async def bank_account(session: AsyncSession) -> int:
 async def card_account(session: AsyncSession) -> int:
     """A credit-card account: its rows are out of every bank-scoped figure."""
     return await ensure_account(session, CARD_ACCOUNT_ID, "credit_card")
+
+
+async def signed_in_headers(session: AsyncSession) -> dict[str, str]:
+    """Sign a browser in and return the headers of a same-origin request."""
+    cookie = await start_web_session(session)
+    await session.commit()
+    return {"Cookie": f"{SESSION_COOKIE}={cookie}", "Origin": "http://test"}
 
 
 _schema_template: sqlite3.Connection | None = None

@@ -2,10 +2,7 @@ import json
 from importlib import metadata as importlib_metadata
 
 import pytest
-from pydantic import SecretStr
 
-from financial_dashboard.config import Settings
-from financial_dashboard.core import security
 from financial_dashboard.db.models import Setting
 from financial_dashboard.services import system as system_service
 from financial_dashboard.services import system_metadata
@@ -24,13 +21,7 @@ class _FakeDistribution:
         return json.dumps(self._direct_url_payload)
 
 
-def _make_settings(username: str = "", password: str = "") -> Settings:
-    return Settings(auth_username=username, auth_password=SecretStr(password))
-
-
 async def test_system_info_success_shape_and_redaction(client, session, monkeypatch):
-    monkeypatch.setattr(security, "settings", _make_settings())
-
     session.add(Setting(key="migrations.zeta", value="1"))
     session.add(Setting(key="migrations.alpha", value="1"))
     session.add(
@@ -135,8 +126,6 @@ async def test_system_info_success_shape_and_redaction(client, session, monkeypa
 async def test_system_info_falls_back_to_unknown_metadata(
     client, monkeypatch, tmp_path
 ):
-    monkeypatch.setattr(security, "settings", _make_settings())
-
     for env_key in system_metadata.REVISION_ENV_KEYS:
         monkeypatch.delenv(env_key, raising=False)
 

@@ -2,24 +2,14 @@ import json
 
 import pytest
 
-from financial_dashboard.config import settings
 from financial_dashboard.db import Receivable, Transaction
 from financial_dashboard.services import settings as settings_service
-
-TOKEN = "test-mcp-token"
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
-
-
-@pytest.fixture
-def mcp_token(monkeypatch):
-    monkeypatch.setattr(settings, "mcp_token", type(settings.mcp_token)(TOKEN))
 
 
 async def rpc(client, method, params=None, request_id=1):
     """Send one JSON-RPC request to the MCP endpoint and return the reply body."""
     response = await client.post(
         "/api/mcp",
-        headers=AUTH,
         json={
             "jsonrpc": "2.0",
             "id": request_id,
@@ -33,9 +23,7 @@ async def rpc(client, method, params=None, request_id=1):
 
 
 @pytest.mark.anyio
-async def test_mcp_client_reads_rows_and_reports(
-    client, session, mcp_token, monkeypatch
-):
+async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     monkeypatch.setitem(
         settings_service._cache, "categorization.hidden_identifiers", "Holder"
     )
@@ -61,7 +49,6 @@ async def test_mcp_client_reads_rows_and_reports(
     # A notification gets no reply body.
     notified = await client.post(
         "/api/mcp",
-        headers=AUTH,
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
     assert notified.status_code == 202
@@ -126,33 +113,20 @@ async def test_mcp_client_reads_rows_and_reports(
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):
         refused = await client.post(
             "/api/mcp",
-            headers={**AUTH, "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
             content=body if isinstance(body, str) else json.dumps(body),
         )
         assert refused.status_code == 400
-    stream = await client.get("/api/mcp", headers=AUTH)
+    stream = await client.get("/api/mcp")
     assert (stream.status_code, stream.headers["allow"]) == (405, "POST")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("headers", "token", "status"),
-    [
-        ({}, TOKEN, 401),
-        ({"Authorization": "Bearer wrong"}, TOKEN, 401),
-        ({**AUTH, "Origin": "http://evil.example"}, TOKEN, 403),
-        (AUTH, "", 404),
-    ],
-)
-async def test_mcp_refuses_requests_without_its_token(
-    client, monkeypatch, headers, token, status
-):
-    monkeypatch.setattr(settings, "mcp_token", type(settings.mcp_token)(token))
-
+async def test_mcp_refuses_a_browser_origin(client):
     response = await client.post(
         "/api/mcp",
-        headers=headers,
+        headers={"Origin": "http://evil.example"},
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
 
-    assert response.status_code == status
+    assert response.status_code == 403
