@@ -94,8 +94,10 @@ async def create_api_token(session: AsyncSession, name: str) -> CreatedToken | N
         name: A unique, user-chosen name, such as "sms forwarder".
 
     Returns:
-        The row and the plain token, or None when the name is taken.
+        The row and the plain token, or None when the name is empty or taken.
     """
+    if not (name := name.strip()):
+        return None
     token = new_api_token()
     row = ApiToken(name=name, token_hash=hash_secret(token))
     session.add(row)
@@ -200,12 +202,20 @@ def relying_party(origin: str | None, host: str | None) -> RelyingParty | None:
         host: The ``Host`` header.
 
     Returns:
-        The relying party, or None when the origin is missing or foreign.
+        The relying party, or None when either header is missing, the origin
+        is not a bare http(s) origin, or it names another host.
     """
-    if origin is None:
+    if origin is None or not host:
         return None
     parts = urlsplit(origin)
-    if parts.hostname is None or (host is not None and parts.netloc != host):
+    if (
+        parts.scheme not in ("http", "https")
+        or parts.hostname is None
+        or parts.path
+        or parts.query
+        or parts.fragment
+        or parts.netloc != host
+    ):
         return None
     return RelyingParty(origin, parts.hostname)
 
@@ -283,6 +293,8 @@ async def finish_enrollment(
     Returns:
         True when the passkey was stored.
     """
+    if not (name := name.strip()):
+        return False
     if (opened := _open_challenge(challenge_cookie, "enroll")) is None:
         return False
     if not signed_in and opened.enrollment_id is None:

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from financial_dashboard.core.auth import LOGIN_PATH, SESSION_COOKIE
 from financial_dashboard.core.deps import AsyncSessionDep, get_session
 from financial_dashboard.core.templating import get_templates
-from financial_dashboard.schemas.common import DatabaseId
+from financial_dashboard.schemas.common import DatabaseId, ItemName
 from financial_dashboard.services.auth import (
     create_api_token,
     delete_passkey,
@@ -84,10 +84,10 @@ async def save_settings_route(
 async def create_token_route(
     request: FastAPIRequest,
     session: AsyncSessionDep,
-    name: Annotated[str, Form(min_length=1, max_length=100)],
+    name: Annotated[ItemName, Form()],
 ):
     """Make an API token and show it once. The page is never cached."""
-    if (created := await create_api_token(session, name.strip())) is None:
+    if (created := await create_api_token(session, name)) is None:
         return templates.TemplateResponse(
             request,
             "settings.html",

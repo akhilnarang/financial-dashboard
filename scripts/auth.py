@@ -53,7 +53,7 @@ async def _main(args: argparse.Namespace) -> int:
                 print("Open /auth/enroll on the dashboard and type the code.")
             case "token", "create":
                 if (created := await create_api_token(session, args.name)) is None:
-                    print(f"A token named {args.name!r} exists.")
+                    print(f"The name {args.name!r} is empty or in use.")
                     return 1
                 print(created.token)
             case "token", "list":

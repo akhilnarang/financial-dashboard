@@ -149,6 +149,9 @@ async def test_api_takes_a_live_token_and_refuses_every_other_credential(
     basic = {"Authorization": "Basic " + base64.b64encode(b"admin:pass").decode()}
 
     allowed = await auth_client.get("/api/accounts", headers=bearer)
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    mcp = await auth_client.post("/api/mcp", headers=bearer, json=ping)
+    mcp_missing = await auth_client.post("/api/mcp", json=ping)
     missing = await auth_client.get("/api/accounts")
     old_basic = await auth_client.get("/api/accounts", headers=basic)
     docs = await auth_client.get("/openapi.json")
@@ -157,6 +160,7 @@ async def test_api_takes_a_live_token_and_refuses_every_other_credential(
     revoked = await auth_client.get("/api/accounts", headers=bearer)
 
     assert allowed.status_code == 200
+    assert (mcp.status_code, mcp_missing.status_code) == (200, 401)
     assert created.row.last_used_at is not None
     assert (missing.status_code, missing.headers["www-authenticate"]) == (401, "Bearer")
     assert old_basic.status_code == 401
@@ -198,8 +202,14 @@ async def test_web_session_opens_pages_and_refuses_cross_site_writes(
         data={"name": "evil"},
         headers={**cookie, "Sec-Fetch-Site": "cross-site"},
     )
+    blank = await auth_client.post(
+        "/settings/tokens", data={"name": "   "}, headers={**cookie, **SAME_ORIGIN}
+    )
     minted = await auth_client.post(
         "/settings/tokens", data={"name": "scripts"}, headers={**cookie, **SAME_ORIGIN}
+    )
+    login_page = await auth_client.get(
+        "/auth/login", params={"next": "/\t/evil.example"}
     )
 
     assert anonymous.status_code == 303
@@ -208,6 +218,8 @@ async def test_web_session_opens_pages_and_refuses_cross_site_writes(
     assert page.status_code == 200
     assert mcp.status_code == 401
     assert cross_site.status_code == 403
+    assert blank.status_code == 422
+    assert 'data-next="/"' in login_page.text
     assert minted.status_code == 200
     assert minted.headers["cache-control"] == "no-store"
     names = {
@@ -237,6 +249,8 @@ async def test_web_session_slides_forward_until_it_expires(auth_client, session)
     assert kept.status_code == 200
     assert extended > datetime.timedelta(days=6)
     assert expired.status_code == 303
+    await signed_in_headers(session)
+    assert len((await session.scalars(select(WebSession))).all()) == 1
 
 
 async def _ceremony(client: AsyncClient, path: str, body: dict) -> tuple[dict, str]:
@@ -254,6 +268,10 @@ async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
     code = await create_enrollment_code(session)
     wrong_code = await auth_client.post(
         "/auth/enroll/options", json={"code": "wrong"}, headers=SAME_ORIGIN
+    )
+    odd_origin = await auth_client.post(
+        "/auth/login/options",
+        headers={"Sec-Fetch-Site": "same-origin", "Origin": "ftp://test"},
     )
 
     options, challenge = await _ceremony(
@@ -328,6 +346,7 @@ async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
     spent_rows = len((await session.scalars(select(SpentChallenge))).all())
 
     assert wrong_code.status_code == 403
+    assert odd_origin.status_code == 403
     assert enrolled.status_code == 200
     assert "fd_session" in enrolled.cookies
     assert spent.status_code == 403

@@ -5,6 +5,7 @@ route that needs one checks it here.
 """
 
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -19,6 +20,7 @@ from financial_dashboard.core.auth import (
 )
 from financial_dashboard.core.deps import AsyncSessionDep
 from financial_dashboard.core.templating import get_templates
+from financial_dashboard.schemas.common import ItemName
 from financial_dashboard.services.auth import (
     CHALLENGE_COOKIE,
     CHALLENGE_TTL_SECONDS,
@@ -101,7 +103,7 @@ async def enroll_verify(
     request: Request,
     session: AsyncSessionDep,
     credential: Annotated[dict[str, JsonValue], Body()],
-    name: Annotated[str, Body(min_length=1, max_length=100)],
+    name: Annotated[ItemName, Body()],
 ) -> Response:
     """Store the new passkey. A browser that was not signed in is signed in now."""
     rp = _rp(request)
@@ -111,7 +113,7 @@ async def enroll_verify(
         rp,
         request.cookies.get(CHALLENGE_COOKIE),
         credential,
-        name.strip(),
+        name,
         signed_in,
     ):
         return _refused()
@@ -161,7 +163,20 @@ def _refused() -> Response:
 
 
 def _safe_next(target: str) -> str:
-    """Keep a redirect target on this site. Refuse ``//host`` and full URLs."""
-    if not target.startswith("/") or target.startswith("//") or "\\" in target:
+    """Keep a redirect target on this site.
+
+    A browser drops tabs and newlines from a URL, so ``/\t/evil.example``
+    becomes ``//evil.example``. Control characters and backslashes are
+    refused for that reason.
+    """
+    parts = urlsplit(target)
+    if (
+        not target.startswith("/")
+        or target.startswith("//")
+        or "\\" in target
+        or any(ord(c) < 32 or ord(c) == 127 for c in target)
+        or parts.scheme
+        or parts.netloc
+    ):
         return "/"
     return target

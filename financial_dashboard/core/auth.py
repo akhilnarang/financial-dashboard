@@ -12,7 +12,7 @@ import re
 import secrets
 from urllib.parse import quote, urlsplit
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
@@ -143,7 +143,7 @@ async def web_session_is_valid(session: AsyncSession, cookie: str | None) -> boo
 
 
 async def start_web_session(session: AsyncSession) -> str:
-    """Add a web session row and return the cookie value for it.
+    """Add a web session row, drop expired ones, and return the new cookie.
 
     Args:
         session: The request session. The caller commits.
@@ -151,9 +151,11 @@ async def start_web_session(session: AsyncSession) -> str:
     Returns:
         The random cookie value. Only its hash is stored.
     """
+    now = utc_now()
+    await session.execute(delete(WebSession).where(WebSession.expires_at <= now))
     cookie = secrets.token_urlsafe(32)
     session.add(
-        WebSession(token_hash=hash_secret(cookie), expires_at=utc_now() + SESSION_TTL)
+        WebSession(token_hash=hash_secret(cookie), expires_at=now + SESSION_TTL)
     )
     return cookie
 
