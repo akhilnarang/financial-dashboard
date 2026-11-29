@@ -481,6 +481,17 @@
         .detail-grid dt, .audit-action-grid dt { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.55; margin: 0; }
         .detail-grid dd { margin: 0.15rem 0 0 0; font-size: 0.92rem; }
         .detail-grid dd:empty::after { content: "\2014"; opacity: 0.35; }
+        .auth-card { max-width: 24rem; margin: 4rem auto; padding: 2rem; border: 1px solid var(--border-light); border-radius: 12px; }
+        .auth-card h2 { font-size: 1.4rem; margin: 0 0 0.35rem; }
+        .auth-card .auth-lead { margin: 0 0 1.5rem; opacity: 0.65; font-size: 0.9rem; }
+        .auth-card form { display: grid; gap: 1.1rem; margin: 0; }
+        .auth-card label { display: grid; gap: 0.4rem; margin: 0; font-weight: 600; font-size: 0.88rem; }
+        .auth-card label input { margin: 0; font-weight: 400; }
+        .auth-card .auth-hint { font-weight: 400; font-size: 0.78rem; opacity: 0.6; line-height: 1.4; }
+        .auth-card button[type=submit] { width: 100%; margin: 0.25rem 0 0; }
+        .auth-card [data-status] { margin: 0; font-size: 0.85rem; color: var(--clr-debit); }
+        .auth-card [data-status]:empty { display: none; }
+        .auth-card .auth-foot { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--border-light); font-size: 0.8rem; opacity: 0.6; }
         .audit-card { background: var(--surface-muted); border: 1px solid var(--border-light); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
         .audit-section-title { font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.65; margin: 1.5rem 0 0.6rem 0; }
         .audit-prose { white-space: pre-wrap; word-break: break-word; background: var(--surface-muted); border: 1px solid var(--border-light); padding: 0.85rem 1rem; border-radius: 8px; font-size: 0.9rem; line-height: 1.5; }
