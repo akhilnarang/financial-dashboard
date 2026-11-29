@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}New API token - Ledger{% endblock %}
+{% block content %}
+<article class="card" style="max-width: 40rem;">
+    <h2 style="margin-top: 0;">New API token: {{ name }}</h2>
+    <p>Copy the token now. This page shows it once. The dashboard keeps only a hash.</p>
+    <div style="display: flex; gap: 0.5rem;">
+        <input type="text" id="new-token" value="{{ token }}" readonly style="flex: 1; font-family: var(--font-mono, monospace);">
+        <button type="button" id="copy-token">Copy</button>
+    </div>
+    <p class="text-sm text-muted">Send it as <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+    <a href="/settings#api-tokens" role="button" class="outline">Back to settings</a>
+</article>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById('copy-token').addEventListener('click', async function() {
+    await navigator.clipboard.writeText(document.getElementById('new-token').value);
+    this.textContent = 'Copied';
+});
+</script>
+{% endblock %}

@@ -26,6 +26,7 @@ dependencies = [
     "python-dateutil>=2.9.0.post0",
     "google-genai>=1.75,<3",
     "openai>=1.109,<4",
+    "webauthn>=3.0.1,<4",
 ]
 
 [build-system]

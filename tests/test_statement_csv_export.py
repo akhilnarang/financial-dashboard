@@ -10,7 +10,7 @@ from financial_dashboard.main import create_app
 import financial_dashboard.core.deps as core_deps
 from financial_dashboard.db import Account, StatementUpload
 from financial_dashboard.web import statements as statement_routes
-from tests.conftest import new_test_engine
+from tests.conftest import new_test_engine, signed_in_headers
 
 
 @pytest.fixture
@@ -65,11 +65,14 @@ async def _seed_upload(
         return upload.id, account.id, pdf_path
 
 
-def _client():
+async def _client(session_factory) -> AsyncClient:
+    async with session_factory() as session:
+        headers = await signed_in_headers(session)
     return AsyncClient(
         transport=ASGITransport(app=create_app()),
         base_url="http://test",
         follow_redirects=False,
+        headers=headers,
     )
 
 
@@ -102,7 +105,7 @@ async def test_statement_csv_download_returns_cc_parser_csv_bytes(
         raising=False,
     )
 
-    async with _client() as client:
+    async with await _client(session_factory) as client:
         response = await client.get(f"/statements/{upload_id}/csv")
 
     assert response.status_code == 200
@@ -133,7 +136,7 @@ async def test_statement_csv_download_rejects_missing_pdf(session_factory, tmp_p
         file_path=str(tmp_path / "missing.pdf"),
     )
 
-    async with _client() as client:
+    async with await _client(session_factory) as client:
         response = await client.get(f"/statements/{upload_id}/csv")
 
     assert response.status_code == 303
@@ -153,7 +156,7 @@ async def test_statement_csv_download_parse_error_redirects(
 
     monkeypatch.setattr(statement_routes, "parse_statement", fake_parse_statement)
 
-    async with _client() as client:
+    async with await _client(session_factory) as client:
         response = await client.get(f"/statements/{upload_id}/csv")
 
     assert response.status_code == 303
@@ -186,7 +189,7 @@ async def test_statement_csv_download_ignores_bad_saved_password(
         raising=False,
     )
 
-    async with _client() as client:
+    async with await _client(session_factory) as client:
         response = await client.get(f"/statements/{upload_id}/csv")
 
     assert response.status_code == 200

@@ -527,6 +527,7 @@
 <body>
     <header class="app-header">
         <h1 class="app-title"><a href="/">Ledger</a></h1>
+        {% if not hide_nav %}
         <nav class="app-nav">
             <a href="/" {% if active_page == "dashboard" %}aria-current="page"{% endif %}>Dashboard</a>
             <a href="/transactions" {% if active_page == "transactions" %}aria-current="page"{% endif %}>Transactions</a>
@@ -542,7 +543,11 @@
             <a href="/rules" {% if active_page == "rules" %}aria-current="page"{% endif %}>Rules</a>
             <a href="/extensions" {% if active_page == "extensions" %}aria-current="page"{% endif %}>Extensions</a>
             <a href="/settings" {% if active_page == "settings" %}aria-current="page"{% endif %}>Settings</a>
+            <form method="post" action="/auth/logout" style="display: inline; margin: 0;">
+                <button type="submit" class="outline small">Sign out</button>
+            </form>
         </nav>
+        {% endif %}
     </header>
 
     <main>

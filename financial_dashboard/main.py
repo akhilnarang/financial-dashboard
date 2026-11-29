@@ -3,12 +3,13 @@
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from financial_dashboard.api import get_router as get_api_router
 from financial_dashboard.config import settings
-from financial_dashboard.core.deps import verify_credentials
+from financial_dashboard.core import deps
+from financial_dashboard.core.auth import AuthMiddleware
 from financial_dashboard.db import async_session, engine, init_db
 from financial_dashboard.services.extensions import bootstrap_extensions
 from financial_dashboard.services.fetch import FetchService
@@ -61,10 +62,11 @@ async def lifespan(app: FastAPI):
     await app.state.extension_manager.startup_all()
     await fetch_service.start_poll_loop()
 
-    if not settings.auth_enabled:
+    if removed := settings.removed_keys_set:
         logger.warning(
-            "No AUTH_USERNAME/AUTH_PASSWORD set — running without authentication. "
-            "Only run on a trusted network or behind a reverse proxy with auth."
+            "%s do nothing now. Remove them from .env. "
+            "Use passkeys for the web and API tokens for clients.",
+            ", ".join(removed),
         )
 
     yield
@@ -76,11 +78,8 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(
-        title="Ledger",
-        lifespan=lifespan,
-        dependencies=[Depends(verify_credentials)],
-    )
+    app = FastAPI(title="Ledger", lifespan=lifespan)
+    app.add_middleware(AuthMiddleware, session_factory=deps.async_session)
     app.mount(
         "/static",
         StaticFiles(directory=Path(__file__).resolve().parent / "static"),

@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Sign in - Ledger{% endblock %}
+{% block content %}
+<article class="card" style="max-width: 26rem; margin: 3rem auto;">
+    <h2 style="margin-top: 0;">Sign in</h2>
+    <form data-passkey="login" data-next="{{ next }}">
+        <button type="submit">Sign in with a passkey</button>
+        <p class="text-sm" data-status role="status" style="color: var(--clr-debit);"></p>
+    </form>
+    <p class="text-sm text-muted">No passkey yet? Run <code>uv run python -m scripts.auth enroll</code> on the server, then open <a href="/auth/enroll">Add a passkey</a>.</p>
+</article>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/passkey.js"></script>
+{% endblock %}

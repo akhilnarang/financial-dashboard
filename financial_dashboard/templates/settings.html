@@ -154,6 +154,69 @@
     </div>
 </form>
 
+<section id="api-tokens" style="margin: 2rem 0 1.5rem;">
+    <h3 style="font-size: 1rem; margin-bottom: 0.75rem;">API tokens</h3>
+    <article class="card" style="margin-bottom: 0;">
+        <p class="text-sm text-muted" style="margin-top: 0;">A machine client, such as the SMS forwarder or an MCP client, sends <code>Authorization: Bearer &lt;token&gt;</code>. A token can use every <code>/api/</code> route.</p>
+        {% if token_error %}<p style="color: var(--clr-debit);">{{ token_error }}</p>{% endif %}
+        {% if api_tokens %}
+        <table>
+            <thead><tr><th>Name</th><th>Made (UTC)</th><th>Last used (UTC)</th><th></th></tr></thead>
+            <tbody>
+            {% for t in api_tokens %}
+            <tr>
+                <td>{{ t.name }}</td>
+                <td class="text-sm">{{ t.created_at.strftime('%d %b %Y %H:%M') }}</td>
+                <td class="text-sm">{{ t.last_used_at.strftime('%d %b %Y %H:%M') if t.last_used_at else 'Never' }}</td>
+                <td>
+                    <form method="post" action="/settings/tokens/{{ t.id }}/revoke" style="margin: 0;" onsubmit="return confirm('Revoke this token? Clients that use it stop working.');">
+                        <button type="submit" class="outline small">Revoke</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        <form method="post" action="/settings/tokens" style="display: flex; gap: 0.5rem; align-items: flex-end; margin: 0.75rem 0 0;">
+            <label style="flex: 1; margin: 0;">Name <input type="text" name="name" required maxlength="100" placeholder="sms forwarder"></label>
+            <button type="submit">Make token</button>
+        </form>
+    </article>
+</section>
+
+<section id="passkeys" style="margin-bottom: 1.5rem;">
+    <h3 style="font-size: 1rem; margin-bottom: 0.75rem;">Passkeys</h3>
+    <article class="card" style="margin-bottom: 0;">
+        {% if passkeys %}
+        <table>
+            <thead><tr><th>Name</th><th>Site</th><th>Added (UTC)</th><th>Last used (UTC)</th><th></th></tr></thead>
+            <tbody>
+            {% for p in passkeys %}
+            <tr>
+                <td>{{ p.name }}</td>
+                <td class="text-sm">{{ p.rp_id }}</td>
+                <td class="text-sm">{{ p.created_at.strftime('%d %b %Y %H:%M') }}</td>
+                <td class="text-sm">{{ p.last_used_at.strftime('%d %b %Y %H:%M') if p.last_used_at else 'Never' }}</td>
+                <td>
+                    <form method="post" action="/settings/passkeys/{{ p.id }}/delete" style="margin: 0;" onsubmit="return confirm('Delete this passkey?');">
+                        <button type="submit" class="outline small">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        <div style="display: flex; gap: 0.5rem; margin-top: 0.75rem;">
+            <a href="/auth/enroll" role="button">Add a passkey</a>
+            <form method="post" action="/settings/sessions/end" style="margin: 0;" onsubmit="return confirm('Sign out every browser?');">
+                <button type="submit" class="outline">Sign out everywhere</button>
+            </form>
+        </div>
+    </article>
+</section>
+
 <div class="toast" id="toast"></div>
 
 {% endblock %}

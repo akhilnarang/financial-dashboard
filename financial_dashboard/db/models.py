@@ -1168,3 +1168,83 @@ class ReceivableMatchPrompt(Base):
             name="ck_receivable_match_prompt_status",
         ),
     )
+
+
+class ApiToken(Base):
+    """A bearer token for a machine client, such as the SMS forwarder.
+
+    Only the SHA-256 of the token is stored.
+    """
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    token_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now
+    )
+    last_used_at: Mapped[datetime.datetime | None] = mapped_column(DateTime)
+
+
+class Passkey(Base):
+    """A WebAuthn credential that can sign in to the web UI."""
+
+    __tablename__ = "passkeys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    credential_id: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    public_key: Mapped[str] = mapped_column(String, nullable=False)
+    sign_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rp_id: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now
+    )
+    last_used_at: Mapped[datetime.datetime | None] = mapped_column(DateTime)
+
+
+class WebSession(Base):
+    """A signed-in browser. Each use pushes ``expires_at`` forward."""
+
+    __tablename__ = "web_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now
+    )
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+
+class EnrollmentCode(Base):
+    """A one-time code from the CLI that lets a browser add a passkey."""
+
+    __tablename__ = "enrollment_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AuthChallenge(Base):
+    """A WebAuthn challenge that the server issued and has not used yet.
+
+    A successful ceremony deletes the row, so an assertion cannot be replayed.
+    """
+
+    __tablename__ = "auth_challenges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    challenge: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    enrollment_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("enrollment_codes.id")
+    )
+    expires_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('enroll', 'login')", name="ck_auth_challenge_kind"),
+    )

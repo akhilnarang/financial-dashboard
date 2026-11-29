@@ -10,6 +10,7 @@ financial_dashboard/
     extensions.py         /api/extensions + /api/extensions/paisa/*
   web/
     __init__.py           HTML router aggregation
+    auth.py               /auth/* passkey sign-in, enrollment, sign-out
     dashboard.py
     accounts.py
     sources.py
@@ -31,6 +32,7 @@ financial_dashboard/
     __init__.py           BUILTIN_EXTENSIONS + register_builtin_extensions()
   services/
     accounts.py
+    auth.py               API tokens, passkeys, WebAuthn ceremonies
     emails.py
     fetch.py
     linker.py
@@ -71,6 +73,7 @@ financial_dashboard/
       jmap_fastmail.py
       orchestrator.py
   core/                   Shared templating, date, auth, crypto, deps helpers
+    auth.py               AuthMiddleware: token or session on every route
   db/                     Engine/session setup, models, enums, init_db glue
   templates/              Jinja templates
   static/                 CSS and JS assets
@@ -86,6 +89,7 @@ scripts/
                            corpus generator (generate/load/verify/reset)
   paisa_contract.py       Optional Docker probe against ananthakumaran/paisa:v0.7.4
   categorize_backfill.py  Drain the rule and LLM categorization sweeps by hand
+  auth.py                 Passkey enroll code + API token create/list/revoke
 ```
 
 ## How to run

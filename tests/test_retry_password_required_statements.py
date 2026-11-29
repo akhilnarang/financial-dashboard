@@ -20,7 +20,7 @@ from financial_dashboard.services import accounts as accounts_module
 from financial_dashboard.services.statements.dates import cc_stmt_date_range
 from financial_dashboard.web import bank_statements as bank_routes
 from financial_dashboard.web import statements as cc_routes
-from tests.conftest import new_test_engine
+from tests.conftest import new_test_engine, signed_in_headers
 
 
 @pytest.fixture
@@ -63,6 +63,12 @@ async def _seed_account_with_uploads(
             )
         await session.commit()
         return account.id
+
+
+async def _signed_in(session_factory) -> dict[str, str]:
+    """Return the headers of a signed-in, same-origin browser."""
+    async with session_factory() as session:
+        return await signed_in_headers(session)
 
 
 @pytest.mark.anyio
@@ -177,7 +183,9 @@ async def test_cc_retry_saves_password_and_unlocks_siblings_only_on_success(
         patch.object(accounts_module, "retry_bank_statement_upload", bank_helper),
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=create_app()), base_url="http://test"
+            transport=ASGITransport(app=create_app()),
+            base_url="http://test",
+            headers=await _signed_in(session_factory),
         ) as client:
             url = f"/statements/{clicked_id}/retry"
             # A wrong password with save_password saves nothing.
@@ -207,7 +215,9 @@ async def test_bank_retry_saves_password_only_on_success(session_factory):
     helper = _password_gated_helper(session_factory, BankStatementUpload)
     with patch.object(bank_routes, "retry_bank_statement_upload", helper):
         async with AsyncClient(
-            transport=ASGITransport(app=create_app()), base_url="http://test"
+            transport=ASGITransport(app=create_app()),
+            base_url="http://test",
+            headers=await _signed_in(session_factory),
         ) as client:
             url = f"/statements/bank/{upload_id}/retry"
             resp = await client.post(
