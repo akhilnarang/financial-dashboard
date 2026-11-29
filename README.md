@@ -53,10 +53,10 @@ Every route needs a credential. Only the sign-in pages under `/auth/` and the fi
 Add the first passkey from the server shell:
 
 ```bash
-uv run python -m scripts.auth enroll        # prints a one-time code, valid 15 minutes
+uv run python -m scripts.auth enroll --origin https://dash.example   # one-time link, valid 15 minutes
 ```
 
-Open `/auth/enroll`, type the code, and follow the browser prompt. Do the same to recover if every passkey is lost. When you are signed in, **Settings → Passkeys → Add a passkey** needs no code.
+Open the link and follow the browser prompt. The code is in the URL fragment, so it never reaches the server or its logs, and the page clears it from the address bar. Without `--origin`, the link uses the `app.base_url` setting. If that is empty too, the command prints the code to type on `/auth/enroll`. Do the same to recover if every passkey is lost. When you are signed in, **Settings → Passkeys → Add a passkey** needs no code.
 
 Make and revoke API tokens in **Settings → API tokens**, or from the shell:
 
