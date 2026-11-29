@@ -538,7 +538,7 @@ scripts/
 | `Passkey` | `passkeys` | A WebAuthn credential that can sign in to the web UI, with its public key, sign count and RP ID |
 | `WebSession` | `web_sessions` | A signed-in browser; stores the SHA-256 of the cookie and a sliding expiry |
 | `EnrollmentCode` | `enrollment_codes` | A one-time code from `scripts.auth enroll` that lets a browser add a passkey |
-| `AuthChallenge` | `auth_challenges` | A WebAuthn challenge the server issued; a ceremony deletes it on use, so an assertion cannot be replayed. At most 50 are live; past that a ceremony start gets 429 |
+| `SpentChallenge` | `spent_challenges` | A WebAuthn challenge that a valid passkey has signed; its unique key refuses a replay. A challenge carries its own kind and expiry under an HMAC, so starting a ceremony writes nothing |
 | `ExtensionRun` | `extension_runs` | Audit/state row for a single extension operation (probe/generate/sync, manual or automatic); generic over `extension_id`, stores no credentials and never duplicates financial rows |
 | `ExtensionSyncState` | `extension_sync_state` | Per-extension current sync-state singleton (Paisa today): trigger-bumped `desired_revision` vs coordinator-advanced `applied_revision`, dirty window, published/remote/healthy hashes, retry backoff, diagnosis state, one-shot force-reload flag, and a single-flight lease. Exactly one row per extension; never stores credentials or duplicates financial rows |
 
@@ -902,11 +902,9 @@ erDiagram
         datetime expires_at
     }
 
-    AUTH_CHALLENGES {
+    SPENT_CHALLENGES {
         int id PK
         string challenge UK
-        string kind
-        int enrollment_id FK
         datetime expires_at
     }
 
@@ -1068,7 +1066,6 @@ erDiagram
     TRANSACTIONS ||--o{ RECEIVABLE_LINKS : charges_or_pays
     TRANSACTIONS ||--o| RECEIVABLE_MATCH_PROMPTS : prompts
     TELEGRAM_OUTBOUND_DELIVERIES ||--o| RECEIVABLE_MATCH_PROMPTS : delivers
-    ENROLLMENT_CODES |o--o{ AUTH_CHALLENGES : authorizes
 ```
 
 `transactions.category` references `categories.slug` as a soft (application-enforced) link — SQLite foreign-key enforcement is intentionally off, so there is no DB-level FK constraint.
@@ -1077,7 +1074,7 @@ Relationship notes:
 - `transactions.account_id` and `transactions.card_id` are the canonical account/card links after the linker runs; `card_mask` and `account_mask` remain as parser-derived denormalized hints.
 - `balance_snapshots.portfolio_key` is a CAS forward-fill key for investment rows, not a foreign key. Parser/linker hints such as `card_mask` and `account_mask` remain denormalized text.
 - `settings` is intentionally standalone and has no foreign-key links.
-- `api_tokens`, `passkeys` and `web_sessions` are standalone. The app has one user, so no row names a user. `auth_challenges.enrollment_id` names the one-time code that an enrollment challenge was issued for; a sign-in challenge has none.
+- `api_tokens`, `passkeys`, `web_sessions`, `enrollment_codes` and `spent_challenges` are standalone. The app has one user, so no row names a user.
 - `person_identifiers` is standalone: `person` matches `receivables.person` after lowercasing and collapsing spaces, not by foreign key. `receivable_match_prompts.candidate_ids` lists receivable ids as JSON, not as foreign keys.
 - `extension_runs` is intentionally standalone: `extension_id` is a free-form string matching a registered extension manifest id (today only `paisa`), not a foreign key. It records what an extension did (operation/status/outcome/counts/hashes) and never stores credentials or duplicates financial rows.
 - `extension_sync_state` is likewise a standalone singleton keyed by `extension_id` (a free-form string, today only `paisa`), not a foreign key. It records where each extension's reconciled state is *right now* (desired vs applied revision, dirty window, hashes, retry backoff, diagnosis, lease) — exactly one row per extension, never growing with operation count. `extension_runs` is the per-operation audit log; this row is the per-extension current state.
@@ -1107,7 +1104,7 @@ Relationship notes:
 - `(receivable_id, transaction_id)` is unique on `receivable_links`, and `role` is `charge` or `payment`. For a receivable the charge is a debit and the payment a credit; a payable flips both. A partial unique index on `transaction_id` where `role = 'payment'` lets a payment row pay one receivable only, so its money counts once. A merge moves a deleted row's links to the keeper and drops a link the keeper already has (or a payment link when the keeper already pays a receivable); a plain delete drops them.
 - `(person, kind, value)` is unique on `person_identifiers`, and `kind` is `counterparty`, `vpa` or `phone`. A counterparty value keeps only alphanumerics (4+); a VPA is lowercase `name@handle`; a phone is a 10-digit mobile number.
 - `receivable_match_prompts.transaction_id` is unique, so a row is prompted once. `status` is `pending`, `linked` or `dismissed`; a tap acts only on a `pending` prompt. A merge or delete of the row removes its prompt and cancels its unsent message. The prompt's outbox row is owned by an `audit_interactions` row with `trigger = receivable_match`.
-- `api_tokens.name`, `api_tokens.token_hash`, `passkeys.credential_id`, `web_sessions.token_hash` and `enrollment_codes.code_hash` are unique. A token, cookie or code is looked up by its hash only. An enrollment code is deleted when it adds a passkey. `auth_challenges.kind` is `enroll` or `login`; a challenge lives 5 minutes and is deleted by the step that uses it.
+- `api_tokens.name`, `api_tokens.token_hash`, `passkeys.credential_id`, `web_sessions.token_hash` and `enrollment_codes.code_hash` are unique. A token, cookie or code is looked up by its hash only. An enrollment code is deleted when it adds a passkey. A WebAuthn challenge holds its kind (`enroll` or `login`), the enrollment code id and a 5-minute expiry, signed with an HMAC key that lives in process memory. A restart cancels a ceremony in flight. `spent_challenges` gets a row only after a passkey signs. A row is deleted 5 minutes after its challenge expires, so a replay that passed the expiry check just in time still finds it.
 - `(portfolio_key, statement_date)` is unique on `cas_uploads` so re-importing the same CAS period replaces the prior upload.
 - `investment_lots` carries a natural unique key `(cas_upload_id, source_ref, instrument_id, acquired_on, reference, source_occurrence)`. `source_occurrence` preserves genuine multiplicity inside one source statement, while idempotent normalization cannot insert the same occurrence twice. Rows repeated by overlapping CAS periods remain attached to every contributing upload; the investment service exposes a deterministic canonical multiset keyed by portfolio/source transaction identity/instrument/date/reference/quantity/cost and retains all contributing upload provenance. A lot is only created when the source states quantity, per-unit cost, cost basis, currency and acquisition date explicitly and consistently (`quantity * unit_cost == cost_basis` to the penny); value-only holdings and demat movements (CAS prints no cost) are excluded and reported as diagnostics, never fabricated into a lot. Acquisition cost facts are never derived from a current NAV/value. Current valuation facts are read separately from the latest statement per portfolio and preserve demat-account/folio identity even when the same ISIN is held in several sources. These rows are **not** consumed by the Paisa projection, which represents CAS as an aggregate valuation only; they remain available to the dashboard and to a future cost-basis feature.
 - `snapshot_holdings` has nullable investment-detail columns (`instrument_id`, `quantity`, `unit_price`, `currency`, `cost_basis`, `acquired_on`). CAS ingestion still aggregates holdings by asset class for the net-worth breakdown, so these stay NULL on those rows; they are populated only when a holding represents a single instrument the CAS explicitly priced.

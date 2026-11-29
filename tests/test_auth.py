@@ -19,7 +19,7 @@ from financial_dashboard.core.auth import AuthMiddleware
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.db import (
     ApiToken,
-    AuthChallenge,
+    SpentChallenge,
     Passkey,
     SmsMessage,
     WebSession,
@@ -27,7 +27,6 @@ from financial_dashboard.db import (
 from financial_dashboard.db.models import as_utc, utc_now
 from financial_dashboard.services.auth import (
     create_api_token,
-    MAX_LIVE_CHALLENGES,
     create_enrollment_code,
     revoke_api_token,
 )
@@ -249,7 +248,7 @@ async def _ceremony(client: AsyncClient, path: str, body: dict) -> tuple[dict, s
 
 @pytest.mark.anyio
 async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
-    auth_client, session
+    auth_client, session, monkeypatch
 ):
     authenticator = SoftAuthenticator()
     code = await create_enrollment_code(session)
@@ -277,6 +276,15 @@ async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
         json={"credential": forged},
         headers={**SAME_ORIGIN, "Cookie": challenge},
     )
+    for _ in range(100):
+        await auth_client.post("/auth/login/options", headers=SAME_ORIGIN)
+    flood_rows = len((await session.scalars(select(SpentChallenge))).all())
+    made_up = _b64u(b"\x02" * 49)
+    unsigned = await auth_client.post(
+        "/auth/login/verify",
+        json={"credential": authenticator.get({**options, "challenge": made_up})},
+        headers={**SAME_ORIGIN, "Cookie": f"fd_challenge={made_up}"},
+    )
     options, challenge = await _ceremony(auth_client, "/auth/login/options", {})
     assertion = authenticator.get(options)
     signed_in = await auth_client.post(
@@ -289,29 +297,52 @@ async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
         json={"credential": assertion},
         headers={**SAME_ORIGIN, "Cookie": challenge},
     )
-    page = await auth_client.get(
-        "/settings", headers={"Cookie": f"fd_session={signed_in.cookies['fd_session']}"}
+    session_cookie = {"Cookie": f"fd_session={signed_in.cookies['fd_session']}"}
+    page = await auth_client.get("/settings", headers=session_cookie)
+
+    enroll = await auth_client.post(
+        "/auth/enroll/options", json={}, headers={**SAME_ORIGIN, **session_cookie}
     )
+    enroll_challenge = enroll.cookies["fd_challenge"]
+    wrong_kind = await auth_client.post(
+        "/auth/login/verify",
+        json={
+            "credential": authenticator.get({**options, "challenge": enroll_challenge})
+        },
+        headers={**SAME_ORIGIN, "Cookie": f"fd_challenge={enroll_challenge}"},
+    )
+    options, challenge = await _ceremony(auth_client, "/auth/login/options", {})
+    later = utc_now() + datetime.timedelta(minutes=6)
+    monkeypatch.setattr("financial_dashboard.services.auth.utc_now", lambda: later)
+    too_late = await auth_client.post(
+        "/auth/login/verify",
+        json={"credential": authenticator.get(options)},
+        headers={**SAME_ORIGIN, "Cookie": challenge},
+    )
+    options, challenge = await _ceremony(auth_client, "/auth/login/options", {})
+    after_expiry = await auth_client.post(
+        "/auth/login/verify",
+        json={"credential": authenticator.get(options)},
+        headers={**SAME_ORIGIN, "Cookie": challenge},
+    )
+    spent_rows = len((await session.scalars(select(SpentChallenge))).all())
 
     assert wrong_code.status_code == 403
     assert enrolled.status_code == 200
     assert "fd_session" in enrolled.cookies
     assert spent.status_code == 403
     assert refused.status_code == 403
+    assert flood_rows == 1
+    assert unsigned.status_code == 403
     assert signed_in.status_code == 200
     assert replayed.status_code == 403
+    assert wrong_kind.status_code == 403
+    assert too_late.status_code == 403
+    assert after_expiry.status_code == 200
+    assert spent_rows == 3, "an expired challenge's row must outlive the grace"
     assert page.status_code == 200
     passkey = await session.scalar(select(Passkey))
     assert passkey is not None
     await session.refresh(passkey)
     assert (passkey.name, passkey.rp_id) == ("laptop", "test")
     assert passkey.last_used_at is not None
-
-    expires = utc_now() + datetime.timedelta(minutes=5)
-    session.add_all(
-        AuthChallenge(challenge=f"flood{i}", kind="login", expires_at=expires)
-        for i in range(MAX_LIVE_CHALLENGES)
-    )
-    await session.commit()
-    flooded = await auth_client.post("/auth/login/options", headers=SAME_ORIGIN)
-    assert flooded.status_code == 429

@@ -1227,24 +1227,17 @@ class EnrollmentCode(Base):
     expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
 
 
-class AuthChallenge(Base):
-    """A WebAuthn challenge that the server issued and has not used yet.
+class SpentChallenge(Base):
+    """A WebAuthn challenge that a valid passkey has already signed.
 
-    A successful ceremony deletes the row, so an assertion cannot be replayed.
+    The unique key refuses a second use, so an assertion cannot be replayed.
+    A row is added only after a passkey signs, so a flood cannot add rows.
     """
 
-    __tablename__ = "auth_challenges"
+    __tablename__ = "spent_challenges"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     challenge: Mapped[str] = mapped_column(String, nullable=False, unique=True)
-    kind: Mapped[str] = mapped_column(String, nullable=False)
-    enrollment_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("enrollment_codes.id")
-    )
     expires_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, nullable=False, index=True
-    )
-
-    __table_args__ = (
-        CheckConstraint("kind IN ('enroll', 'login')", name="ck_auth_challenge_kind"),
     )

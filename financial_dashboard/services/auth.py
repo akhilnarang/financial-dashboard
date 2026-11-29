@@ -1,12 +1,15 @@
 """API tokens, passkeys and the WebAuthn sign-in ceremonies."""
 
 import datetime
+import hashlib
+import hmac
 import secrets
+import struct
 from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue, ValidationError
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from webauthn import (
@@ -28,9 +31,9 @@ from webauthn.helpers.structs import (
 from financial_dashboard.core.auth import hash_secret, new_api_token
 from financial_dashboard.db.models import (
     ApiToken,
-    AuthChallenge,
     EnrollmentCode,
     Passkey,
+    SpentChallenge,
     WebSession,
     as_utc,
     utc_now,
@@ -41,9 +44,15 @@ USER_NAME = "owner"
 USER_ID = b"ledger-owner"
 CHALLENGE_COOKIE = "fd_challenge"
 CHALLENGE_TTL_SECONDS = 300
-CHALLENGE_TTL = datetime.timedelta(seconds=CHALLENGE_TTL_SECONDS)
-MAX_LIVE_CHALLENGES = 50
 ENROLLMENT_TTL = datetime.timedelta(minutes=15)
+SPENT_GRACE = datetime.timedelta(minutes=5)
+CHALLENGE_KINDS: dict[str, int] = {"enroll": 1, "login": 2}
+CHALLENGE_PAYLOAD = struct.Struct(">BqQ16s")
+CHALLENGE_MAC_BYTES = 16
+CHALLENGE_BYTES = CHALLENGE_PAYLOAD.size + CHALLENGE_MAC_BYTES
+NO_ENROLLMENT = -1
+# The app runs as one process. A restart drops only ceremonies in flight.
+CHALLENGE_KEY = secrets.token_bytes(32)
 
 type ChallengeKind = Literal["enroll", "login"]
 
@@ -62,11 +71,12 @@ class Ceremony(NamedTuple):
     challenge_cookie: str
 
 
-class SpentChallenge(NamedTuple):
-    """A challenge that a ceremony step has just used up."""
+class OpenedChallenge(NamedTuple):
+    """A challenge whose MAC, kind and expiry have been checked."""
 
     challenge: bytes
     enrollment_id: int | None
+    expires_at: datetime.datetime
 
 
 class RelyingParty(NamedTuple):
@@ -212,7 +222,7 @@ async def start_enrollment(
     live.
 
     Args:
-        session: The request session.
+        session: The request session. Nothing is written.
         rp: The relying party of the page.
         code: The one-time code, if the user typed one.
         signed_in: True when the browser has a valid web session.
@@ -229,11 +239,13 @@ async def start_enrollment(
             return None
         enrollment_id = row.id
     existing = await list_passkeys(session)
+    challenge = _new_challenge("enroll", enrollment_id)
     options = generate_registration_options(
         rp_id=rp.rp_id,
         rp_name=RP_NAME,
         user_name=USER_NAME,
         user_id=USER_ID,
+        challenge=challenge,
         authenticator_selection=AuthenticatorSelectionCriteria(
             resident_key=ResidentKeyRequirement.REQUIRED,
             user_verification=UserVerificationRequirement.REQUIRED,
@@ -244,8 +256,7 @@ async def start_enrollment(
             if p.rp_id == rp.rp_id
         ],
     )
-    cookie = await _issue_challenge(session, options.challenge, "enroll", enrollment_id)
-    return Ceremony(options_to_json(options), cookie)
+    return Ceremony(options_to_json(options), bytes_to_base64url(challenge))
 
 
 async def finish_enrollment(
@@ -258,8 +269,8 @@ async def finish_enrollment(
 ) -> bool:
     """Verify a new passkey and store it.
 
-    The challenge is spent first, so a replayed request fails. The one-time
-    code is spent with the new row, so it cannot add a second passkey.
+    The challenge and the one-time code are spent with the new row, so a
+    replayed request fails and a code cannot add a second passkey.
 
     Args:
         session: The request session. This function commits.
@@ -272,14 +283,14 @@ async def finish_enrollment(
     Returns:
         True when the passkey was stored.
     """
-    if (spent := await _spend_challenge(session, challenge_cookie, "enroll")) is None:
+    if (opened := _open_challenge(challenge_cookie, "enroll")) is None:
         return False
-    if not signed_in and spent.enrollment_id is None:
+    if not signed_in and opened.enrollment_id is None:
         return False
     try:
         verified = verify_registration_response(
             credential=credential,
-            expected_challenge=spent.challenge,
+            expected_challenge=opened.challenge,
             expected_rp_id=rp.rp_id,
             expected_origin=rp.origin,
             require_user_verification=True,
@@ -289,13 +300,14 @@ async def finish_enrollment(
     if not signed_in:
         result = await session.execute(
             delete(EnrollmentCode).where(
-                EnrollmentCode.id == spent.enrollment_id,
+                EnrollmentCode.id == opened.enrollment_id,
                 EnrollmentCode.expires_at > utc_now(),
             )
         )
         if not cast(CursorResult, result).rowcount:
             await session.rollback()
             return False
+    await _record_spent(session, opened)
     session.add(
         Passkey(
             name=name,
@@ -313,21 +325,25 @@ async def finish_enrollment(
     return True
 
 
-async def start_sign_in(session: AsyncSession, rp: RelyingParty) -> Ceremony:
+def start_sign_in(rp: RelyingParty) -> Ceremony:
     """Begin a passkey sign-in. The browser offers its stored passkeys.
 
+    Nothing is written, so a flood of requests cannot fill the database or
+    block a real sign-in.
+
     Args:
-        session: The request session. This function commits.
         rp: The relying party of the page.
 
     Returns:
         The ceremony.
     """
+    challenge = _new_challenge("login", None)
     options = generate_authentication_options(
-        rp_id=rp.rp_id, user_verification=UserVerificationRequirement.REQUIRED
+        rp_id=rp.rp_id,
+        challenge=challenge,
+        user_verification=UserVerificationRequirement.REQUIRED,
     )
-    cookie = await _issue_challenge(session, options.challenge, "login", None)
-    return Ceremony(options_to_json(options), cookie)
+    return Ceremony(options_to_json(options), bytes_to_base64url(challenge))
 
 
 async def finish_sign_in(
@@ -338,12 +354,11 @@ async def finish_sign_in(
 ) -> bool:
     """Verify a passkey assertion and record the use.
 
-    The challenge is spent before the check. A synced passkey reports a sign
+    A valid assertion spends its challenge. A synced passkey reports a sign
     count of zero, so the count cannot catch a replay.
 
     Args:
-        session: The request session. This function commits the spent
-            challenge; the caller commits the rest.
+        session: The request session. The caller commits.
         rp: The relying party of the page.
         challenge_cookie: The cookie from :func:`start_sign_in`.
         credential: The browser's ``PublicKeyCredential`` as JSON.
@@ -351,7 +366,7 @@ async def finish_sign_in(
     Returns:
         True when a stored passkey signed this challenge.
     """
-    if (spent := await _spend_challenge(session, challenge_cookie, "login")) is None:
+    if (opened := _open_challenge(challenge_cookie, "login")) is None:
         return False
     credential_id = credential.get("id")
     if not isinstance(credential_id, str):
@@ -366,7 +381,7 @@ async def finish_sign_in(
     try:
         verified = verify_authentication_response(
             credential=credential,
-            expected_challenge=spent.challenge,
+            expected_challenge=opened.challenge,
             expected_rp_id=passkey.rp_id,
             expected_origin=rp.origin,
             credential_public_key=base64url_to_bytes(passkey.public_key),
@@ -374,6 +389,12 @@ async def finish_sign_in(
             require_user_verification=True,
         )
     except WebAuthnException, ValidationError:
+        return False
+    await _record_spent(session, opened)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
         return False
     passkey.sign_count = verified.new_sign_count
     passkey.last_used_at = utc_now()
@@ -392,66 +413,67 @@ async def _live_enrollment(
     return row
 
 
-async def challenge_slots_left(session: AsyncSession) -> bool:
-    """Tell if a new ceremony may start.
+def _new_challenge(kind: ChallengeKind, enrollment_id: int | None) -> bytes:
+    """Return a challenge that carries its own kind, code id and expiry.
 
-    The sign-in options are public, so the number of live challenges is
-    capped. A flood then gets 429 and cannot grow the table.
-
-    Args:
-        session: The request session.
-
-    Returns:
-        True when fewer than ``MAX_LIVE_CHALLENGES`` challenges are live.
+    An HMAC binds them, so the server stores nothing until a passkey signs.
     """
-    live = await session.scalar(
-        select(func.count())
-        .select_from(AuthChallenge)
-        .where(AuthChallenge.expires_at > utc_now())
+    expires = int(
+        (utc_now() + datetime.timedelta(seconds=CHALLENGE_TTL_SECONDS)).timestamp()
     )
-    return (live or 0) < MAX_LIVE_CHALLENGES
-
-
-async def _issue_challenge(
-    session: AsyncSession,
-    challenge: bytes,
-    kind: ChallengeKind,
-    enrollment_id: int | None,
-) -> str:
-    """Store a new challenge, drop expired ones, and return the cookie value."""
-    now = utc_now()
-    await session.execute(delete(AuthChallenge).where(AuthChallenge.expires_at <= now))
-    value = bytes_to_base64url(challenge)
-    session.add(
-        AuthChallenge(
-            challenge=value,
-            kind=kind,
-            enrollment_id=enrollment_id,
-            expires_at=now + CHALLENGE_TTL,
-        )
+    payload = CHALLENGE_PAYLOAD.pack(
+        CHALLENGE_KINDS[kind],
+        NO_ENROLLMENT if enrollment_id is None else enrollment_id,
+        expires,
+        secrets.token_bytes(16),
     )
-    await session.commit()
-    return value
+    return payload + _mac(payload)
 
 
-async def _spend_challenge(
-    session: AsyncSession, cookie: str | None, kind: ChallengeKind
-) -> SpentChallenge | None:
-    """Delete the named challenge and return it. A second call finds nothing."""
+def _open_challenge(cookie: str | None, kind: ChallengeKind) -> OpenedChallenge | None:
+    """Check a challenge's MAC, kind and expiry. Return None when one fails."""
     if not cookie:
         return None
-    row = (
-        await session.execute(
-            delete(AuthChallenge)
-            .where(
-                AuthChallenge.challenge == cookie,
-                AuthChallenge.kind == kind,
-                AuthChallenge.expires_at > utc_now(),
-            )
-            .returning(AuthChallenge.enrollment_id)
-        )
-    ).first()
-    await session.commit()
-    if row is None:
+    try:
+        raw = base64url_to_bytes(cookie)
+    except ValueError:
         return None
-    return SpentChallenge(base64url_to_bytes(cookie), row.enrollment_id)
+    if len(raw) != CHALLENGE_BYTES:
+        return None
+    payload, mac = raw[: CHALLENGE_PAYLOAD.size], raw[CHALLENGE_PAYLOAD.size :]
+    if not hmac.compare_digest(mac, _mac(payload)):
+        return None
+    kind_code, enrollment_id, expires, _ = CHALLENGE_PAYLOAD.unpack(payload)
+    expires_at = datetime.datetime.fromtimestamp(expires, datetime.UTC)
+    if kind_code != CHALLENGE_KINDS[kind] or expires_at <= utc_now():
+        return None
+    return OpenedChallenge(
+        raw, None if enrollment_id == NO_ENROLLMENT else enrollment_id, expires_at
+    )
+
+
+def _mac(payload: bytes) -> bytes:
+    """Return the truncated HMAC-SHA256 of a challenge payload."""
+    return hmac.new(CHALLENGE_KEY, payload, hashlib.sha256).digest()[
+        :CHALLENGE_MAC_BYTES
+    ]
+
+
+async def _record_spent(session: AsyncSession, opened: OpenedChallenge) -> None:
+    """Add the spent-challenge row and drop old ones.
+
+    The unique key refuses a second use. A row is kept for ``SPENT_GRACE``
+    after its challenge expires, so a replay that passed the expiry check
+    just in time still finds it.
+    """
+    await session.execute(
+        delete(SpentChallenge).where(
+            SpentChallenge.expires_at <= utc_now() - SPENT_GRACE
+        )
+    )
+    session.add(
+        SpentChallenge(
+            challenge=bytes_to_base64url(opened.challenge),
+            expires_at=opened.expires_at,
+        )
+    )

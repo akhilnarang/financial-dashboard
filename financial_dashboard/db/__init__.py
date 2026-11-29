@@ -22,7 +22,6 @@ from financial_dashboard.db.init_db import init_db as _init_db
 from financial_dashboard.db.models import (
     Account,
     ApiToken,
-    AuthChallenge,
     AuditAction,
     AuditInteraction,
     BankStatementUpload,
@@ -48,6 +47,7 @@ from financial_dashboard.db.models import (
     Setting,
     SmsMessage,
     SnapshotHolding,
+    SpentChallenge,
     StatementUpload,
     TelegramConversation,
     TelegramMessageContext,
@@ -128,7 +128,6 @@ async def init_db() -> None:
 __all__ = [
     "Account",
     "ApiToken",
-    "AuthChallenge",
     "AuditAction",
     "AuditInteraction",
     "AsyncSession",
@@ -163,6 +162,7 @@ __all__ = [
     "SnapshotHolding",
     "SnapshotKind",
     "SnapshotSource",
+    "SpentChallenge",
     "StatementUpload",
     "TelegramConversation",
     "TelegramMessageContext",

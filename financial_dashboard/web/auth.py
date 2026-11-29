@@ -24,7 +24,6 @@ from financial_dashboard.services.auth import (
     CHALLENGE_TTL_SECONDS,
     Ceremony,
     RelyingParty,
-    challenge_slots_left,
     end_web_session,
     finish_enrollment,
     finish_sign_in,
@@ -46,13 +45,11 @@ async def login_page(request: Request, next: Annotated[str, Query()] = "/"):
 
 
 @router.post("/login/options")
-async def login_options(request: Request, session: AsyncSessionDep) -> Response:
+async def login_options(request: Request) -> Response:
     """Return the options for ``navigator.credentials.get``."""
     if (rp := _rp(request)) is None:
         return _refused()
-    if not await challenge_slots_left(session):
-        return _busy()
-    return _ceremony_response(await start_sign_in(session, rp))
+    return _ceremony_response(start_sign_in(rp))
 
 
 @router.post("/login/verify")
@@ -93,8 +90,6 @@ async def enroll_options(
     """Return the options for ``navigator.credentials.create``."""
     if (rp := _rp(request)) is None:
         return _refused()
-    if not await challenge_slots_left(session):
-        return _busy()
     signed_in = await web_session_is_valid(session, request.cookies.get(SESSION_COOKIE))
     if (ceremony := await start_enrollment(session, rp, code, signed_in)) is None:
         return _refused()
@@ -163,15 +158,6 @@ def _ceremony_response(ceremony: Ceremony) -> Response:
 def _refused() -> Response:
     """Return the one refusal for every failed ceremony step."""
     return JSONResponse({"detail": "Passkey check failed"}, status_code=403)
-
-
-def _busy() -> Response:
-    """Return the refusal for a ceremony start while too many are open."""
-    return JSONResponse(
-        {"detail": "Too many sign-in attempts. Try again in a few minutes."},
-        status_code=429,
-        headers={"Retry-After": "60"},
-    )
 
 
 def _safe_next(target: str) -> str:
