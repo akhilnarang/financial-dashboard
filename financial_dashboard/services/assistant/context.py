@@ -41,12 +41,8 @@ def bounded_history(history: Sequence[Mapping[str, str]]) -> list[dict[str, str]
     result = []
     name_tokens = get_redact_name_tokens()
     for turn in history[-MAX_HISTORY_TURNS:]:
-        result.append(
-            {
-                "role": str(turn.get("role", ""))[:30],
-                "text": redact_names(
-                    redact_pii(str(turn.get("text", ""))), name_tokens
-                )[:1500],
-            }
-        )
+        text = redact_pii(str(turn.get("text", "")))
+        if turn.get("role") != "user":
+            text = redact_names(text, name_tokens)
+        result.append({"role": str(turn.get("role", ""))[:30], "text": text[:1500]})
     return result

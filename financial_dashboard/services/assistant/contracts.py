@@ -272,9 +272,26 @@ class CreateReceivable(StrictModel):
     name: Literal["create_receivable"]
     kind: ReceivableKindName
     person: PersonName
-    amount: MoneyText
+    amount: MoneyText | None = None
+    split_ways: StrictInt | None = Field(default=None, ge=2, le=20)
     note: StrictStr | None = Field(default=None, max_length=500)
     charge_transaction_ids: list[StrictInt] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_amount_source(self) -> CreateReceivable:
+        """Check that the request has one source for its amount.
+
+        Args:
+            self: The proposed receivable or payable.
+
+        Returns:
+            The valid request.
+        """
+        if (self.amount is None) == (self.split_ways is None):
+            raise ValueError("provide exactly one of amount or split_ways")
+        if self.split_ways is not None and not self.charge_transaction_ids:
+            raise ValueError("split_ways needs charge_transaction_ids")
+        return self
 
 
 class LinkReceivable(StrictModel):

@@ -19,7 +19,8 @@ _AFFIRMATIVE = re.compile(
 _REFERENCE_DIGITS = re.compile(r"\d{7,}")
 _ASSISTANT_WRITE_CUE = re.compile(
     r"\b(?:create|make|add|record|log|track|link|settle|settled|mark|write\s+off|"
-    r"rename|change|set|update|save|remember|owes?|lent|borrowed|repaid|paid)\b"
+    r"rename|change|set|update|save|remember|owes?|lent|borrowed|repaid|paid|"
+    r"split|splits|splitting|divide)\b"
     r"|\b(?:upi|vpa|phone|number|mobile)\s+is\b",
     re.IGNORECASE,
 )
@@ -30,7 +31,7 @@ _EDIT_CUE = re.compile(
 )
 _RECEIVABLE_CUE = re.compile(
     r"\b(?:receivables?|payables?|owes?|owed|owing|lent|borrowed|settled?|link|"
-    r"write\s+off|written\s+off|vpa|upi\s+id)\b"
+    r"write\s+off|written\s+off|vpa|upi\s+id|split|splits|splitting|divide)\b"
     r"|\b(?:upi|vpa|phone|number|mobile)\s+is\b",
     re.IGNORECASE,
 )

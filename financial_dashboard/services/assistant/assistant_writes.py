@@ -5,7 +5,8 @@ lock and commits.
 """
 
 import hashlib
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import NamedTuple
 
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from financial_dashboard.core.templating import format_inr_exact
 from financial_dashboard.db.enums import (
     PersonIdentifierKind,
+    ReceivableKind,
     ReceivableRole,
 )
 from financial_dashboard.db.models import Receivable, Transaction
@@ -54,11 +56,53 @@ from financial_dashboard.services.receivables import (
     apply_update,
     attach_link,
     build_receivable,
+    linkable_transaction,
     receivable_read,
 )
 from financial_dashboard.services.transactions import (
     set_transaction_voided_no_commit,
 )
+
+
+class _ReceivableAmount(NamedTuple):
+    share: Decimal
+    total: Decimal | None
+
+
+async def _resolve_create_receivable_amount(
+    session: AsyncSession, request: CreateReceivable
+) -> _ReceivableAmount:
+    """Resolve an explicit amount or an equal share of the linked charges.
+
+    Args:
+        session: The turn session.
+        request: The validated request.
+
+    Returns:
+        The share and the total charges, if the request splits them.
+
+    Raises:
+        MutationRejected: The amount or a charge is not valid.
+    """
+    if request.amount is not None:
+        try:
+            return _ReceivableAmount(Decimal(request.amount), None)
+        except InvalidOperation as exc:
+            raise MutationRejected("amount must be a decimal number") from exc
+    if (split_ways := request.split_ways) is None:
+        raise MutationRejected("provide an amount or split_ways")
+    kind = ReceivableKind(request.kind)
+    total = Decimal("0.00")
+    try:
+        for transaction_id in dict.fromkeys(request.charge_transaction_ids):
+            txn = await linkable_transaction(
+                session, transaction_id, kind, ReceivableRole.charge
+            )
+            total += txn.amount
+    except UnprocessableEntityException as exc:
+        raise MutationRejected(str(exc.detail)) from exc
+    share = (total / split_ways).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return _ReceivableAmount(share, total)
 
 
 async def _receivable(session: AsyncSession, receivable_id: int) -> Receivable:
@@ -111,57 +155,7 @@ async def apply_assistant_write(session: AsyncSession, request: AssistantWrite) 
         MutationRejected: The write is not valid.
     """
     try:
-        match request:
-            case CreateReceivable():
-                created = await build_receivable(
-                    session,
-                    ReceivableCreate.model_validate(
-                        request.model_dump(exclude={"name"}, exclude_none=True)
-                    ),
-                )
-                await session.flush()
-                return f"Created {created.person} #{created.id}."
-            case AddPersonIdentifier():
-                row = await store_identifier(
-                    session,
-                    PersonIdentifierCreate.model_validate(
-                        request.model_dump(exclude={"name"})
-                    ),
-                )
-                return f"Saved {row.kind} {row.value} for {row.person}."
-            case CreateCategory():
-                category = await create_category(session, request.slug, request.bucket)
-                return f"Created {request.bucket} category {category.slug}."
-            case VoidTransaction():
-                if not (
-                    await set_transaction_voided_no_commit(
-                        session, request.transaction_id, True
-                    )
-                ).ok:
-                    raise MutationRejected(
-                        f"transaction #{request.transaction_id} not found"
-                    )
-                return f"Voided #{request.transaction_id}."
-            case MergeTransactions():
-                report = await merge_pair_no_commit(
-                    session, request.keep_id, request.duplicate_id
-                )
-                text = f"Merged #{request.duplicate_id} into #{request.keep_id}."
-                if report.conflicts:
-                    text += f" Not merged: {'; '.join(report.conflicts)}."
-                return text
-            case LinkReceivable():
-                receivable = await _receivable(session, request.receivable_id)
-                await attach_link(
-                    session,
-                    receivable,
-                    request.transaction_id,
-                    ReceivableRole(request.role),
-                )
-            case UpdateReceivable():
-                receivable = await _receivable(session, request.receivable_id)
-                await apply_update(session, receivable, _update_payload(request))
-        await session.flush()
+        return await _apply_assistant_write(session, request)
     except ValidationError as exc:
         raise MutationRejected(exc.errors()[0]["msg"]) from exc
     except (ValueError, PairRefused) as exc:
@@ -172,6 +166,78 @@ async def apply_assistant_write(session: AsyncSession, request: AssistantWrite) 
         raise MutationRejected(
             "a payment row pays one receivable, and a receivable links a row once"
         ) from exc
+
+
+async def _apply_assistant_write(session: AsyncSession, request: AssistantWrite) -> str:
+    """Dispatch the write and return its confirmation text.
+
+    Args:
+        session: The session that holds the write lock.
+        request: The confirmed write.
+
+    Returns:
+        The result of the write.
+    """
+    match request:
+        case CreateReceivable():
+            amount, _ = await _resolve_create_receivable_amount(session, request)
+            created = await build_receivable(
+                session,
+                ReceivableCreate(
+                    kind=ReceivableKind(request.kind),
+                    person=request.person,
+                    amount=amount,
+                    note=request.note,
+                    charge_transaction_ids=(
+                        list(dict.fromkeys(request.charge_transaction_ids))
+                        if request.split_ways is not None
+                        else request.charge_transaction_ids
+                    ),
+                ),
+            )
+            await session.flush()
+            return f"Created {created.person} #{created.id}."
+        case AddPersonIdentifier():
+            row = await store_identifier(
+                session,
+                PersonIdentifierCreate.model_validate(
+                    request.model_dump(exclude={"name"})
+                ),
+            )
+            return f"Saved {row.kind} {row.value} for {row.person}."
+        case CreateCategory():
+            category = await create_category(session, request.slug, request.bucket)
+            return f"Created {request.bucket} category {category.slug}."
+        case VoidTransaction():
+            if not (
+                await set_transaction_voided_no_commit(
+                    session, request.transaction_id, True
+                )
+            ).ok:
+                raise MutationRejected(
+                    f"transaction #{request.transaction_id} not found"
+                )
+            return f"Voided #{request.transaction_id}."
+        case MergeTransactions():
+            report = await merge_pair_no_commit(
+                session, request.keep_id, request.duplicate_id
+            )
+            text = f"Merged #{request.duplicate_id} into #{request.keep_id}."
+            if report.conflicts:
+                text += f" Not merged: {'; '.join(report.conflicts)}."
+            return text
+        case LinkReceivable():
+            receivable = await _receivable(session, request.receivable_id)
+            await attach_link(
+                session,
+                receivable,
+                request.transaction_id,
+                ReceivableRole(request.role),
+            )
+        case UpdateReceivable():
+            receivable = await _receivable(session, request.receivable_id)
+            await apply_update(session, receivable, _update_payload(request))
+    await session.flush()
     read = receivable_read(receivable)
     return (
         f"Saved {read.person} #{read.id}: {read.status}, "
@@ -185,6 +251,35 @@ def _describe(read: ReceivableRead) -> str:
         f"{read.person} #{read.id} ({read.kind}, {read.status}, "
         f"outstanding {format_inr_exact(read.outstanding)})"
     )
+
+
+async def _describe_create_receivable(
+    session: AsyncSession, request: CreateReceivable
+) -> str:
+    """Show the amount and any charges in the confirmation question.
+
+    Args:
+        session: The turn session.
+        request: The proposed receivable or payable.
+
+    Returns:
+        The question.
+    """
+    who = (
+        f"{request.person} owes you"
+        if request.kind == "receivable"
+        else f"you owe {request.person}"
+    )
+    amount, total = await _resolve_create_receivable_amount(session, request)
+    text = f"Record that {who} {format_inr_exact(amount)}"
+    if request.note:
+        text += f" for '{request.note}'"
+    charges = ", ".join(f"#{i}" for i in dict.fromkeys(request.charge_transaction_ids))
+    if total is not None:
+        return f"{text} (1/{request.split_ways} of {format_inr_exact(total)}, charges {charges})?"
+    if charges:
+        text += f", charges {charges}"
+    return text + "?"
 
 
 async def describe_assistant_write(
@@ -204,19 +299,7 @@ async def describe_assistant_write(
     """
     match request:
         case CreateReceivable():
-            who = (
-                f"{request.person} owes you"
-                if request.kind == "receivable"
-                else f"you owe {request.person}"
-            )
-            text = f"Record that {who} {format_inr_exact(Decimal(request.amount))}"
-            if request.note:
-                text += f" for '{request.note}'"
-            if request.charge_transaction_ids:
-                text += ", charges " + ", ".join(
-                    f"#{i}" for i in request.charge_transaction_ids
-                )
-            return text + "?"
+            return await _describe_create_receivable(session, request)
         case AddPersonIdentifier():
             value = identifier_value(PersonIdentifierKind(request.kind), request.value)
             return f"Save {request.kind} {value} for {request.person}?"
@@ -255,11 +338,9 @@ async def assistant_write_state_hash(
     """Fingerprint the state that a confirmation of this write relies on.
 
     For a link or an update, the hash covers the amount, outstanding,
-    status, person, note and links of the receivable. For a link, a void or
-    a merge, it also covers the amount, direction, currency, void state,
-    counterparty, source, reference, date, account, note, category,
-    exclusion and attachment of each row. A change in between, such as a
-    bank alert that confirms the row, voids the old button.
+    status, person, note and links of the receivable. For a create, link, void
+    or merge, it covers the state of each transaction in the request.
+    A change to these values voids the old button.
 
     Args:
         session: The turn session.
@@ -268,7 +349,6 @@ async def assistant_write_state_hash(
     Returns:
         The hash, or ``None`` when the receivable no longer exists.
     """
-    state = [request.model_dump_json()]
     receivable_id = None
     transaction_ids: tuple[int, ...] = ()
     match request:
@@ -281,8 +361,11 @@ async def assistant_write_state_hash(
             transaction_ids = (request.transaction_id,)
         case MergeTransactions():
             transaction_ids = (request.keep_id, request.duplicate_id)
-        case CreateReceivable() | AddPersonIdentifier() | CreateCategory():
+        case CreateReceivable():
+            transaction_ids = tuple(dict.fromkeys(request.charge_transaction_ids))
+        case AddPersonIdentifier() | CreateCategory():
             pass
+    state = [request.model_dump_json()]
     for transaction_id in transaction_ids:
         txn = await session.get(Transaction, transaction_id, populate_existing=True)
         state += map(
