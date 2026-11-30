@@ -621,7 +621,7 @@ def _references_prove_distinct(
         return False
     if candidate_ref == incoming_ref:
         return False
-    return not _shortened_reference_match(incoming_ref, candidate_ref)
+    return not shortened_reference_match(incoming_ref, candidate_ref)
 
 
 def _is_source_row(
@@ -769,8 +769,16 @@ def _plausible_event_time(target: Transaction, txn_data: dict) -> bool:
     )
 
 
-def _shortened_reference_match(first: str | None, second: str | None) -> bool:
-    """Recognize a provider's prefix- or suffix-truncated reference."""
+def shortened_reference_match(first: str | None, second: str | None) -> bool:
+    """Recognize a reference that a provider shortens.
+
+    Args:
+        first: One reference.
+        second: The other reference.
+
+    Returns:
+        True if one normalized reference starts or ends with the other.
+    """
     first_norm = "".join(ch for ch in (first or "").upper() if ch.isalnum())
     second_norm = "".join(ch for ch in (second or "").upper() if ch.isalnum())
     if min(len(first_norm), len(second_norm)) < 4:
@@ -827,7 +835,7 @@ async def qualifies_as_explicit_match(
     )
     if any(candidate.id == target.id for candidate in candidates):
         return True
-    return _shortened_reference_match(
+    return shortened_reference_match(
         target.reference_number, txn_data.get("reference_number")
     )
 

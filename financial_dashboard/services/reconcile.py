@@ -28,7 +28,7 @@ from financial_dashboard.services.statements.bank import _parse_amount, _parse_d
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import (
     _normalized_currency,
-    _shortened_reference_match,
+    shortened_reference_match,
 )
 
 PAIR_WINDOW = datetime.timedelta(days=3)
@@ -91,7 +91,7 @@ def _distinct_references(first: str | None, second: str | None) -> bool:
     # A reference under four characters is too short to prove a difference.
     if min(len(first), len(second)) < 4 or first == second:
         return False
-    return not _shortened_reference_match(first, second)
+    return not shortened_reference_match(first, second)
 
 
 def _statement_balance(

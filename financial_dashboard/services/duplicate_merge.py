@@ -54,7 +54,7 @@ from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import (
     _normalized_currency,
     _quantize_balance,
-    _shortened_reference_match,
+    shortened_reference_match,
     apply_transaction_enrichment,
 )
 
@@ -124,7 +124,7 @@ def _refs_prove_distinct(first: str | None, second: str | None) -> bool:
     Both must be set and differ. A shortened copy of the other proves nothing.
     """
     a, b = _normalized_ref(first), _normalized_ref(second)
-    return bool(a and b) and a != b and not _shortened_reference_match(a, b)
+    return bool(a and b) and a != b and not shortened_reference_match(a, b)
 
 
 def _is_cc_payment(row: Transaction) -> bool:

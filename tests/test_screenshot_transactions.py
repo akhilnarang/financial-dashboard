@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1276,6 +1276,187 @@ async def test_duplicate_utr_offers_to_attach_instead(
     )
     stored = {row.id: (row.attachment_path, row.voided) for row in await _rows(shot)}
     assert stored == {other.id: (None, False), existing.id: ("shot.png", False)}
+
+
+@pytest.mark.parametrize(
+    ("stored", "read_overrides", "transfer", "expected"),
+    [
+        pytest.param(
+            {"reference_number": "N12345"},
+            {},
+            None,
+            {
+                "reference_number": NEFT_UTR,
+                "counterparty": "Test Merchant",
+                "raw_description": "merchant@testbank",
+                "transaction_time": datetime.time(14, 5),
+                "transaction_time_is_received_time": False,
+                "channel": "neft",
+                "category_method": "pending_llm",
+            },
+            id="enrich",
+        ),
+        pytest.param(
+            {
+                "reference_number": "456789012345",
+                "counterparty": "Test Vendor",
+                "raw_description": "Stored bank narration",
+                "transaction_time_is_received_time": False,
+                "channel": "neft",
+            },
+            {},
+            None,
+            {
+                "reference_number": "456789012345",
+                "counterparty": "Test Vendor",
+                "raw_description": "Stored bank narration",
+                "transaction_time": datetime.time(14, 6),
+                "category_method": "llm",
+            },
+            id="keep-details",
+        ),
+        pytest.param(
+            {},
+            {"utr": "12AB", "occurred_at": datetime.datetime(2026, 10, 21, 0, 1)},
+            None,
+            {
+                "reference_number": None,
+                "transaction_date": datetime.date(2026, 10, 20),
+                "transaction_time": datetime.time(14, 6),
+                "transaction_time_is_received_time": True,
+                "counterparty": "Test Merchant",
+            },
+            id="invalid-reference-and-cross-midnight",
+        ),
+        pytest.param(
+            {},
+            {},
+            "pair",
+            {"reference_number": NEFT_UTR, "category": "self_transfer"},
+            id="self-transfer-pair",
+        ),
+        pytest.param(
+            {
+                "category": "shopping",
+                "category_method": "manual",
+                "counterparty": "My Saved Payee",
+                "counterparty_source": "user_alias",
+            },
+            {},
+            "confirm",
+            {
+                "category": "shopping",
+                "category_method": "manual",
+                "counterparty": "Test Merchant",
+                "counterparty_source": "bank",
+            },
+            id="manual-category-and-saved-payee",
+        ),
+    ],
+)
+async def test_screenshot_attachment_enriches_existing_transaction(
+    session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, str | bool],
+    read_overrides: dict[str, str | datetime.datetime],
+    transfer: Literal["pair", "confirm"] | None,
+    expected: dict[str, str | bool | datetime.date | datetime.time | None],
+) -> None:
+    """Check stored details and category after a duplicate screenshot attaches.
+
+    Args:
+        session: The test database session.
+        tmp_path: The receipt directory.
+        monkeypatch: The temporary receipt directory override.
+        stored: Overrides for the details on the stored row.
+        read_overrides: Overrides for the details on the receipt.
+        transfer: The kind of self transfer to confirm, if any.
+        expected: The details the row must hold after confirmation.
+
+    Returns:
+        None.
+    """
+    monkeypatch.setattr(
+        "financial_dashboard.config.settings.transaction_attachment_root", str(tmp_path)
+    )
+    (tmp_path / "receipt.png").write_bytes(PNG)
+    session.add_all(
+        [
+            Account(id=1, bank="sbi", label="Test savings", type="bank_account"),
+            Category(slug="self_transfer", active=True),
+        ]
+    )
+    details = {
+        "counterparty": "BIL*NEFT*IN12",
+        "transaction_time_is_received_time": True,
+        "category": "unknown",
+        "category_method": "llm",
+    }
+    row = Transaction(
+        account_id=1,
+        bank="sbi",
+        source="sms+email",
+        email_type="test_neft_alert",
+        direction="debit",
+        amount=Decimal("250.00"),
+        transaction_date=datetime.date(2026, 10, 20),
+        transaction_time=datetime.time(14, 6),
+        **(details | stored),
+    )
+    session.add(row)
+    await session.commit()
+
+    read = _read(
+        account_hint="SBI",
+        channel="neft",
+        app="bank",
+        **({"utr": NEFT_UTR} | read_overrides),
+    )
+    review = await screenshot_transactions.review_screenshot(
+        session,
+        read,
+        attachment_path="receipt.png",
+        media_type="image/png",
+        not_duplicates=[],
+        notes=[],
+        direction_settled=True,
+        self_transfer=transfer is not None,
+    )
+    assert review.action is not None
+    opposite = None
+    if transfer == "pair":
+        # The credit alert arrives after the owner receives the attach prompt.
+        session.add(
+            Account(id=2, bank="hdfc", label="Test current", type="bank_account")
+        )
+        opposite = Transaction(
+            account_id=2,
+            bank="hdfc",
+            source="sms",
+            email_type="test_neft_alert",
+            direction="credit",
+            amount=Decimal("250.00"),
+            transaction_date=datetime.date(2026, 10, 20),
+            reference_number=NEFT_UTR,
+        )
+        session.add(opposite)
+        await session.commit()
+
+    assert (
+        await screenshot_transactions.save_screenshot_transaction(
+            session, review.action, interaction_id=None
+        )
+        == f"Attached the screenshot to #{row.id}."
+    )
+    await session.commit()
+    await session.refresh(row)
+
+    assert row.attachment_path == "receipt.png"
+    assert {field: getattr(row, field) for field in expected} == expected
+    if opposite is not None:
+        await session.refresh(opposite)
+        assert opposite.category == "self_transfer"
 
 
 def _alert(amount: str) -> dict:
