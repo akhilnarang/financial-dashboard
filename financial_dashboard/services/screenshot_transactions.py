@@ -1080,6 +1080,8 @@ def _enrich_from_screenshot(txn: Transaction, read: ScreenshotTransaction) -> li
         )
     ):
         txn.counterparty = incoming_counterparty
+        # The payment app states this name, so the row no longer holds a user label.
+        txn.counterparty_source = "bank"
         changed.append("counterparty")
     if vpa and not (txn.raw_description or "").strip():
         txn.raw_description = vpa

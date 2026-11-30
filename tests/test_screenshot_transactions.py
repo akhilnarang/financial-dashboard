@@ -1348,7 +1348,7 @@ async def test_duplicate_utr_offers_to_attach_instead(
                 "category": "shopping",
                 "category_method": "manual",
                 "counterparty": "Test Merchant",
-                "counterparty_source": "user_alias",
+                "counterparty_source": "bank",
             },
             id="manual-category-and-saved-payee",
         ),
