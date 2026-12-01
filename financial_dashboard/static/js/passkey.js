@@ -94,5 +94,12 @@ document.querySelectorAll('form[data-passkey="login"]').forEach((form) => {
 });
 
 document.querySelectorAll('form[data-passkey="enroll"]').forEach((form) => {
+    const code = new URLSearchParams(location.hash.slice(1)).get('code');
+    const input = form.querySelector('input[name="code"]');
+    if (code && input) {
+        input.value = code;
+        form.querySelector('input[name="name"]').focus();
+    }
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
     bindPasskeyForm(form, (data) => passkeyEnroll(data.get('code'), data.get('name')));
 });

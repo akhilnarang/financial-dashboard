@@ -8,6 +8,7 @@ import struct
 
 import cbor2
 import pytest
+from unittest.mock import AsyncMock
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
@@ -27,9 +28,9 @@ from financial_dashboard.db import (
 from financial_dashboard.db.models import as_utc, utc_now
 from financial_dashboard.services.auth import (
     create_api_token,
-    create_enrollment_code,
     revoke_api_token,
 )
+from scripts import auth as auth_cli
 from tests.conftest import _API_ROUTER, _WEB_ROUTER, signed_in_headers
 
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin", "Origin": "http://test"}
@@ -262,10 +263,23 @@ async def _ceremony(client: AsyncClient, path: str, body: dict) -> tuple[dict, s
 
 @pytest.mark.anyio
 async def test_passkey_enrolls_with_a_one_time_code_and_then_signs_in(
-    auth_client, session, monkeypatch
+    auth_client, session, monkeypatch, capsys
 ):
     authenticator = SoftAuthenticator()
-    code = await create_enrollment_code(session)
+    factory = async_sessionmaker(
+        session.bind, class_=AsyncSession, expire_on_commit=False
+    )
+    monkeypatch.setattr(auth_cli, "init_db", AsyncMock())
+    monkeypatch.setattr(auth_cli, "load_all_settings", AsyncMock())
+    monkeypatch.setattr(auth_cli, "async_session", factory)
+    status = await auth_cli._main(
+        auth_cli._parser().parse_args(["enroll", "--origin", "https://dash.example/"])
+    )
+    link = capsys.readouterr().out.splitlines()[-1]
+    prefix = "https://dash.example/auth/enroll#code="
+    assert status == 0
+    assert link.startswith(prefix)
+    code = link.removeprefix(prefix)
     wrong_code = await auth_client.post(
         "/auth/enroll/options", json={"code": "wrong"}, headers=SAME_ORIGIN
     )

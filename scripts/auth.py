@@ -1,17 +1,21 @@
 """Manage passkey enrollment and API tokens from the server shell.
 
 Usage:
-    uv run python -m scripts.auth enroll
+    uv run python -m scripts.auth enroll [--origin https://dash.example]
     uv run python -m scripts.auth token create NAME
     uv run python -m scripts.auth token list
     uv run python -m scripts.auth token revoke NAME
 
-``enroll`` prints a one-time code. Open ``/auth/enroll`` on the dashboard and
-type the code there to add a passkey. Use it again if every passkey is lost.
+``enroll`` prints a one-time link to ``/auth/enroll`` that adds a passkey.
+The code is in the URL fragment, which the browser never sends to the server.
+The origin comes from ``--origin``, else from the ``app.base_url`` setting.
+Without either, it prints the code to type on the page. Use it again if every
+passkey is lost.
 """
 
 import argparse
 import asyncio
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
@@ -23,13 +27,17 @@ from financial_dashboard.services.auth import (
     list_api_tokens,
     revoke_api_token,
 )
+from financial_dashboard.services.settings import get_app_base_url, load_all_settings
 
 
 def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("enroll", help="Print a one-time code that adds a passkey")
+    enroll = sub.add_parser("enroll", help="Print a one-time link that adds a passkey")
+    enroll.add_argument(
+        "--origin", help="Dashboard origin, such as https://dash.example"
+    )
     token = sub.add_parser("token", help="Manage API tokens").add_subparsers(
         dest="token_cmd", required=True
     )
@@ -47,10 +55,12 @@ async def _main(args: argparse.Namespace) -> int:
     async with async_session() as session:
         match args.cmd, getattr(args, "token_cmd", None):
             case "enroll", _:
-                code = await create_enrollment_code(session)
-                minutes = int(ENROLLMENT_TTL.total_seconds() // 60)
-                print(f"One-time code (works for {minutes} minutes): {code}")
-                print("Open /auth/enroll on the dashboard and type the code.")
+                await load_all_settings()
+                origin = (args.origin or get_app_base_url()).rstrip("/")
+                if origin and not _is_origin(origin):
+                    print(f"{origin!r} is not an http(s) origin.")
+                    return 1
+                _print_enrollment(await create_enrollment_code(session), origin)
             case "token", "create":
                 if (created := await create_api_token(session, args.name)) is None:
                     print(f"The name {args.name!r} is empty or in use.")
@@ -69,6 +79,28 @@ async def _main(args: argparse.Namespace) -> int:
                     return 1
                 print(f"Revoked {args.name!r}.")
     return 0
+
+
+def _is_origin(value: str) -> bool:
+    """Tell if a value is a bare http(s) origin, with no path or query."""
+    parts = urlsplit(value)
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.netloc)
+        and not (parts.path or parts.query or parts.fragment)
+    )
+
+
+def _print_enrollment(code: str, origin: str) -> None:
+    """Print the enrollment link, or the bare code when no origin is known."""
+    minutes = int(ENROLLMENT_TTL.total_seconds() // 60)
+    if origin:
+        print(f"Open this link within {minutes} minutes to add a passkey:")
+        print(f"{origin}/auth/enroll#code={code}")
+        return
+    print(f"One-time code (works for {minutes} minutes): {code}")
+    print("Open /auth/enroll on the dashboard and type the code.")
+    print("Pass --origin or set app.base_url to get a link.")
 
 
 if __name__ == "__main__":
