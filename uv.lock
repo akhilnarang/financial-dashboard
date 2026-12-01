@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "bank-sms-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-sms-parser#862f386e5a499f29364c51039b440c21efa53c8b" }
+source = { git = "https://github.com/akhilnarang/bank-sms-parser#ff27d59e6387e68a98a46d3adfb9b1637a39acfd" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
