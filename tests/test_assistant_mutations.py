@@ -1,5 +1,9 @@
+from decimal import Decimal
+
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import (
     Account,
@@ -7,17 +11,27 @@ from financial_dashboard.db.models import (
     ExtensionSyncState,
     Transaction,
 )
-from financial_dashboard.services.assistant.contracts import ApplyTransactionChanges
+from financial_dashboard.services.assistant.assistant_writes import (
+    apply_assistant_write,
+    describe_assistant_write,
+)
+from financial_dashboard.services.assistant.contracts import (
+    ApplyTransactionChanges,
+    CreateReceivable,
+)
 from financial_dashboard.services.assistant.mutations import (
     MutationRejected,
     apply_transaction_changes,
 )
 from financial_dashboard.services.assistant.intent_policy import (
     derive_merchant_pattern,
+    intent_signals,
+    is_assistant_write_request,
     is_direct_affirmative,
     merchant_rule_is_explicit,
 )
 from financial_dashboard.services.categorization.vocabulary import ensure_category
+from financial_dashboard.services.receivables import list_receivables, receivable_read
 
 
 def _txn():
@@ -323,7 +337,73 @@ def test_merchant_rule_requires_durable_non_negated_cue():
     )
 
 
-def test_pending_confirmation_accepts_only_direct_affirmative():
+@pytest.mark.anyio
+async def test_split_receivable_uses_unique_charges_and_rounds_half_up(
+    session: AsyncSession,
+) -> None:
+    """Check the quoted and saved share for a payable with repeated charge IDs.
+
+    Args:
+        session: The test database session.
+
+    Returns:
+        None.
+    """
+    session.add_all(
+        Transaction(
+            id=i,
+            bank="test",
+            email_type="test",
+            direction="credit",
+            amount=Decimal(amount),
+        )
+        for i, amount in enumerate(("10.01", "20.00"), start=1)
+    )
+    await session.flush()
+    request = CreateReceivable(
+        name="create_receivable",
+        kind="payable",
+        person="Jane",
+        split_ways=2,
+        charge_transaction_ids=[1, 2, 1],
+    )
+    assert await describe_assistant_write(session, request) == (
+        "Record that you owe Jane ₹15.01 (1/2 of ₹30.01, charges #1, #2)?"
+    )
+    await apply_assistant_write(session, request)
+    (row,) = await list_receivables(session, status=None)
+    saved = receivable_read(row)
+    assert saved.amount == Decimal("15.01")
+    assert saved.charge_transaction_ids == [1, 2]
+
+
+def test_split_receivable_requires_one_amount_source() -> None:
+    """Refuse a request with both an explicit amount and a split.
+
+    Returns:
+        None.
+    """
+    with pytest.raises(ValidationError, match="exactly one"):
+        CreateReceivable(
+            name="create_receivable",
+            kind="receivable",
+            person="Jane",
+            amount="10.00",
+            split_ways=2,
+            charge_transaction_ids=[1],
+        )
+
+
+def test_write_intent_distinguishes_commands_questions_and_confirmations() -> None:
+    """Check which messages permit a write proposal or confirm one.
+
+    Returns:
+        None.
+    """
+    message = "split 12345 with JANE DOE"
+    assert intent_signals(message).receivables is True
+    assert is_assistant_write_request(message)
+    assert not is_assistant_write_request(f"{message}?")
     assert is_direct_affirmative("go ahead")
     assert not is_direct_affirmative("yes, and change the note")
 

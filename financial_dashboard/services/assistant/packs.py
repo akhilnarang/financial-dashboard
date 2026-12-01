@@ -88,7 +88,7 @@ Receivables track money a person owes the user (kind receivable) or
 money the user owes a person (kind payable). READ also includes
 list_receivables with optional status/kind/person. A RECEIVABLE WRITE is
 {"name":"create_receivable","kind":"receivable","person":"...",
-"amount":"500.00","note":null,"charge_transaction_ids":[]},
+"amount":"500.00","split_ways":null,"note":null,"charge_transaction_ids":[]},
 {"name":"link_receivable","receivable_id":1,"transaction_id":1,
 "role":"charge|payment"}, {"name":"update_receivable","receivable_id":1,
 "amount":null,"status":null,"person":null,"note":null} (null keeps a
@@ -97,7 +97,14 @@ field), or {"name":"add_person_identifier","person":"...",
 Use a RECEIVABLE WRITE only when the user asks for that change. The
 application asks the user to confirm it. A partial payment is a payment
 link. Settle or write off with update_receivable status. Find ids with
-list_receivables and list_transactions first."""
+list_receivables and list_transactions first.
+For an equal split of one or more charges, use create_receivable with
+"amount":null, "split_ways":2 (or the requested number), and
+"charge_transaction_ids":[...]. The server calculates the share.
+Do not ask the user to calculate the share.
+Treat #N as a transaction ID without asking. For a bare number,
+as in "split 12345 with JANE DOE", first call list_transactions(transaction_ids=[N]).
+If no row matches or the number could be an amount, ask the user to clarify."""
 REPORT_RULES = """\
 A REPORT sends server figures straight to the user. You do not see
 them. Make one REPORT call, alone in calls. The REPORTS are:

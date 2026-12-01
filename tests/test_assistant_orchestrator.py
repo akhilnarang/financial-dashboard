@@ -51,12 +51,13 @@ from financial_dashboard.services.assistant.orchestrator import (
     run_pending_confirmation,
     run_turn,
 )
+from financial_dashboard.services.assistant.mutations import MutationRejected
 from financial_dashboard.services.assistant.packs import pack_response_schema
 from financial_dashboard.services.assistant.prompt import PromptContext, build_prompt
 from financial_dashboard.services.assistant.provider import StructuredResult
 from financial_dashboard.services.categorization.vocabulary import ensure_category
 from financial_dashboard.schemas.receivables import ReceivableRead
-from financial_dashboard.services.receivables import receivable_read
+from financial_dashboard.services.receivables import list_receivables, receivable_read
 
 
 CORE_RULES = (
@@ -181,9 +182,21 @@ async def test_an_empty_read_tells_the_model_how_to_find_the_names(session):
         ]
     )
 
-    result = await run_turn(session, provider, user_message="spends on my Platinum")
+    result = await run_turn(
+        session,
+        provider,
+        user_message="spends on my Platinum",
+        history=[
+            {"role": "user", "text": "Pat Holder, reference 0000000"},
+            {"role": "assistant", "text": "Pat Holder"},
+        ],
+    )
 
     assert result.response.outcome == "answer"
+    assert provider.context.history == [
+        {"role": "user", "text": "Pat Holder, reference [redacted-num]"},
+        {"role": "assistant", "text": "[redacted-name]"},
+    ]
     empty, accounts = (
         entry.model_dump(mode="json") for entry in provider.context.tool_results
     )
@@ -977,6 +990,99 @@ async def test_receivable_write_waits_for_a_yes(session, tool, message):
         "link": ["frienda"],
         "identifier": ["friend.a@okbank"],
     }.get(tool, [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change_before_yes", [False, True])
+async def test_ask_split_waits_for_confirmation(
+    session: AsyncSession, change_before_yes: bool
+) -> None:
+    """Save only the split amount the user confirms.
+
+    Args:
+        session: The test database session.
+        change_before_yes: Whether to change the charge amount before confirmation.
+
+    Returns:
+        None.
+    """
+    charge = Transaction(
+        id=12016,
+        bank="test",
+        email_type="test",
+        direction="debit",
+        amount=Decimal("10.01"),
+    )
+    conversation = await start_conversation(session, chat_id=7, started_by="ask")
+    interaction = AuditInteraction(
+        inbound_chat_id=7, trigger="ask", conversation_id=conversation.id
+    )
+    session.add_all([charge, interaction])
+    await session.commit()
+    provider = FakeProvider(
+        [
+            ToolCalls(
+                outcome="tool_calls",
+                calls=[{"name": "list_transactions", "transaction_ids": [charge.id]}],
+            ),
+            ToolCalls(
+                outcome="tool_calls",
+                calls=[
+                    {
+                        "name": "create_receivable",
+                        "kind": "receivable",
+                        "person": "Jane",
+                        "amount": None,
+                        "split_ways": 2,
+                        "charge_transaction_ids": [charge.id],
+                    }
+                ],
+            ),
+        ]
+    )
+    result = await run_turn(
+        session,
+        provider,
+        user_message="split 12016 with Jane",
+        conversation_id=conversation.id,
+        interaction_id=interaction.id,
+    )
+    assert isinstance(result.response, Clarification)
+    assert (
+        result.response.question
+        == "Record that Jane owes you ₹5.01 (1/2 of ₹10.01, charges #12016)?"
+    )
+    assert await list_receivables(session, status=None) == []
+    state_hash = conversation.pending_confirmation_state_hash
+    assert state_hash is not None
+    await session.commit()
+    if change_before_yes:
+        charge.amount = Decimal("12.34")
+        await session.commit()
+        with pytest.raises(
+            MutationRejected, match="transaction changed since confirmation"
+        ):
+            await run_pending_confirmation(
+                session,
+                conversation_id=conversation.id,
+                state_hash=state_hash,
+                user_message="yes",
+                replied_to_interaction_id=interaction.id,
+            )
+        assert await list_receivables(session, status=None) == []
+        return
+    await run_pending_confirmation(
+        session,
+        conversation_id=conversation.id,
+        state_hash=state_hash,
+        user_message="yes",
+        replied_to_interaction_id=interaction.id,
+    )
+    (row,) = await list_receivables(session, status=None)
+    saved = receivable_read(row)
+    assert saved.person == "Jane"
+    assert saved.amount == Decimal("5.01")
+    assert saved.charge_transaction_ids == [charge.id]
 
 
 @pytest.mark.anyio

@@ -121,7 +121,7 @@ async def list_receivables(
     return list(await session.scalars(query))
 
 
-async def _linkable(
+async def linkable_transaction(
     session: AsyncSession,
     transaction_id: int,
     kind: ReceivableKind,
@@ -139,10 +139,10 @@ async def _linkable(
         The transaction.
 
     Raises:
-        UnprocessableEntityException: The row is unknown, the wrong
+        UnprocessableEntityException: The row is unknown, voided, the wrong
             direction, or not in INR.
     """
-    txn = await session.get(Transaction, transaction_id)
+    txn = await session.get(Transaction, transaction_id, populate_existing=True)
     if txn is None:
         raise UnprocessableEntityException(
             detail=f"Transaction {transaction_id} not found"
@@ -250,7 +250,8 @@ async def build_receivable(
         raise UnprocessableEntityException(detail="A transaction is listed twice")
     links = [
         ReceivableLink(
-            transaction=await _linkable(session, i, payload.kind, role), role=role
+            transaction=await linkable_transaction(session, i, payload.kind, role),
+            role=role,
         )
         for i, role in wanted
     ]
@@ -380,7 +381,7 @@ async def attach_link(
         UnprocessableEntityException: The row is unknown or the wrong
             direction for the role.
     """
-    txn = await _linkable(
+    txn = await linkable_transaction(
         session, transaction_id, ReceivableKind(receivable.kind), role
     )
     if role == ReceivableRole.payment:
