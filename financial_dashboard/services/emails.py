@@ -58,7 +58,13 @@ from financial_dashboard.services.telegram import (
 
 logger = logging.getLogger(__name__)
 
-NON_TRANSACTION_EMAIL_TYPES = frozenset({"icici_cc_usage_control_notice"})
+NON_TRANSACTION_EMAIL_TYPES = frozenset(
+    {
+        "au_foreign_remittance_notice",
+        "au_remittance_request_notice",
+        "icici_cc_usage_control_notice",
+    }
+)
 
 
 def _serialize_datetime(value: datetime.datetime | None) -> str | None:
