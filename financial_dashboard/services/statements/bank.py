@@ -169,6 +169,7 @@ _MASK_ONLY_COUNTERPARTY = re.compile(
     r"(?:mobile|acct|account)?\s*x{3,}\d+", re.IGNORECASE
 )
 _CODED_COUNTERPARTY = re.compile(r"BIL\*(?:NEFT|RTGS|IMPS|UPI)\*[A-Z0-9]+", re.I)
+_UNRECONCILED_HOLD_ERROR = "statement does not reconcile; held for review"
 
 
 class BankStatementProcessingError(Exception):
@@ -1071,7 +1072,8 @@ async def notify_balance_mismatches(
     Balance does not refuse a match, so two kinds of row need a check: a match
     whose alert balance differs from the statement balance, and a row held
     back as ambiguous. Funds on hold explain both when the statement tallies.
-    Otherwise a match may be wrong or a held row may be new.
+    Otherwise a match may be wrong or a held row may be new. Rows held because
+    the parsed statement does not reconcile always get a note.
 
     Args:
         upload: The imported statement.
@@ -1083,7 +1085,8 @@ async def notify_balance_mismatches(
     """
     mismatches = [e for e in recon["matched"] if _balances_disagree(e)]
     held = [e for e in recon["missing"] if e.get("ambiguous") and not e.get("imported")]
-    if not (mismatches or held) or not is_telegram_configured():
+    unreconciled = sum(1 for e in recon["missing"] if e.get("held_unreconciled"))
+    if not (mismatches or held or unreconciled) or not is_telegram_configured():
         return
     # function-local: services.reconcile imports this module.
     from financial_dashboard.services.reconcile import statement_gap
@@ -1094,16 +1097,19 @@ async def notify_balance_mismatches(
     except Exception:
         # The import is already committed. A failed check must not undo it.
         logger.warning("Statement tally check failed", exc_info=True)
-        return
+        gap = None
     # balance_verification uses the same 1-unit tolerance.
     if gap is None or abs(gap) < 1:
-        return
+        if not unreconciled:
+            return
+        gap, mismatches, held = None, [], []
     await send_statement_balance_note(
         get_telegram_chat_id(),
         account_label=account_label,
         mismatches=mismatches,
         held=held,
         gap=gap,
+        unreconciled=unreconciled,
     )
 
 
@@ -1206,6 +1212,8 @@ async def import_missing_bank_txns(
     parsed: ParsedBankStatement,
     account: "Account",
     recon: dict,
+    *,
+    import_unreconciled: bool = False,
 ) -> list["Transaction"]:
     """Import ``recon["missing"]`` entries as bank-statement ``Transaction`` rows.
 
@@ -1216,6 +1224,10 @@ async def import_missing_bank_txns(
     Failures are tagged on the missing entry (``duplicate`` /
     ``import_error`` / ``import_failed``); the upload row stays committed
     with whatever subset succeeded.
+
+    When the parser checked the balances and they do not reconcile, a parse
+    error can glue or split rows. Then no row is imported. Each held entry
+    gets ``held_unreconciled=True`` so the owner can examine it first.
 
     Args:
         session: Open async SQLAlchemy session. The caller owns the
@@ -1232,12 +1244,21 @@ async def import_missing_bank_txns(
             ``duplicate``/``import_error``/``import_failed`` tags. Entries
             already marked ``imported`` are skipped, making this function
             idempotent.
+        import_unreconciled: Import the rows even when the statement does not
+            reconcile. Only an explicit owner action sets it.
 
     Returns:
         The newly-created ``Transaction`` objects, in order of processing.
         Excludes rows already imported in a prior call. Callers that only
         need the count can take ``len()`` of the result.
     """
+    check = parsed.reconciliation
+    hold = (
+        not import_unreconciled
+        and check is not None
+        and check.balance_delta is not None
+        and not check.reconciled
+    )
     link_ctx = await build_link_context(session)
     imported: list[Transaction] = []
     for entry in recon["missing"]:
@@ -1248,6 +1269,10 @@ async def import_missing_bank_txns(
                 "ambiguous match — the DB may already hold this transaction under a "
                 "row it could not be safely paired with; resolve manually"
             )
+            continue
+        if hold:
+            entry["held_unreconciled"] = True
+            entry["import_error"] = _UNRECONCILED_HOLD_ERROR
             continue
         try:
             amount = _parse_amount(entry["amount"])

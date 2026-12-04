@@ -126,6 +126,23 @@ async def bank_statement_retry(
     return RedirectResponse(url=f"/statements/bank/{upload_id}", status_code=303)
 
 
+@router.post("/statements/bank/{upload_id}/import-held")
+async def bank_statement_import_held(upload_id: int) -> RedirectResponse:
+    """Import the rows held because the statement does not reconcile.
+
+    Args:
+        upload_id: The bank statement upload to reparse.
+
+    Returns:
+        A redirect to the statement page, with an error when the reparse fails.
+    """
+    if await retry_bank_statement_upload(upload_id, "", import_unreconciled=True):
+        return RedirectResponse(url=f"/statements/bank/{upload_id}", status_code=303)
+    return RedirectResponse(
+        url=f"/statements/bank/{upload_id}?error=Reparse+failed", status_code=303
+    )
+
+
 @router.post("/statements/bank/{upload_id}/delete")
 async def bank_statement_delete(
     upload_id: int,

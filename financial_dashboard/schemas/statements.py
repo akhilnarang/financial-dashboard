@@ -105,6 +105,12 @@ class StatementReparseRequest(BaseModel):
     ] = SecretStr("")
 
 
+class BankStatementReparseRequest(StatementReparseRequest):
+    """Bank statement reparse options."""
+
+    import_unreconciled: bool = False
+
+
 class CcStatementBatchResponse(BaseModel):
     items: Annotated[list[CcStatementRead], Field(max_length=100)]
     missing_ids: Annotated[list[int], Field(max_length=100)]

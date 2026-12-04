@@ -207,6 +207,16 @@
 
 {% elif recon %}
 
+{% set held_unreconciled = recon.missing|selectattr("held_unreconciled")|list %}
+{% if held_unreconciled %}
+<article class="card" style="margin-bottom: 1.5rem; border-left: 3px solid var(--clr-debit);">
+    <p><strong>This statement does not reconcile.</strong> {{ held_unreconciled|length }} new rows are held. Check them below, then import them.</p>
+    <form method="post" action="/statements/bank/{{ upload.id }}/import-held" style="margin-top: 0.75rem;">
+        <button type="submit" style="margin-block-end: 0;">Import held rows</button>
+    </form>
+</article>
+{% endif %}
+
 {# ── Statement Summary ─────────────────────────────────────────────── #}
 
 <div class="stmt-summary">

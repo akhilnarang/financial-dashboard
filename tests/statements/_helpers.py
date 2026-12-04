@@ -155,6 +155,7 @@ def bank_parsed(
     account_holder_name=None,
     debit_total="0.00",
     credit_total="0.00",
+    reconciliation=None,
 ):
     return ParsedBankStatement(
         file="test.pdf",
@@ -168,6 +169,7 @@ def bank_parsed(
         account_holder_name=account_holder_name,
         debit_total=debit_total,
         credit_total=credit_total,
+        reconciliation=reconciliation,
     )
 
 

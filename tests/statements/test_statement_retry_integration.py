@@ -14,6 +14,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
+from bank_statement_parser.parsers.reconciliation import build_reconciliation
+
 from financial_dashboard.config import get_fernet
 from financial_dashboard.db import (
     BankStatementUpload,
@@ -234,3 +236,75 @@ async def test_retry_bank_scopes_candidates_and_holds_back_contention(
         far = next(e for e in recon["missing"] if e["narration"] == "FAR")
         assert far["candidate_transaction_ids"] == []
         assert far["duplicate"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reconciles", [True, False])
+async def test_retry_bank_holds_new_rows_when_statement_does_not_reconcile(
+    maker, statements_dir, monkeypatch, tmp_path, client, reconciles
+):
+    """A parse whose balances do not reconcile may hold phantom rows. Its new
+    rows are held and flagged until the owner imports them by hand. Matching
+    still runs. A statement that reconciles imports at once."""
+    import financial_dashboard.services.statements.bank as bank_module
+    from financial_dashboard.services.statements import shared as shared_module
+
+    acc_id = await h.add_bank_account(maker)
+    pdf = tmp_path / "bank.pdf"
+    pdf.write_bytes(b"%PDF fake")
+    upload_id = await _seed_bank_upload(maker, acc_id, file_path=str(pdf))
+    async with maker() as session:
+        session.add(
+            Transaction(
+                account_id=acc_id,
+                bank="hdfc",
+                email_type="hdfc_upi",
+                direction="debit",
+                amount=Decimal("500.00"),
+                transaction_date=datetime.date(2026, 7, 2),
+                reference_number="KNOWNREF",
+            )
+        )
+        await session.commit()
+
+    rows = [
+        h.bank_txn(date="02/07/2026", amount="500.00", reference_number="KNOWNREF"),
+        h.bank_txn(date="05/07/2026", amount="1,000.00", narration="NEW"),
+    ]
+    closing = "8,500.00" if reconciles else "9,000.00"
+    parsed = h.bank_parsed(
+        opening_balance="10,000.00",
+        closing_balance=closing,
+        transactions=rows,
+        reconciliation=build_reconciliation(rows, "10,000.00", closing),
+    )
+    monkeypatch.setattr(bank_module, "parse_bank_statement", lambda *a, **kw: parsed)
+    monkeypatch.setattr(shared_module, "parse_bank_statement", lambda *a, **kw: parsed)
+    notes = h.capture_balance_notes(monkeypatch)
+
+    assert await retry_bank_statement_upload(upload_id, "") is True
+    async with maker() as session:
+        upload = await session.get(BankStatementUpload, upload_id)
+        assert upload.matched_count == 1
+        assert upload.imported_count == (1 if reconciles else 0)
+        txns = (await session.execute(select(Transaction))).scalars().all()
+        assert len(txns) == (2 if reconciles else 1)
+    if reconciles:
+        assert upload.error is None
+        assert notes == []
+        return
+
+    assert upload.missing_count == 1
+    assert upload.error.startswith("Statement does not reconcile. 1 new row(s) held.")
+    assert len(notes) == 1
+    assert "1 new rows are held" in notes[0]
+
+    resp = await client.post(f"/statements/bank/{upload_id}/import-held")
+    assert resp.status_code == 303
+    async with maker() as session:
+        upload = await session.get(BankStatementUpload, upload_id)
+        assert upload.imported_count == 1
+        assert upload.missing_count == 0
+        assert upload.error is None
+        txns = (await session.execute(select(Transaction))).scalars().all()
+        assert sorted(t.amount for t in txns) == [Decimal("500.00"), Decimal("1000.00")]

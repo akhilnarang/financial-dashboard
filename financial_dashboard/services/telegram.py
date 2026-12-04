@@ -463,7 +463,8 @@ async def send_statement_balance_note(
     account_label: str,
     mismatches: list[dict],
     held: list[dict],
-    gap: Decimal,
+    gap: Decimal | None,
+    unreconciled: int = 0,
 ) -> None:
     """Warn that a statement does not tally and list the rows to check.
 
@@ -476,7 +477,10 @@ async def send_statement_balance_note(
         mismatches: Matched reconciliation entries whose alert and statement
             balances differ.
         held: Missing entries held back as ambiguous.
-        gap: DB net minus the statement balance change.
+        gap: DB net minus the statement balance change. None when it tallies
+            or could not be checked.
+        unreconciled: Count of new rows held because the parsed statement
+            does not reconcile.
 
     Returns:
         None. A failure is logged and not raised.
@@ -486,9 +490,15 @@ async def send_statement_balance_note(
         return
     try:
         lines = [
-            f"\u26a0\ufe0f <b>{html.escape(account_label)}</b> statement does not tally",
-            f"DB net minus statement change: {format_money(gap, 'INR')}",
+            f"\u26a0\ufe0f <b>{html.escape(account_label)}</b> statement does not tally"
         ]
+        if gap is not None:
+            lines.append(f"DB net minus statement change: {format_money(gap, 'INR')}")
+        if unreconciled:
+            lines.append(
+                f"Parsed rows do not reconcile. {unreconciled} new rows are held. "
+                "Check them on the statement page."
+            )
         lines += _capped(
             f"{e['date']} {e['direction']} \u20b9{e['amount']}: alert balance "
             f"\u20b9{e['db_balance']} vs statement \u20b9{e['balance']}"
