@@ -118,6 +118,35 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
         assert "Kotak" in (uploads[kotak_id].error or "")
         txn = (await session.execute(select(Transaction))).scalars().one()
         assert txn.counterparty == "AMAZON"
+        upload = uploads[acc_id]
+        upload.payment_status = PaymentStatus.PAID
+        first_id = upload.id
+        await session.commit()
+
+    # A re-upload of the same cycle reuses the row and keeps a manual PAID.
+    parsed = h.cc_parsed(
+        due_date="15/8/2026",
+        transactions=[
+            h.cc_txn(date="01/07/2026", amount="1,000.00", narration="AMAZON")
+        ],
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/statements/upload",
+            data={"account_id": acc_id, "password": ""},
+            files={"file": _file_bytes()},
+        )
+    assert resp.headers["location"] == f"/statements/{first_id}"
+    async with maker() as session:
+        upload = (
+            await session.execute(
+                select(StatementUpload).where(StatementUpload.account_id == acc_id)
+            )
+        ).scalars().one()
+        assert upload.payment_status == PaymentStatus.PAID
+        assert len((await session.execute(select(Transaction))).scalars().all()) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +339,7 @@ async def _seed_cc_upload_with_status(
             status="imported",
             due_date="15/08/2026",
             total_amount_due=total,
+            reconciliation_data=json.dumps({"matched": [], "missing": []}),
             payment_status=payment_status,
             payment_paid_amount=paid_amount,
             payment_paid_at=(
@@ -343,6 +373,8 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
             assert upload.payment_paid_amount == Decimal("5000.00")
             first_paid_at = upload.payment_paid_at
         assert first_paid_at is not None
+        page = await client.get(f"/statements/{upload_id}")
+        assert ">paid</span>" in page.text
 
         # A second mark_paid must not stamp a new paid_at.
         await client.post(
@@ -366,13 +398,14 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
 
 
 @pytest.mark.anyio
-async def test_mark_unpaid_preserves_partial(maker):
-    """Marking unpaid from PARTIALLY_PAID must keep the real partial amount
-    (from bank auto-detection) so history isn't lost; only the manual full-pay
-    marker is cleared, and the status stays PARTIALLY_PAID."""
+@pytest.mark.parametrize("status", [PaymentStatus.PARTIALLY_PAID, PaymentStatus.LATE])
+async def test_mark_unpaid_preserves_partial(maker, status):
+    """Marking unpaid from PARTIALLY_PAID or LATE must keep the real partial
+    amount (from bank auto-detection) so history isn't lost; the status
+    becomes PARTIALLY_PAID."""
     upload_id, _ = await _seed_cc_upload_with_status(
         maker,
-        payment_status=PaymentStatus.PARTIALLY_PAID,
+        payment_status=status,
         paid_amount=Decimal("2000.00"),
     )
     app = _build_app(maker)
@@ -460,12 +493,21 @@ async def test_delete_duplicate_statement_restores_active_liability(
 
 
 @pytest.mark.anyio
-async def test_reprocess_resets_tracking_when_due_changes(
-    maker, monkeypatch, tmp_path, statements_dir
+@pytest.mark.parametrize(
+    ("due_date", "total_due", "kept", "offsets"),
+    [
+        ("15/08/2026", "6,000.00", False, "[]"),
+        ("15/8/2026", "5000.00", True, '["7"]'),
+        ("20/08/2026", "5,000.00", True, "[]"),
+    ],
+    ids=["total-changed", "format-only", "due-changed"],
+)
+async def test_reprocess_resets_tracking_only_when_total_changes(
+    maker, monkeypatch, tmp_path, statements_dir, due_date, total_due, kept, offsets
 ):
-    """Reprocess must reset payment_status/paid_amount/offsets when the
-    statement's due date or total changes (new statement cycle). A second
-    reprocess must not import the same rows again."""
+    """Reprocess clears a manual PAID when the parsed total changes. A change
+    of format only keeps it. A new due date keeps it but clears the sent
+    reminders. A second reprocess must not import the same rows again."""
     import financial_dashboard.web.statements as cc_routes
 
     acc_id = await h.add_cc_account(maker)
@@ -479,21 +521,20 @@ async def test_reprocess_resets_tracking_when_due_changes(
             file_path=str(pdf_path),
             status="imported",
             card_number="XXXX XXXX XXXX 1234",
-            due_date="15/07/2026",
+            due_date="15/08/2026",
             total_amount_due="5,000.00",
-            payment_status=PaymentStatus.PARTIALLY_PAID,
-            payment_paid_amount=Decimal("2000.00"),
+            payment_status=PaymentStatus.PAID,
+            payment_paid_amount=Decimal("5000.00"),
             payment_sent_offsets='["7"]',
         )
         session.add(upload)
         await session.commit()
         upload_id = upload.id
 
-    # Reparse yields a NEW due date → triggers tracking reset.
     parsed = h.cc_parsed(
         card_number="XXXX XXXX XXXX 1234",
-        due_date="15/08/2026",
-        total_due="6,000.00",
+        due_date=due_date,
+        total_due=total_due,
         transactions=[
             h.cc_txn(date="01/08/2026", amount="500.00", narration="NEW"),
         ],
@@ -520,9 +561,64 @@ async def test_reprocess_resets_tracking_when_due_changes(
         assert upload.status == "partial_import"
         assert (upload.imported_count, upload.matched_count) == (1, 0)
         assert upload.missing_count == 1
-        assert upload.payment_status is None
-        assert upload.payment_paid_amount == Decimal("0")
-        assert upload.payment_paid_at is None
-        assert upload.payment_sent_offsets == "[]"
-        assert upload.due_date == "15/08/2026"
-        assert upload.total_amount_due == "6,000.00"
+        assert upload.total_amount_due == total_due
+        assert upload.payment_sent_offsets == offsets
+        if kept:
+            assert upload.payment_status == PaymentStatus.PAID
+            assert upload.payment_paid_amount == Decimal("5000.00")
+        else:
+            assert upload.payment_status is None
+            assert upload.payment_paid_amount == Decimal("0")
+
+
+@pytest.mark.anyio
+async def test_reprocess_of_a_locked_upload_reuses_the_cycle_row(
+    maker, monkeypatch, statements_dir
+):
+    """Reprocess of a locked re-send of a held cycle must not add a second
+    row. The holder keeps its own PDF and its manual PAID."""
+    import financial_dashboard.web.statements as cc_routes
+
+    acc_id = await h.add_cc_account(maker)
+    holder_pdf = statements_dir / "holder.pdf"
+    locked_pdf = statements_dir / "locked.pdf"
+    holder_pdf.write_bytes(b"%PDF fake")
+    locked_pdf.write_bytes(b"%PDF fake")
+    async with maker() as session:
+        holder = StatementUpload(
+            account_id=acc_id,
+            bank="hdfc",
+            filename="holder.pdf",
+            file_path=str(holder_pdf),
+            status="imported",
+            due_date="15/08/2026",
+            total_amount_due="5,000.00",
+            payment_status=PaymentStatus.PAID,
+            payment_paid_amount=Decimal("5000.00"),
+        )
+        locked = StatementUpload(
+            account_id=acc_id,
+            bank="hdfc",
+            filename="locked.pdf",
+            file_path=str(locked_pdf),
+            status="password_required",
+        )
+        session.add_all([holder, locked])
+        await session.commit()
+        holder_id, locked_id = holder.id, locked.id
+
+    parsed = h.cc_parsed(due_date="15/08/2026")
+    monkeypatch.setattr(cc_routes, "parse_statement", lambda *a, **kw: parsed)
+    app = _build_app(maker)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(f"/statements/{locked_id}/reprocess")
+    assert resp.headers["location"] == f"/statements/{holder_id}"
+
+    async with maker() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert [(r.id, r.file_path) for r in rows] == [(holder_id, str(holder_pdf))]
+        assert rows[0].payment_status == PaymentStatus.PAID
+    assert holder_pdf.exists()
+    assert not locked_pdf.exists()

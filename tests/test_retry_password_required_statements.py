@@ -83,7 +83,7 @@ async def test_coordinator_retries_password_required_only_and_counts_failures(
         bank_statuses=["password_required", "imported"],
     )
 
-    cc_helper = AsyncMock(side_effect=[RuntimeError("boom"), True])
+    cc_helper = AsyncMock(side_effect=[RuntimeError("boom"), 1])
     bank_helper = AsyncMock(return_value=False)
     monkeypatch.setattr(accounts_module, "retry_cc_statement_upload", cc_helper)
     monkeypatch.setattr(accounts_module, "retry_bank_statement_upload", bank_helper)
@@ -133,16 +133,17 @@ async def _get_account_password(maker, account_id: int) -> str | None:
 
 def _password_gated_helper(maker, model):
     """Succeed only for "goodpw" and flip the upload status like the real
-    retry helper does."""
+    retry helper does. The CC helper returns the row id, the bank one a bool."""
+    is_cc = model is StatementUpload
 
     async def _side_effect(upload_id, password):
         if password != "goodpw":
-            return False
+            return None if is_cc else False
         async with maker() as session:
             if upload := await session.get(model, upload_id):
                 upload.status = "parsed"
                 await session.commit()
-        return True
+        return upload_id if is_cc else True
 
     return AsyncMock(side_effect=_side_effect)
 

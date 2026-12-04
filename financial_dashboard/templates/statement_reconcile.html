@@ -571,11 +571,11 @@
         <dl class="stmt-payments-metric stmt-payments-status-metric">
             <dt>Status</dt>
             <dd>
-                {% if upload.payment_status.value == "paid" %}
+                {% if upload.payment_status == "paid" %}
                 <span class="badge success-outline">paid</span>
-                {% elif upload.payment_status.value == "partially_paid" %}
+                {% elif upload.payment_status == "partially_paid" %}
                 <span class="badge badge-pending">partially paid</span>
-                {% elif upload.payment_status.value == "late" %}
+                {% elif upload.payment_status == "late" %}
                 <span class="badge danger">late</span>
                 {% else %}
                 <span class="badge stmt-payments-badge-unpaid">unpaid</span>

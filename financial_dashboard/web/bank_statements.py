@@ -22,6 +22,7 @@ from financial_dashboard.db import (
     BankStatementUpload,
     Transaction,
 )
+from financial_dashboard.core.uploads import unlink_statement_pdf
 from financial_dashboard.services.accounts import (
     retry_password_required_statements as accounts_retry_password_required_statements,
 )
@@ -32,7 +33,6 @@ from financial_dashboard.services.statements.bank import (
 from financial_dashboard.services.statements.shared import (
     retry_bank_statement_upload,
 )
-from financial_dashboard.web.forms import _unlink_statement_file
 from financial_dashboard.web.transaction_display import (
     hydrate_reconciliation_transactions,
 )
@@ -142,6 +142,6 @@ async def bank_statement_delete(
     file_path = upload.file_path
     await session.delete(upload)
     await session.commit()
-    _unlink_statement_file(file_path)
+    unlink_statement_pdf(file_path)
 
     return RedirectResponse(url="/statements", status_code=303)

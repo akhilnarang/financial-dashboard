@@ -189,6 +189,8 @@ async def cc_statement_reparse(
     An empty password uses the saved password of the account.
     A successful reparse may enrich matches, import missing transactions, update
     statement payment tracking, and emit the corresponding balance snapshot.
+    When a locked statement turns out to be a cycle that another row already
+    holds, that row takes the PDF and the response describes it.
     """
     response.headers["Cache-Control"] = "no-store"
     current_statement = await get_cc_statement_detail(session, statement_id)
@@ -201,15 +203,15 @@ async def cc_statement_reparse(
 
     session.expunge_all()
     await session.rollback()
-    succeeded = await retry_cc_statement_upload(
+    held_by = await retry_cc_statement_upload(
         statement_id, payload.password.get_secret_value()
     )
-    if not succeeded:
+    if held_by is None:
         if await get_cc_statement_detail(session, statement_id) is None:
             raise NotFoundException(detail="CC statement not found")
         raise UnprocessableEntityException(detail="CC statement reparse failed")
 
-    if statement := await get_cc_statement_detail(session, statement_id):
+    if statement := await get_cc_statement_detail(session, held_by):
         return statement
     raise NotFoundException(detail="CC statement not found")
 

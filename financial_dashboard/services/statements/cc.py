@@ -60,7 +60,6 @@ from financial_dashboard.db import (
 )
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.core.dates import parse_statement_date
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.core.masks import (
     mask_digits,
@@ -84,6 +83,12 @@ from financial_dashboard.services.linker import build_link_context, link_transac
 from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
+from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
+    find_cycle_upload,
+    parse_cc_amount,
+    parse_cc_date,
+)
 from financial_dashboard.services.statements.contention import (
     candidate_evidence,
     contended_miss,
@@ -235,11 +240,6 @@ def parse_statement(pdf_path: Path, password: str | None = None, bank: str = "au
     return parse_cc_statement_pdf(pdf_path, password, bank=bank)
 
 
-def parse_cc_amount(amount_str: str) -> Decimal:
-    """Convert cc-parser amount string '25,000.00' to Decimal."""
-    return Decimal(amount_str.replace(",", ""))
-
-
 def format_cc_amount(amount: Decimal) -> str:
     """Render a ``Decimal`` in cc-parser's comma-grouped string shape.
 
@@ -253,11 +253,6 @@ def format_cc_amount(amount: Decimal) -> str:
         indistinguishable to downstream consumers.
     """
     return f"{amount:,.2f}"
-
-
-def parse_cc_date(date_str: str) -> date_type:
-    """Convert cc-parser date 'DD/MM/YYYY' to date object."""
-    return parse_statement_date(date_str)
 
 
 def last4_from_card(card_str: str | None) -> str | None:
@@ -2024,6 +2019,54 @@ def _format_cc_money(value: Money | None) -> str | None:
     return format_cc_amount(value.amount)
 
 
+async def _summary_cycle_row(
+    session: AsyncSession,
+    account_id: int,
+    due_date: str | None,
+    total: str | None,
+    *,
+    exclude_id: int,
+) -> StatementUpload | None:
+    """Find the row that already holds an email summary's cycle.
+
+    Any row of the cycle counts, a PDF row too. A summary with no real due
+    date names no cycle, so only an equal earlier summary matches it.
+
+    Args:
+        session: The session that writes the summary.
+        account_id: The card account.
+        due_date: The summary's due date text.
+        total: The summary's total due text.
+        exclude_id: The new summary row itself.
+
+    Returns:
+        The row to update, or None.
+    """
+    if (
+        holder := await find_cycle_upload(
+            session, account_id, due_date, exclude_id=exclude_id
+        )
+    ) is not None:
+        return holder
+    return (
+        (
+            await session.execute(
+                select(StatementUpload)
+                .where(
+                    StatementUpload.source_kind == "email_summary",
+                    StatementUpload.account_id == account_id,
+                    StatementUpload.due_date == due_date,
+                    StatementUpload.total_amount_due == total,
+                    StatementUpload.id != exclude_id,
+                )
+                .order_by(StatementUpload.id)
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
 async def process_cc_statement_email_summary(
     bank: str,
     parsed_email: ParsedEmail,
@@ -2143,63 +2186,51 @@ async def process_cc_statement_email_summary(
     min_str = _format_cc_money(summary.minimum_amount_due)
 
     async with async_session() as session:
-        # One row per (account, statement cycle). Reparse hits this path
-        # repeatedly with the same payload; we update the existing row
-        # instead of accumulating duplicates.
-        existing = (
-            await session.execute(
-                select(StatementUpload).where(
-                    StatementUpload.source_kind == "email_summary",
-                    StatementUpload.account_id == account.id,
-                    StatementUpload.due_date == due_date_str,
-                    StatementUpload.total_amount_due == total_str,
-                )
+        upload = StatementUpload(
+            account_id=account.id,
+            email_id=email_id,
+            bank=parsed_email.bank or bank,
+            filename="",
+            file_path="",
+            source_kind="email_summary",
+            status="parsed",
+            card_number=card_mask,
+            due_date=due_date_str,
+            total_amount_due=total_str,
+            minimum_amount_due=min_str,
+            parsed_txn_count=0,
+            matched_count=0,
+            missing_count=0,
+            imported_count=0,
+            reconciliation_data=None,
+        )
+        session.add(upload)
+        # The flush takes the write lock, so the check below cannot race a
+        # parallel ingest of the same summary.
+        await session.flush()
+        if (
+            existing := await _summary_cycle_row(
+                session, account.id, due_date_str, total_str, exclude_id=upload.id
             )
-        ).scalar_one_or_none()
-        if existing is not None:
-            existing.bank = parsed_email.bank or bank
-            existing.card_number = card_mask
-            existing.minimum_amount_due = min_str
-            if email_id is not None:
-                existing.email_id = email_id
-            # Only emit here when init_payment_tracking won't (no due_date
-            # → no payment status set → no follow-up emit). When due_date
-            # is present, init_payment_tracking handles the emit with the
-            # correct payment_status — avoids a 'wrong intermediate value'
-            # window between the two commits.
-            if not existing.due_date:
-                await emit_cc_snapshot(session, existing)
-            await session.commit()
-            upload_id = existing.id
-        else:
-            upload = StatementUpload(
-                account_id=account.id,
-                email_id=email_id,
-                bank=parsed_email.bank or bank,
-                filename="",
-                file_path="",
-                source_kind="email_summary",
-                status="parsed",
-                card_number=card_mask,
-                due_date=due_date_str,
-                total_amount_due=total_str,
-                minimum_amount_due=min_str,
-                parsed_txn_count=0,
-                matched_count=0,
-                missing_count=0,
-                imported_count=0,
-                reconciliation_data=None,
-            )
-            session.add(upload)
-            # Only emit here when init_payment_tracking won't (no due_date
-            # → no payment status set → no follow-up emit). When due_date
-            # is present, init_payment_tracking handles the emit with the
-            # correct payment_status — avoids a 'wrong intermediate value'
-            # window between the two commits.
-            if not upload.due_date:
-                await emit_cc_snapshot(session, upload)
-            await session.commit()
-            upload_id = upload.id
+        ) is not None:
+            await session.delete(upload)
+            # A PDF row holds better data than an email summary of it.
+            if existing.source_kind == "email_summary":
+                existing.bank = parsed_email.bank or bank
+                existing.card_number = card_mask
+                existing.minimum_amount_due = min_str
+                existing.email_id = email_id or existing.email_id
+                apply_statement_facts(existing, due_date_str, total_str)
+            upload = existing
+        # Only emit here when init_payment_tracking won't (no due_date
+        # → no payment status set → no follow-up emit). When due_date
+        # is present, init_payment_tracking handles the emit with the
+        # correct payment_status — avoids a 'wrong intermediate value'
+        # window between the two commits.
+        if not upload.due_date:
+            await emit_cc_snapshot(session, upload)
+        await session.commit()
+        upload_id = upload.id
     # function-local: breaks cycle with services.reminders (reminders imports services.statements at top)
     from financial_dashboard.services.reminders import init_payment_tracking
 
@@ -2381,35 +2412,6 @@ def _parse_pdf_bytes_sync(
         return parse_statement(tmp_path, password, bank=bank)
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-async def _upload_for_due_date(
-    account_id: int, due_date: str | None
-) -> StatementUpload | None:
-    """Find an earlier upload of the statement cycle that ends on a due date.
-
-    Only a real date identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on
-    every zero-due statement, so that text identifies no cycle.
-    """
-    if not due_date:
-        return None
-    try:
-        parse_cc_date(due_date)
-    except ValueError, OverflowError:
-        return None
-    async with async_session() as session:
-        return (
-            (
-                await session.execute(
-                    select(StatementUpload).where(
-                        StatementUpload.account_id == account_id,
-                        StatementUpload.due_date == due_date,
-                    )
-                )
-            )
-            .scalars()
-            .first()
-        )
 
 
 async def _find_account(bank: str, parsed) -> Account | None:
@@ -2662,25 +2664,6 @@ async def process_statement_email(
     if account is None:
         return None
 
-    if (
-        existing := await _upload_for_due_date(account.id, parsed.due_date)
-    ) is not None:
-        logger.info(
-            "duplicate CC statement email ignored: existing upload id=%s "
-            "source_id=%s account_id=%s due_date=%s",
-            existing.id,
-            source_id,
-            account.id,
-            parsed.due_date,
-        )
-        return {
-            "statement_upload_id": existing.id,
-            "matched": 0,
-            "missing": 0,
-            "imported": 0,
-        }
-
-    # Reconcile
     async with async_session() as session:
         db_txns = (
             (
@@ -2694,18 +2677,14 @@ async def process_statement_email(
         card_masks = await load_account_card_masks(session, account.id)
 
     recon = reconcile_statement(parsed, list(db_txns), account.id, card_masks)
-
-    # Save the PDF to disk
     safe_name = safe_upload_filename(filename)
-    file_path = save_statement_pdf(pdf_bytes, safe_name)
 
-    # Create StatementUpload and import missing transactions
     async with async_session() as session:
         upload = StatementUpload(
             account_id=account.id,
             bank=parsed.bank or bank,
             filename=safe_name,
-            file_path=str(file_path),
+            file_path="",
             status="parsed",
             card_number=parsed.card_number,
             statement_name=parsed.name,
@@ -2718,6 +2697,28 @@ async def process_statement_email(
         )
         session.add(upload)
         await session.flush()
+        if (
+            existing := await find_cycle_upload(
+                session, account.id, parsed.due_date, exclude_id=upload.id
+            )
+        ) is not None:
+            existing_id = existing.id
+            await session.rollback()
+            logger.info(
+                "duplicate CC statement email ignored: existing upload id=%s "
+                "source_id=%s account_id=%s due_date=%s",
+                existing_id,
+                source_id,
+                account.id,
+                parsed.due_date,
+            )
+            return {
+                "statement_upload_id": existing_id,
+                "matched": 0,
+                "missing": 0,
+                "imported": 0,
+            }
+        upload.file_path = str(save_statement_pdf(pdf_bytes, safe_name))
 
         imported_rows = await import_missing_cc_txns(
             session, upload, parsed, account, recon

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from financial_dashboard.config import get_fernet
 from financial_dashboard.db import (
     BankStatementUpload,
+    PaymentStatus,
     StatementUpload,
     Transaction,
 )
@@ -87,28 +88,97 @@ async def test_retry_cc_wrong_password_then_import_is_idempotent(
     monkeypatch.setattr(cc_module, "parse_statement", _parse)
     monkeypatch.setattr(shared_module, "parse_statement", _parse)
 
+    # A missing row and a wrong password both report no row.
+    assert await retry_cc_statement_upload(upload_id + 1, "secret") is None
     # A supplied password wins over the saved one.
-    assert await retry_cc_statement_upload(upload_id, "wrongpw") is False
+    assert await retry_cc_statement_upload(upload_id, "wrongpw") is None
     async with maker() as session:
         upload = await session.get(StatementUpload, upload_id)
         assert upload.status == "password_required"
         assert upload.error
 
     # An empty password falls back to the saved one.
-    assert await retry_cc_statement_upload(upload_id, "") is True
+    assert await retry_cc_statement_upload(upload_id, "") == upload_id
     async with maker() as session:
         upload = await session.get(StatementUpload, upload_id)
         assert upload.status == "imported"
         assert upload.imported_count == 1
 
     # A second retry matches the imported row and imports nothing.
-    assert await retry_cc_statement_upload(upload_id, "secret") is True
+    assert await retry_cc_statement_upload(upload_id, "secret") == upload_id
     async with maker() as session:
         txns = (await session.execute(select(Transaction))).scalars().all()
         assert len(txns) == 1
         upload = await session.get(StatementUpload, upload_id)
         assert upload.status == "imported"
         assert (upload.imported_count, upload.matched_count) == (1, 0)
+        upload.payment_status = PaymentStatus.PAID
+        upload.payment_paid_amount = Decimal("5000.00")
+        await session.commit()
+
+    # A reparse that raises the total clears a manual PAID.
+    parsed = h.cc_parsed(
+        total_due="6,000.00",
+        transactions=[h.cc_txn(date="01/07/2026", amount="1,000.00", narration="X")],
+    )
+    assert await retry_cc_statement_upload(upload_id, "secret") == upload_id
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+        assert upload.payment_status is None
+        assert upload.payment_paid_amount == Decimal("0")
+
+
+@pytest.mark.anyio
+async def test_retry_locked_upload_of_a_held_cycle_reuses_the_row(
+    maker, statements_dir, monkeypatch, tmp_path
+):
+    """A locked re-send of a cycle that a row already holds must not add a
+    second row. The holder takes the PDF and keeps its manual PAID."""
+    from financial_dashboard.services.statements import shared as shared_module
+
+    acc_id = await h.add_cc_account(maker)
+    async with maker() as session:
+        holder = StatementUpload(
+            account_id=acc_id,
+            bank="hdfc",
+            filename="first.pdf",
+            file_path=str(tmp_path / "first.pdf"),
+            status="imported",
+            due_date="15/08/2026",
+            total_amount_due="5,000.00",
+            payment_status=PaymentStatus.PAID,
+            payment_paid_amount=Decimal("5000.00"),
+        )
+        session.add(holder)
+        await session.commit()
+        holder_id = holder.id
+    locked_pdf = tmp_path / "locked.pdf"
+    locked_pdf.write_bytes(b"%PDF fake")
+    locked_id = await _seed_cc_upload(maker, acc_id, file_path=str(locked_pdf))
+    async with maker() as session:
+        linked = Transaction(
+            account_id=acc_id,
+            bank="hdfc",
+            email_type="cc_statement",
+            direction="debit",
+            amount=Decimal("100.00"),
+            statement_upload_id=locked_id,
+        )
+        session.add(linked)
+        await session.commit()
+        linked_id = linked.id
+
+    parsed = h.cc_parsed(due_date="15/8/2026")
+    monkeypatch.setattr(shared_module, "parse_statement", lambda *a, **kw: parsed)
+
+    assert await retry_cc_statement_upload(locked_id, "pw") == holder_id
+    async with maker() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert [(r.id, r.file_path) for r in rows] == [(holder_id, str(locked_pdf))]
+        assert rows[0].payment_status == PaymentStatus.PAID
+        assert rows[0].is_active
+        linked = await session.get(Transaction, linked_id)
+        assert linked.statement_upload_id == holder_id
 
 
 @pytest.mark.anyio

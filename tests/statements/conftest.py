@@ -65,17 +65,13 @@ def _no_password_hint(monkeypatch):
 def _no_payment_tracking(monkeypatch):
     """``init_payment_tracking`` runs its own date-gated logic; default to a
     noop so most tests aren't coupled to ``date.today()``. Tests that need it
-    override this fixture. Patches every reference site — cc.py and shared.py
-    use function-local imports, while web route modules import it at top
-    level."""
+    override this fixture. Every caller reads it from the reminders module."""
     import financial_dashboard.services.reminders as reminders_module
-    import financial_dashboard.web.statements as cc_routes
 
     async def _noop(_upload_id):
         return True
 
     monkeypatch.setattr(reminders_module, "init_payment_tracking", _noop)
-    monkeypatch.setattr(cc_routes, "init_payment_tracking", _noop)
 
 
 @pytest.fixture

@@ -52,7 +52,6 @@ from financial_dashboard.services.accounts import (
     retry_password_required_statements as accounts_retry_password_required_statements,
 )
 from financial_dashboard.services.reminders import (
-    init_payment_tracking,
     track_or_resync_payment,
 )
 from financial_dashboard.services.settings import get_telegram_chat_id
@@ -66,6 +65,7 @@ from financial_dashboard.services.statements.cc import (
     _parse_pdf_bytes_sync,
     enrich_matched_transactions,
     extract_pdf_from_email,
+    find_cycle_upload,
     group_recon_by_person,
     import_missing_cc_txns,
     load_account_card_masks,
@@ -76,14 +76,21 @@ from financial_dashboard.services.statements.cc import (
     reconciliation_from_json as cc_reconciliation_from_json,
     reconciliation_to_json,
 )
+from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
+    hand_to_cycle_holder,
+)
 from financial_dashboard.services.statements.shared import (
     decrypt_statement_password,
     retry_cc_statement_upload,
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
-from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
-from financial_dashboard.web.forms import _unlink_statement_file
+from financial_dashboard.core.uploads import (
+    safe_upload_filename,
+    save_statement_pdf,
+    unlink_statement_pdf,
+)
 from financial_dashboard.web.transaction_display import (
     hydrate_reconciliation_transactions,
 )
@@ -305,23 +312,24 @@ async def statement_upload(
     # Enrich matched DB transactions with statement narrations
     await enrich_matched_transactions(recon)
 
-    # Create upload and auto-import missing transactions
-    upload = StatementUpload(
-        account_id=account_id,
-        bank=parsed.bank,
-        filename=safe_name,
-        file_path=str(file_path),
-        status="parsed",
-        card_number=parsed.card_number,
-        statement_name=parsed.name,
-        due_date=parsed.due_date,
-        total_amount_due=parsed.statement_total_amount_due,
-        parsed_txn_count=len(recon["matched"]) + len(recon["missing"]),
-        matched_count=len(recon["matched"]),
-        missing_count=len(recon["missing"]),
-        reconciliation_data=reconciliation_to_json(recon),
-    )
-    session.add(upload)
+    replaced_path = None
+    if (
+        upload := await find_cycle_upload(session, account_id, parsed.due_date)
+    ) is None:
+        upload = StatementUpload(account_id=account_id, filename="", file_path="")
+        session.add(upload)
+    else:
+        replaced_path = upload.file_path
+    upload.bank = parsed.bank
+    upload.filename = safe_name
+    upload.file_path = str(file_path)
+    upload.source_kind = "pdf"
+    upload.status = "parsed"
+    upload.card_number = parsed.card_number
+    upload.statement_name = parsed.name
+    apply_statement_facts(upload, parsed.due_date, parsed.statement_total_amount_due)
+    upload.parsed_txn_count = len(recon["matched"]) + len(recon["missing"])
+    upload.matched_count = len(recon["matched"])
     await session.flush()
 
     await import_missing_cc_txns(session, upload, parsed, account, recon)
@@ -329,15 +337,15 @@ async def statement_upload(
     upload.reconciliation_data = reconciliation_to_json(recon)
     await refresh_upload_counts(session, upload)
     _dupes, _errs, skip_error = import_skip_summary(recon)
-    if skip_error:
-        upload.error = skip_error
+    upload.error = skip_error
     await emit_cc_snapshot(session, upload)
     await session.commit()
     upload_id = upload.id
+    unlink_statement_pdf(replaced_path)
 
     await ask_about_held_rows(upload_id)
 
-    await init_payment_tracking(upload_id)
+    await track_or_resync_payment(upload_id)
 
     return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
 
@@ -449,7 +457,8 @@ async def statement_retry(
     # password also unlocks any other password_required statements on the
     # same account (the coordinator skips this upload since its status is
     # no longer password_required after the retry above).
-    if await retry_cc_statement_upload(upload_id, password) and save_password == "1":
+    held_by = await retry_cc_statement_upload(upload_id, password)
+    if held_by is not None and save_password == "1":
         encrypted = get_fernet().encrypt(password.encode()).decode()
         if account := await session.get(Account, account_id):
             account.statement_password = encrypted
@@ -461,7 +470,7 @@ async def statement_retry(
             password,
         )
 
-    return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
+    return RedirectResponse(url=f"/statements/{held_by or upload_id}", status_code=303)
 
 
 @router.post("/statements/{upload_id}/delete")
@@ -490,7 +499,7 @@ async def statement_delete(
     await session.flush()
     await refresh_cc_snapshot(session, upload.account_id)
     await session.commit()
-    _unlink_statement_file(file_path)
+    unlink_statement_pdf(file_path)
 
     return RedirectResponse(url="/statements", status_code=303)
 
@@ -505,10 +514,12 @@ async def statement_payment(
 
     action=mark_paid   -> set PAID, stamp payment_paid_at, fill payment_paid_amount
                          from total_amount_due if parseable.
-    action=mark_unpaid -> revert to UNPAID and replay reminders. Preserves any
-                         real partial payment amount (from bank auto-detection)
-                         so history isn't lost; only clears the manual full-pay
-                         marker. No-op if there is no due date tracked.
+    action=mark_unpaid -> revert to UNPAID and replay reminders. A PARTIALLY_PAID
+                         or LATE statement keeps its real paid amount (from
+                         bank auto-detection) and becomes PARTIALLY_PAID when
+                         that amount is above zero. A PAID statement loses its
+                         manual full-pay amount. No-op if there is no due date
+                         tracked.
     """
 
     upload = await session.get(StatementUpload, upload_id)
@@ -530,13 +541,15 @@ async def statement_payment(
             await session.commit()
     elif action == "mark_unpaid":
         if upload.payment_status is not None:
-            was_partial = upload.payment_status == PaymentStatus.PARTIALLY_PAID
+            if upload.payment_status == PaymentStatus.PAID:
+                upload.payment_paid_amount = Decimal(0)
             upload.payment_status = (
-                PaymentStatus.PARTIALLY_PAID if was_partial else PaymentStatus.UNPAID
+                PaymentStatus.PARTIALLY_PAID
+                if upload.payment_status == PaymentStatus.PARTIALLY_PAID
+                or (upload.payment_paid_amount or 0) > 0
+                else PaymentStatus.UNPAID
             )
             upload.payment_paid_at = None
-            if not was_partial:
-                upload.payment_paid_amount = Decimal(0)
             upload.payment_sent_offsets = "[]"
             upload.payment_last_reminded_at = None
             await emit_cc_snapshot(session, upload)
@@ -752,21 +765,11 @@ async def statement_reprocess(
     upload = await session.get(StatementUpload, upload_id)
     if upload is None:
         return RedirectResponse(url="/statements", status_code=303)
+    upload, replaced_path = await hand_to_cycle_holder(session, upload, parsed.due_date)
     upload.bank = parsed.bank
     upload.card_number = parsed.card_number
     upload.statement_name = parsed.name
-    if (
-        upload.due_date != parsed.due_date
-        or upload.total_amount_due != parsed.statement_total_amount_due
-    ):
-        upload.payment_status = None
-        upload.payment_paid_amount = Decimal(0)
-        upload.payment_paid_at = None
-        upload.payment_sent_offsets = "[]"
-        upload.payment_last_reminded_at = None
-
-    upload.due_date = parsed.due_date
-    upload.total_amount_due = parsed.statement_total_amount_due
+    apply_statement_facts(upload, parsed.due_date, parsed.statement_total_amount_due)
 
     await import_missing_cc_txns(session, upload, parsed, account, recon)
 
@@ -778,6 +781,8 @@ async def statement_reprocess(
         upload.error = skip_error
     await emit_cc_snapshot(session, upload)
     await session.commit()
+    upload_id = upload.id
+    unlink_statement_pdf(replaced_path)
 
     await ask_about_held_rows(upload_id)
     await track_or_resync_payment(upload_id)

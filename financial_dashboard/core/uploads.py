@@ -51,6 +51,25 @@ def save_statement_pdf(data: bytes, safe_name: str, prefix: str = "") -> Path:
     return path
 
 
+def unlink_statement_pdf(path_str: str | None) -> None:
+    """Delete a statement PDF, but only if it resolves inside STATEMENTS_DIR.
+
+    Args:
+        path_str: The stored file path, or None.
+    """
+    if not path_str:
+        return
+    try:
+        target = Path(path_str).resolve()
+        target.relative_to(STATEMENTS_DIR.resolve())
+    except ValueError, OSError:
+        return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 async def read_bounded_pdf(file: UploadFile) -> bytes:
     """Read an uploaded PDF. Reject it with a 413 when it exceeds 10 MB.
 

@@ -2,13 +2,73 @@
 
 The active statement is the latest by due date. A due-date tie goes to the
 newer upload. A statement without a parseable due date is never active.
+
+The active statement is the card's current bill. When no newer statement
+comes within NOTHING_DUE_AFTER_DAYS of it, the bank skipped a cycle, and
+the card has nothing due.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import Connection, select, update
 
 from financial_dashboard.db.models import StatementUpload
+
+NOTHING_DUE_AFTER_DAYS = 32
+
+
+def parse_due_date(text: str | None) -> date | None:
+    """Return a statement's due date, or None when it is not a real date.
+
+    Args:
+        text: The stored due date text.
+
+    Returns:
+        The due date, or None.
+    """
+    if not text:
+        return None
+    # Not core.dates.parse_statement_date: core imports the db package.
+    try:
+        return datetime.strptime(text.strip(), "%d/%m/%Y").date()
+    except ValueError:
+        return None
+
+
+def statement_issued_on(upload: StatementUpload) -> date | None:
+    """Return the date the bank issued a statement.
+
+    The upload date stands for the issue date. The bank issues a statement
+    before its due date, so a later upload, such as a backfill of an old
+    cycle, counts from its due date.
+
+    Args:
+        upload: The CC statement.
+
+    Returns:
+        The issue date, or None when the statement has neither date.
+    """
+    due = parse_due_date(upload.due_date)
+    created = upload.created_at.date() if upload.created_at else None
+    return min((d for d in (due, created) if d is not None), default=None)
+
+
+def no_statement_since(upload: StatementUpload, today: date) -> date | None:
+    """Tell whether the bank skipped a cycle after the current bill.
+
+    Args:
+        upload: The card's active statement.
+        today: The date to check on.
+
+    Returns:
+        The issue date of the bill when it is more than
+        NOTHING_DUE_AFTER_DAYS old, so the card has nothing due. None while
+        the bill is current.
+    """
+    issued = statement_issued_on(upload)
+    if issued is None or today - issued <= timedelta(days=NOTHING_DUE_AFTER_DAYS):
+        return None
+    return issued
 
 
 def set_active_statement(conn: Connection, account_id: int) -> int | None:
@@ -28,14 +88,8 @@ def set_active_statement(conn: Connection, account_id: int) -> int | None:
             StatementUpload.account_id == account_id
         )
     ):
-        if not row.due_date:
-            continue
-        # Not core.dates.parse_statement_date: core imports the db package.
-        try:
-            due = datetime.strptime(row.due_date.strip(), "%d/%m/%Y").date()
-        except ValueError:
-            continue
-        ranked.append((due, row.id))
+        if (due := parse_due_date(row.due_date)) is not None:
+            ranked.append((due, row.id))
     active_id = max(ranked)[1] if ranked else None
 
     # Clear first: the unique index allows one active row at any moment.
