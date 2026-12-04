@@ -223,17 +223,12 @@ def _format_exception_detail(exc: BaseException) -> str:
         The formatted traceback string.
     """
     from financial_dashboard.services.settings import (
-        get_gemini_api_key,
         get_openai_api_key,
         get_telegram_bot_token,
     )
 
     text = "".join(traceback.format_exception(exc)).strip()
-    for secret in (
-        get_telegram_bot_token(),
-        get_openai_api_key(),
-        get_gemini_api_key(),
-    ):
+    for secret in (get_telegram_bot_token(), get_openai_api_key()):
         if secret:
             text = text.replace(secret, "[REDACTED]")
     return _SECRET_TRACEBACK_RE.sub(
@@ -1906,27 +1901,17 @@ async def _history(session: AsyncSession, conversation_id: int) -> list[dict[str
 
 def _provider_from_application_settings() -> AssistantProvider:
     from financial_dashboard.services.assistant.provider import provider_from_settings
-    from financial_dashboard.services.categorization import gemini
     from financial_dashboard.services.settings import (
-        get_gemini_api_key,
         get_openai_api_key,
         get_openai_base_url,
         get_setting,
     )
 
-    provider_name = get_setting("categorization.llm_provider") or "gemini"
-    if provider_name == "openai":
-        return provider_from_settings(
-            provider="openai",
-            api_key=get_openai_api_key(),
-            model=get_setting("openai.model") or "gpt-4o-mini",
-            base_url=get_openai_base_url(),
-            reasoning_effort=get_setting("openai.reasoning_effort") or "",
-        )
     return provider_from_settings(
-        provider="gemini",
-        api_key=get_gemini_api_key(),
-        model=get_setting("gemini.model") or gemini.MODEL_DEFAULT,
+        api_key=get_openai_api_key(),
+        model=get_setting("openai.model") or "gpt-4o-mini",
+        base_url=get_openai_base_url(),
+        reasoning_effort=get_setting("openai.reasoning_effort") or "",
     )
 
 

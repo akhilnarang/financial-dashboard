@@ -45,7 +45,7 @@ async def test_sweeps_retry_review_once_after_vocabulary_changes(
 
     monkeypatch.setitem(settings._cache, "category_vocab_version", "1")
     monkeypatch.setitem(settings._cache, "categorization.enabled", "true")
-    monkeypatch.setattr(sweep, "get_active_llm_key", lambda: "test-key")
+    monkeypatch.setattr(sweep, "get_openai_api_key", lambda: "test-key")
     # The third run offers a new runner-up. The fourth run changes the likely
     # category. The fifth run is confident.
     runs = iter(
