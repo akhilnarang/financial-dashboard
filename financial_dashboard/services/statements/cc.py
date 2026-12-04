@@ -81,6 +81,7 @@ from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
 )
 from financial_dashboard.services.linker import build_link_context, link_transaction
+from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
 from financial_dashboard.services.statements.contention import (
@@ -1618,7 +1619,9 @@ async def enrich_matched_transactions(recon: dict) -> int:
             if not db_txn_id or not (txn := await session.get(Transaction, db_txn_id)):
                 continue
 
-            converted = _take_statement_rupees(txn, entry)
+            was_paid_in_full = await payment_state(session, [txn.id])
+            if converted := _take_statement_rupees(txn, entry):
+                await sync_statuses(session, was_paid_in_full)
             narration = (entry.get("narration") or "").strip()
             if named := takes_narration(txn, narration):
                 txn.counterparty = narration
