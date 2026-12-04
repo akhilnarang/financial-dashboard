@@ -83,6 +83,7 @@ from financial_dashboard.services.linker import build_link_context, link_transac
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
 from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
     find_cycle_upload,
     parse_cc_amount,
     parse_cc_date,
@@ -2014,6 +2015,44 @@ def _format_cc_money(value: Money | None) -> str | None:
     return format_cc_amount(value.amount)
 
 
+async def _summary_cycle_row(
+    session: AsyncSession,
+    account_id: int,
+    due_date: str | None,
+    total: str | None,
+) -> StatementUpload | None:
+    """Find the row that already holds an email summary's cycle.
+
+    Any row of the cycle counts, a PDF row too. A summary with no real due
+    date names no cycle, so only an equal earlier summary matches it.
+
+    Args:
+        session: The session that writes the summary.
+        account_id: The card account.
+        due_date: The summary's due date text.
+        total: The summary's total due text.
+
+    Returns:
+        The row to update, or None.
+    """
+    if (holder := await find_cycle_upload(session, account_id, due_date)) is not None:
+        return holder
+    return (
+        (
+            await session.execute(
+                select(StatementUpload).where(
+                    StatementUpload.source_kind == "email_summary",
+                    StatementUpload.account_id == account_id,
+                    StatementUpload.due_date == due_date,
+                    StatementUpload.total_amount_due == total,
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
 async def process_cc_statement_email_summary(
     bank: str,
     parsed_email: ParsedEmail,
@@ -2133,25 +2172,17 @@ async def process_cc_statement_email_summary(
     min_str = _format_cc_money(summary.minimum_amount_due)
 
     async with async_session() as session:
-        # One row per (account, statement cycle). Reparse hits this path
-        # repeatedly with the same payload; we update the existing row
-        # instead of accumulating duplicates.
-        existing = (
-            await session.execute(
-                select(StatementUpload).where(
-                    StatementUpload.source_kind == "email_summary",
-                    StatementUpload.account_id == account.id,
-                    StatementUpload.due_date == due_date_str,
-                    StatementUpload.total_amount_due == total_str,
-                )
-            )
-        ).scalar_one_or_none()
+        existing = await _summary_cycle_row(
+            session, account.id, due_date_str, total_str
+        )
         if existing is not None:
-            existing.bank = parsed_email.bank or bank
-            existing.card_number = card_mask
-            existing.minimum_amount_due = min_str
-            if email_id is not None:
-                existing.email_id = email_id
+            # A PDF row holds better data than an email summary of it.
+            if existing.source_kind == "email_summary":
+                existing.bank = parsed_email.bank or bank
+                existing.card_number = card_mask
+                existing.minimum_amount_due = min_str
+                existing.email_id = email_id or existing.email_id
+                apply_statement_facts(existing, due_date_str, total_str)
             # Only emit here when init_payment_tracking won't (no due_date
             # → no payment status set → no follow-up emit). When due_date
             # is present, init_payment_tracking handles the emit with the
