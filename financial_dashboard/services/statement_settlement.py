@@ -51,6 +51,7 @@ class HeldRow(TypedDict):
     imported_txn_id: int | None
     ambiguous: NotRequired[bool]
     candidate_transaction_ids: NotRequired[list[int]]
+    held_unreconciled: NotRequired[bool]
 
 
 class MatchedRow(TypedDict):
@@ -242,13 +243,17 @@ async def answer(
 async def ask_about_held_rows(upload_id: int) -> None:
     """Sends one Telegram prompt for each held statement row in an upload.
 
+    Rows held because the statement does not reconcile get one note instead.
     The import is already committed, so a failed prompt is not raised. It is
     logged and written to the upload's ``error``, where the statement page
     shows it.
     """
-    from financial_dashboard.db import async_session
+    from financial_dashboard.db import Account, async_session
     from financial_dashboard.services.settings import get_telegram_chat_id
-    from financial_dashboard.services.telegram import send_settlement_prompt
+    from financial_dashboard.services.telegram import (
+        send_settlement_prompt,
+        send_statement_balance_note,
+    )
 
     chat_id = get_telegram_chat_id()
     if not chat_id:
@@ -298,6 +303,18 @@ async def ask_about_held_rows(upload_id: int) -> None:
                         ],
                     },
                     chat_id,
+                )
+            if unreconciled := sum(
+                1 for entry in recon["missing"] if entry.get("held_unreconciled")
+            ):
+                account = await session.get(Account, upload.account_id)
+                await send_statement_balance_note(
+                    chat_id,
+                    account_label=account.label if account else upload.bank,
+                    mismatches=[],
+                    held=[],
+                    gap=None,
+                    unreconciled=unreconciled,
                 )
     except Exception as exc:
         logger.warning("Settlement prompt failed: %s", exc)

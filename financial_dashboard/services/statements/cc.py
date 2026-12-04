@@ -88,7 +88,10 @@ from financial_dashboard.services.statements.contention import (
     contended_miss,
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
-from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.skip_summary import (
+    UNRECONCILED_HOLD_ERROR,
+    import_skip_summary,
+)
 from financial_dashboard.services.settings import (
     get_setting_int,
     get_telegram_chat_id,
@@ -1752,12 +1755,66 @@ async def _recorded_by_a_statement(
     return by_key
 
 
+def _settle_ambiguous(
+    entry: dict,
+    recorded: dict[CopyKey, list[Transaction]],
+    claimed: set[int],
+    holder: str | None,
+) -> bool:
+    """Fold an ambiguous row onto its earlier copy, or refuse it.
+
+    A held row that a statement recorded before names that copy, and is not
+    imported again. A row without a copy and without a settlement hold is
+    refused, because the DB may already hold it.
+
+    Args:
+        entry: The ambiguous missing entry. Mutated in place.
+        recorded: Rows that statements of this account recorded, by copy key.
+        claimed: Row ids that matched or folded rows hold. Mutated in place.
+        holder: Card holder of the entry, or None.
+
+    Returns:
+        True when the entry is done and must not be imported.
+    """
+    try:
+        key = CopyKey(
+            parse_cc_amount(entry["amount"]),
+            parse_cc_date(entry["date"]),
+            entry["direction"],
+            _normalize_narration(entry.get("narration")),
+        )
+    except ValueError, InvalidOperation, KeyError:
+        copies = []
+    else:
+        copies = recorded.get(key, [])
+    copy = _take_copy(
+        [txn for txn in copies if txn.id not in claimed],
+        holder,
+        card_holder_name(entry.get("person")),
+    )
+    if copy is not None:
+        entry["imported"] = True
+        entry["imported_txn_id"] = copy.id
+        entry["import_error"] = None
+        claimed.add(copy.id)
+        return True
+    if not entry.get("settlement_hold"):
+        entry["import_error"] = (
+            "ambiguous match — the DB may already hold this transaction under a "
+            "row it could not be safely paired with; resolve manually"
+        )
+        return True
+    return False
+
+
 async def import_missing_cc_txns(
     session,
     upload: StatementUpload,
     parsed,
     account: Account | None,
     recon: dict,
+    *,
+    import_unreconciled: bool = False,
 ) -> list[Transaction]:
     """Import ``recon["missing"]`` entries as CC-statement ``Transaction`` rows.
 
@@ -1779,6 +1836,10 @@ async def import_missing_cc_txns(
     alert. A held row with a same-amount candidate is not imported. It gets an
     ``import_error``, and a person must resolve it.
 
+    When cc-parser read every input and the statement does not reconcile, a
+    parse error can glue or split rows. Then no new row is created. Each held
+    entry gets ``held_unreconciled=True`` so the owner can examine it first.
+
     Args:
         session: Open async SQLAlchemy session. The caller owns the
             transaction; this function calls ``flush`` but never ``commit``.
@@ -1797,12 +1858,15 @@ async def import_missing_cc_txns(
             ``duplicate``/``import_error``/``import_failed`` tags. Entries
             already marked ``imported`` are skipped, making this function
             idempotent.
+        import_unreconciled: Import the rows even when the statement does not
+            reconcile. Only an explicit owner action sets it.
 
     Returns:
         The newly-created ``Transaction`` objects, in order of processing.
         Excludes rows already imported in a prior call. Callers that only
         need the count can take ``len()`` of the result.
     """
+    hold = not import_unreconciled and parsed.reconciliation.reconciled is False
     link_ctx = await build_link_context(session)
     recorded = await _recorded_by_a_statement(session, upload)
     # A held row must not take a row that a matched row holds.
@@ -1818,37 +1882,14 @@ async def import_missing_cc_txns(
         holder = await statement_card_holder(
             session, upload.account_id, entry.get("person")
         )
-        # A held row that a statement recorded before names that copy, and is not
-        # imported again.
-        if entry.get("ambiguous"):
-            try:
-                key = CopyKey(
-                    parse_cc_amount(entry["amount"]),
-                    parse_cc_date(entry["date"]),
-                    entry["direction"],
-                    _normalize_narration(entry.get("narration")),
-                )
-            except ValueError, InvalidOperation, KeyError:
-                copies = []
-            else:
-                copies = recorded.get(key, [])
-            copy = _take_copy(
-                [txn for txn in copies if txn.id not in claimed],
-                holder,
-                card_holder_name(entry.get("person")),
-            )
-            if copy is not None:
-                entry["imported"] = True
-                entry["imported_txn_id"] = copy.id
-                entry["import_error"] = None
-                claimed.add(copy.id)
-                continue
-            if not entry.get("settlement_hold"):
-                entry["import_error"] = (
-                    "ambiguous match — the DB may already hold this transaction under a "
-                    "row it could not be safely paired with; resolve manually"
-                )
-                continue
+        if entry.get("ambiguous") and _settle_ambiguous(
+            entry, recorded, claimed, holder
+        ):
+            continue
+        if hold:
+            entry["held_unreconciled"] = True
+            entry["import_error"] = UNRECONCILED_HOLD_ERROR
+            continue
         try:
             amount = parse_cc_amount(entry["amount"])
             txn_date = parse_cc_date(entry["date"])

@@ -189,6 +189,8 @@ async def cc_statement_reparse(
     An empty password uses the saved password of the account.
     A successful reparse may enrich matches, import missing transactions, update
     statement payment tracking, and emit the corresponding balance snapshot.
+    New rows of a statement that does not reconcile are held unless
+    ``import_unreconciled`` is true.
     """
     response.headers["Cache-Control"] = "no-store"
     current_statement = await get_cc_statement_detail(session, statement_id)
@@ -202,7 +204,9 @@ async def cc_statement_reparse(
     session.expunge_all()
     await session.rollback()
     succeeded = await retry_cc_statement_upload(
-        statement_id, payload.password.get_secret_value()
+        statement_id,
+        payload.password.get_secret_value(),
+        import_unreconciled=payload.import_unreconciled,
     )
     if not succeeded:
         if await get_cc_statement_detail(session, statement_id) is None:
@@ -296,7 +300,7 @@ async def bank_statement_reconcile_preview(
 @router.post("/statements/bank/{statement_id}/reparse")
 async def bank_statement_reparse(
     statement_id: Annotated[DatabaseId, Path()],
-    payload: statement_schemas.BankStatementReparseRequest,
+    payload: statement_schemas.StatementReparseRequest,
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.BankStatementDetailResponse:

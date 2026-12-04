@@ -68,7 +68,10 @@ from financial_dashboard.services.statements.contention import (
     contended_miss,
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
-from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.skip_summary import (
+    UNRECONCILED_HOLD_ERROR,
+    import_skip_summary,
+)
 from financial_dashboard.services.telegram import (
     build_account_label,
     send_bulk_summary,
@@ -169,7 +172,6 @@ _MASK_ONLY_COUNTERPARTY = re.compile(
     r"(?:mobile|acct|account)?\s*x{3,}\d+", re.IGNORECASE
 )
 _CODED_COUNTERPARTY = re.compile(r"BIL\*(?:NEFT|RTGS|IMPS|UPI)\*[A-Z0-9]+", re.I)
-_UNRECONCILED_HOLD_ERROR = "statement does not reconcile; held for review"
 
 
 class BankStatementProcessingError(Exception):
@@ -1272,7 +1274,7 @@ async def import_missing_bank_txns(
             continue
         if hold:
             entry["held_unreconciled"] = True
-            entry["import_error"] = _UNRECONCILED_HOLD_ERROR
+            entry["import_error"] = UNRECONCILED_HOLD_ERROR
             continue
         try:
             amount = _parse_amount(entry["amount"])

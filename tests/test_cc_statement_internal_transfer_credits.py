@@ -62,6 +62,7 @@ def _parsed(debits: list[CcTransaction], credits: list[CcTransaction]):
         possible_adjustment_pairs=[],
         overall_total="0.00",
         overall_reward_points="0",
+        reconciliation=SimpleNamespace(reconciled=None),
     )
 
 

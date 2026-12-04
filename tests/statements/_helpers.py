@@ -32,7 +32,7 @@ from bank_statement_parser.models import BankTransaction, ParsedBankStatement
 # ---------------------------------------------------------------------------
 
 
-def _cc_recon():
+def _cc_recon(reconciled=None):
     return CcReconciliation(
         parsed_debit_total="0",
         parsed_credit_total="0",
@@ -47,6 +47,7 @@ def _cc_recon():
         delta_statement_vs_parsed_debit="0",
         delta_statement_vs_parsed_net="0",
         delta_statement_vs_header_estimate="0",
+        reconciled=reconciled,
     )
 
 
@@ -80,6 +81,7 @@ def cc_parsed(
     minimum_due="250.00",
     adjustment_pairs=None,
     card_summaries=None,
+    reconciled=None,
 ):
     return CcParsedStatement(
         file="test.pdf",
@@ -94,7 +96,7 @@ def cc_parsed(
         payments_refunds_total="0",
         overall_reward_points="0",
         transactions=transactions or [],
-        reconciliation=_cc_recon(),
+        reconciliation=_cc_recon(reconciled),
         possible_adjustment_pairs=adjustment_pairs or [],
     )
 

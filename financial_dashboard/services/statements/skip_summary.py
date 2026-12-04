@@ -16,6 +16,8 @@ the savepoint).
 
 from typing import NamedTuple
 
+UNRECONCILED_HOLD_ERROR = "statement does not reconcile; held for review"
+
 
 class ImportSkipSummary(NamedTuple):
     """Duplicate/error counts and the corresponding upload error message."""

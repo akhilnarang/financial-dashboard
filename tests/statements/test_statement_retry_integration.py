@@ -308,3 +308,75 @@ async def test_retry_bank_holds_new_rows_when_statement_does_not_reconcile(
         assert upload.error is None
         txns = (await session.execute(select(Transaction))).scalars().all()
         assert sorted(t.amount for t in txns) == [Decimal("500.00"), Decimal("1000.00")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reconciles", [True, False])
+async def test_retry_cc_holds_new_rows_when_statement_does_not_reconcile(
+    maker, statements_dir, monkeypatch, tmp_path, client, reconciles
+):
+    """cc-parser read every input and the statement does not reconcile. Its
+    new rows are held and flagged until the owner imports them by hand.
+    Matching still runs. A statement that reconciles imports at once."""
+    import financial_dashboard.db as db_module
+    import financial_dashboard.services.settings as settings_module
+    import financial_dashboard.services.statements.cc as cc_module
+    from financial_dashboard.services.statements import shared as shared_module
+
+    acc_id = await h.add_cc_account(maker)
+    pdf = tmp_path / "cc.pdf"
+    pdf.write_bytes(b"%PDF fake")
+    upload_id = await _seed_cc_upload(maker, acc_id, file_path=str(pdf))
+    async with maker() as session:
+        session.add(
+            Transaction(
+                account_id=acc_id,
+                bank="hdfc",
+                email_type="hdfc_cc_alert",
+                direction="debit",
+                amount=Decimal("500.00"),
+                transaction_date=datetime.date(2026, 7, 2),
+                counterparty="KNOWN STORE",
+            )
+        )
+        await session.commit()
+
+    parsed = h.cc_parsed(
+        transactions=[
+            h.cc_txn(date="02/07/2026", amount="500.00", narration="KNOWN STORE"),
+            h.cc_txn(date="05/07/2026", amount="1,000.00", narration="NEW"),
+        ],
+        reconciled=reconciles,
+    )
+    monkeypatch.setattr(cc_module, "parse_statement", lambda *a, **kw: parsed)
+    monkeypatch.setattr(shared_module, "parse_statement", lambda *a, **kw: parsed)
+    notes = h.capture_balance_notes(monkeypatch)
+    monkeypatch.setattr(settings_module, "get_telegram_chat_id", lambda: 1)
+    monkeypatch.setattr(db_module, "async_session", maker)
+
+    assert await retry_cc_statement_upload(upload_id, "") is True
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+        assert upload.matched_count == 1
+        assert upload.imported_count == (1 if reconciles else 0)
+        txns = (await session.execute(select(Transaction))).scalars().all()
+        assert len(txns) == (2 if reconciles else 1)
+    if reconciles:
+        assert upload.error is None
+        assert notes == []
+        return
+
+    assert upload.missing_count == 1
+    assert upload.error.startswith("Statement does not reconcile. 1 new row(s) held.")
+    assert len(notes) == 1
+    assert "1 new rows are held" in notes[0]
+
+    resp = await client.post(f"/statements/{upload_id}/import-held")
+    assert resp.status_code == 303
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+        assert upload.imported_count == 1
+        assert upload.missing_count == 0
+        assert upload.error is None
+        txns = (await session.execute(select(Transaction))).scalars().all()
+        assert sorted(t.amount for t in txns) == [Decimal("500.00"), Decimal("1000.00")]

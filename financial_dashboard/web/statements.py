@@ -468,6 +468,24 @@ async def statement_retry(
     return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
 
 
+@router.post("/statements/{upload_id}/import-held")
+async def statement_import_held(upload_id: int) -> RedirectResponse:
+    """Import the rows held because the statement does not reconcile.
+
+    Args:
+        upload_id: The CC statement upload to reparse.
+
+    Returns:
+        A redirect to the statement page, with an error when the reparse fails.
+    """
+    if await retry_cc_statement_upload(upload_id, "", import_unreconciled=True):
+        return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
+    return RedirectResponse(
+        url=f"/statements/{upload_id}?{urlencode({'error': 'Reparse failed'})}",
+        status_code=303,
+    )
+
+
 @router.post("/statements/{upload_id}/delete")
 async def statement_delete(
     upload_id: int,

@@ -18,7 +18,6 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
             status="parsed",
         )
         operation_path = "financial_dashboard.api.statements.retry_cc_statement_upload"
-        body, options = {"password": "pw-123"}, {}
     else:
         statement = BankStatementUpload(
             account_id=77,
@@ -30,21 +29,20 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
         operation_path = (
             "financial_dashboard.api.statements.retry_bank_statement_upload"
         )
-        body = {"password": "pw-123", "import_unreconciled": True}
-        options = {"import_unreconciled": True}
     session.add(statement)
     await session.commit()
     statement_id = statement.id
     calls = []
 
-    async def fake_reparse(reparsed_statement_id, password, **kwargs):
-        calls.append((reparsed_statement_id, password, kwargs))
+    async def fake_reparse(reparsed_statement_id, password, *, import_unreconciled):
+        calls.append((reparsed_statement_id, password, import_unreconciled))
         return True
 
     monkeypatch.setattr(operation_path, fake_reparse)
 
     response = await client.post(
-        f"/api/statements/{kind}/{statement_id}/reparse", json=body
+        f"/api/statements/{kind}/{statement_id}/reparse",
+        json={"password": "pw-123", "import_unreconciled": True},
     )
 
     assert response.status_code == 200, response.text
@@ -52,7 +50,7 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
     assert response.json()["status"] == "parsed"
     assert "pw-123" not in response.text
     assert response.headers["cache-control"] == "no-store"
-    assert calls == [(statement_id, "pw-123", options)]
+    assert calls == [(statement_id, "pw-123", True)]
 
 
 async def test_api_cc_statement_reparse_rejects_summary_without_calling_operation(

@@ -97,17 +97,16 @@ class StatementBatchRequest(BaseModel):
 
 
 class StatementReparseRequest(BaseModel):
-    """Credentials used for one statement reparse without persisting them."""
+    """Options for one statement reparse. The password is not persisted.
+
+    ``import_unreconciled`` imports new rows even when the statement does not
+    reconcile.
+    """
 
     password: Annotated[
         SecretStr,
         Field(max_length=STATEMENT_PASSWORD_MAX_LENGTH),
     ] = SecretStr("")
-
-
-class BankStatementReparseRequest(StatementReparseRequest):
-    """Bank statement reparse options."""
-
     import_unreconciled: bool = False
 
 
