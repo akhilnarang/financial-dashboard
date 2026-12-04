@@ -661,175 +661,190 @@ async def handle_polled_email(
                     session, stmt_result["cas_upload_id"], email_row.id
                 )
 
-            skip_txn_types = {"sbi_cc_transaction_declined"}
+            # One bad email must not block the rest of the source. Keep the
+            # Email row, so the next poll does not fetch it again.
+            stats_before = dict(stats)
+            try:
+                async with session.begin_nested():
+                    skip_txn_types = {"sbi_cc_transaction_declined"}
 
-            if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
-                if await complete_email_reference(session, email_row, txn_data):
-                    stats["parsed"] += 1
-                else:
-                    stats["skipped"] += 1
-            elif txn_data and txn_data.get("email_type") in skip_txn_types:
-                email_row.status = "parsed"
-                email_row.error = None
-                stats["parsed"] += 1
-                if should_notify:
-                    txn_data["_declined"] = True
-                    pending_notifications.append((0, txn_data))
-            elif txn_data:
-                from financial_dashboard.services.txn_merge import (
-                    is_duplicate_transaction_error,
-                    merge_transaction,
-                )
-
-                try:
-                    outcome, txn_row, diff = await merge_transaction(
-                        session, "email", txn_data, email_id=email_row.id
-                    )
-                except IntegrityError as exc:
-                    # Defense-in-depth: merge_transaction already catches
-                    # uq_transactions_ref races, so this branch should be
-                    # unreachable. Keep it to preserve the existing behavior
-                    # for any other unique constraint. The classifier is
-                    # shared with txn_merge so both paths agree on what
-                    # counts as a transactions duplicate.
-                    if not is_duplicate_transaction_error(exc):
-                        raise
-                    email_row.status = "skipped"
-                    email_row.error = "Duplicate transaction skipped because an identical transaction row already exists"
-                    stats["skipped"] += 1
-                    logger.warning(
-                        "Skipping duplicate transaction for email %s (rule=%s, source=%s): %s",
-                        msg_id,
-                        rule.id,
-                        source_id,
-                        exc.orig,
-                    )
-                else:
-                    if outcome == "deferred":
-                        # find_match found an ambiguous possible-duplicate it
-                        # couldn't safely resolve. No Transaction row created;
-                        # mark the email `skipped` with the [dup-defer]
-                        # sentinel (machine-matchable) so the review queue can
-                        # tell it apart from the other skip shapes. The user
-                        # clicks Parse to force a real row if it's genuine.
-                        # Handled before any `txn_row` access (it is None here).
+                    if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+                        if await complete_email_reference(session, email_row, txn_data):
+                            stats["parsed"] += 1
+                        else:
+                            stats["skipped"] += 1
+                    elif txn_data and txn_data.get("email_type") in skip_txn_types:
+                        email_row.status = "parsed"
+                        email_row.error = None
+                        stats["parsed"] += 1
+                        if should_notify:
+                            txn_data["_declined"] = True
+                            pending_notifications.append((0, txn_data))
+                    elif txn_data:
                         from financial_dashboard.services.txn_merge import (
-                            DUP_DEFER_NOTE,
+                            is_duplicate_transaction_error,
+                            merge_transaction,
                         )
 
-                        email_row.status = "skipped"
-                        email_row.error = DUP_DEFER_NOTE
-                        stats["skipped"] += 1
-                        return
-                    assert txn_row is not None  # "created" or "enriched"
-                    email_row.status = "parsed"
-                    email_row.error = None
-                    stats["parsed"] += 1
-                    if outcome == "created":
-                        link_transaction(link_context, txn_row)
-                        await session.flush()
-                        # Maskless CC bill-payment: try amount-match against
-                        # open statements; else queue a Telegram prompt.
-                        prompt_payload = await resolve_cc_payment_account(
-                            session, txn_row
-                        )
-                        if prompt_payload is not None:
-                            pending_disambiguations.append(prompt_payload)
-                        # Queue statement reconciliation for true CC
-                        # bill-payment credits only. Scoped to `created`:
-                        # an enriched row (second source for an already-
-                        # seen payment) must NOT re-fire — payment_paid_amount
-                        # is cumulative and would double-count.
-                        # The redundant `account_id is not None` check is
-                        # for ty's benefit: should_auto_reconcile_statement
-                        # already guarantees it at runtime, but ty can't
-                        # narrow through helper calls.
-                        if (
-                            should_auto_reconcile_statement(txn_row)
-                            and txn_row.account_id is not None
-                        ):
-                            pending_payment_checks.append(
-                                (txn_row.id, txn_row.account_id, txn_row.amount)
+                        try:
+                            outcome, txn_row, diff = await merge_transaction(
+                                session, "email", txn_data, email_id=email_row.id
                             )
-                    elif outcome == "enriched":
-                        # Re-link if the enrichment filled card_mask/account_mask
-                        # and the row is still unlinked.
-                        if txn_row.account_id is None and (
-                            diff.filled.get("card_mask")
-                            or diff.filled.get("account_mask")
-                        ):
-                            link_transaction(link_context, txn_row)
-                            await session.flush()
-                        # Queue an enrichment notification when this email
-                        # added or overwrote fields on an existing row. The
-                        # bulk dispatcher below drops these when one poll
-                        # produces more than `telegram.bulk_threshold`
-                        # primaries — they'd be lost in the summary anyway.
-                        if should_notify and diff.changed_fields:
-                            enrich_account = (
-                                await session.get(Account, txn_row.account_id)
-                                if txn_row.account_id
-                                else None
+                        except IntegrityError as exc:
+                            # Defense-in-depth: merge_transaction already catches
+                            # uq_transactions_ref races, so this branch should be
+                            # unreachable. Keep it to preserve the existing behavior
+                            # for any other unique constraint. The classifier is
+                            # shared with txn_merge so both paths agree on what
+                            # counts as a transactions duplicate.
+                            if not is_duplicate_transaction_error(exc):
+                                raise
+                            email_row.status = "skipped"
+                            email_row.error = "Duplicate transaction skipped because an identical transaction row already exists"
+                            stats["skipped"] += 1
+                            logger.warning(
+                                "Skipping duplicate transaction for email %s (rule=%s, source=%s): %s",
+                                msg_id,
+                                rule.id,
+                                source_id,
+                                exc.orig,
                             )
-                            enrich_card = (
-                                await session.get(Card, txn_row.card_id)
-                                if txn_row.card_id
-                                else None
-                            )
-                            pending_enrichment_notifications.append(
-                                (
-                                    txn_row.id,
-                                    diff,
-                                    {
-                                        "bank": txn_row.bank,
-                                        "direction": txn_row.direction,
-                                        "amount": txn_row.amount,
-                                        "currency": txn_row.currency,
-                                        "counterparty": txn_row.counterparty,
-                                        "transaction_date": txn_row.transaction_date,
-                                        "transaction_time": txn_row.transaction_time,
-                                        "card_mask": txn_row.card_mask,
-                                        "account_label": build_account_label(
-                                            enrich_account, enrich_card
-                                        ),
-                                        "channel": txn_row.channel,
-                                    },
+                        else:
+                            if outcome == "deferred":
+                                # find_match found an ambiguous possible-duplicate it
+                                # couldn't safely resolve. No Transaction row created;
+                                # mark the email `skipped` with the [dup-defer]
+                                # sentinel (machine-matchable) so the review queue can
+                                # tell it apart from the other skip shapes. The user
+                                # clicks Parse to force a real row if it's genuine.
+                                # Handled before any `txn_row` access (it is None here).
+                                from financial_dashboard.services.txn_merge import (
+                                    DUP_DEFER_NOTE,
                                 )
-                            )
-                    if should_notify and outcome == "created":
-                        account_obj = (
-                            await session.get(Account, txn_row.account_id)
-                            if txn_row.account_id
-                            else None
-                        )
-                        card_obj = (
-                            await session.get(Card, txn_row.card_id)
-                            if txn_row.card_id
-                            else None
-                        )
-                        pending_notifications.append(
-                            (
-                                txn_row.id,
-                                {
-                                    "bank": txn_row.bank,
-                                    "direction": txn_row.direction,
-                                    "amount": txn_row.amount,
-                                    "currency": txn_row.currency,
-                                    "counterparty": txn_row.counterparty,
-                                    "transaction_date": txn_row.transaction_date,
-                                    "transaction_time": txn_row.transaction_time,
-                                    "card_mask": txn_row.card_mask,
-                                    "account_label": build_account_label(
-                                        account_obj, card_obj
-                                    ),
-                                    "channel": txn_row.channel,
-                                },
-                            )
-                        )
-            elif error:
+
+                                email_row.status = "skipped"
+                                email_row.error = DUP_DEFER_NOTE
+                                stats["skipped"] += 1
+                                return
+                            assert txn_row is not None  # "created" or "enriched"
+                            email_row.status = "parsed"
+                            email_row.error = None
+                            stats["parsed"] += 1
+                            if outcome == "created":
+                                link_transaction(link_context, txn_row)
+                                await session.flush()
+                                # Maskless CC bill-payment: try amount-match against
+                                # open statements; else queue a Telegram prompt.
+                                prompt_payload = await resolve_cc_payment_account(
+                                    session, txn_row
+                                )
+                                if prompt_payload is not None:
+                                    pending_disambiguations.append(prompt_payload)
+                                # Queue statement reconciliation for true CC
+                                # bill-payment credits only. Scoped to `created`:
+                                # an enriched row (second source for an already-
+                                # seen payment) must NOT re-fire — payment_paid_amount
+                                # is cumulative and would double-count.
+                                # The redundant `account_id is not None` check is
+                                # for ty's benefit: should_auto_reconcile_statement
+                                # already guarantees it at runtime, but ty can't
+                                # narrow through helper calls.
+                                if (
+                                    should_auto_reconcile_statement(txn_row)
+                                    and txn_row.account_id is not None
+                                ):
+                                    pending_payment_checks.append(
+                                        (txn_row.id, txn_row.account_id, txn_row.amount)
+                                    )
+                            elif outcome == "enriched":
+                                # Re-link if the enrichment filled card_mask/account_mask
+                                # and the row is still unlinked.
+                                if txn_row.account_id is None and (
+                                    diff.filled.get("card_mask")
+                                    or diff.filled.get("account_mask")
+                                ):
+                                    link_transaction(link_context, txn_row)
+                                    await session.flush()
+                                # Queue an enrichment notification when this email
+                                # added or overwrote fields on an existing row. The
+                                # bulk dispatcher below drops these when one poll
+                                # produces more than `telegram.bulk_threshold`
+                                # primaries — they'd be lost in the summary anyway.
+                                if should_notify and diff.changed_fields:
+                                    enrich_account = (
+                                        await session.get(Account, txn_row.account_id)
+                                        if txn_row.account_id
+                                        else None
+                                    )
+                                    enrich_card = (
+                                        await session.get(Card, txn_row.card_id)
+                                        if txn_row.card_id
+                                        else None
+                                    )
+                                    pending_enrichment_notifications.append(
+                                        (
+                                            txn_row.id,
+                                            diff,
+                                            {
+                                                "bank": txn_row.bank,
+                                                "direction": txn_row.direction,
+                                                "amount": txn_row.amount,
+                                                "currency": txn_row.currency,
+                                                "counterparty": txn_row.counterparty,
+                                                "transaction_date": txn_row.transaction_date,
+                                                "transaction_time": txn_row.transaction_time,
+                                                "card_mask": txn_row.card_mask,
+                                                "account_label": build_account_label(
+                                                    enrich_account, enrich_card
+                                                ),
+                                                "channel": txn_row.channel,
+                                            },
+                                        )
+                                    )
+                            if should_notify and outcome == "created":
+                                account_obj = (
+                                    await session.get(Account, txn_row.account_id)
+                                    if txn_row.account_id
+                                    else None
+                                )
+                                card_obj = (
+                                    await session.get(Card, txn_row.card_id)
+                                    if txn_row.card_id
+                                    else None
+                                )
+                                pending_notifications.append(
+                                    (
+                                        txn_row.id,
+                                        {
+                                            "bank": txn_row.bank,
+                                            "direction": txn_row.direction,
+                                            "amount": txn_row.amount,
+                                            "currency": txn_row.currency,
+                                            "counterparty": txn_row.counterparty,
+                                            "transaction_date": txn_row.transaction_date,
+                                            "transaction_time": txn_row.transaction_time,
+                                            "card_mask": txn_row.card_mask,
+                                            "account_label": build_account_label(
+                                                account_obj, card_obj
+                                            ),
+                                            "channel": txn_row.channel,
+                                        },
+                                    )
+                                )
+                    elif error:
+                        stats["failed"] += 1
+                    else:
+                        stats["skipped"] += 1
+            except Exception as exc:
+                logger.exception("Processing failed for email %s", msg_id)
+                email_row.status = "failed"
+                email_row.error = f"Processing failed: {type(exc).__name__}"
+                stats.update(stats_before)
                 stats["failed"] += 1
-            else:
-                stats["skipped"] += 1
+                pending_notifications.clear()
+                pending_enrichment_notifications.clear()
+                pending_payment_checks.clear()
+                pending_disambiguations.clear()
 
     if pending_notifications:
         chat_id = get_telegram_chat_id()

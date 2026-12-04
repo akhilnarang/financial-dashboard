@@ -413,6 +413,38 @@ async def test_email_enriched_relinks_when_mask_filled(session_maker, monkeypatc
         assert len(rows) == 1
 
 
+@pytest.mark.anyio
+async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeypatch):
+    """An error while one email is processed must not block the source. The
+    Email row stays, marked failed, so the next poll does not fetch it again.
+    The half-written transaction goes."""
+    rule_id = await _seed_rule(session_maker)
+
+    async def _fail_after_insert(session, channel, txn_data, **kwargs):
+        session.add(Transaction(**txn_data))
+        await session.flush()
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(
+        "financial_dashboard.services.txn_merge.merge_transaction", _fail_after_insert
+    )
+
+    stats = await _run_handle_polled_email(
+        session_maker,
+        monkeypatch,
+        rule_id=rule_id,
+        txn_data=_txn_data(),
+        msg_id="broken-1",
+        should_notify=False,
+    )
+
+    assert (stats["parsed"], stats["failed"]) == (0, 1)
+    async with session_maker() as s:
+        em = (await s.execute(select(Email))).scalar_one()
+        assert (em.status, em.error) == ("failed", "Processing failed: RuntimeError")
+        assert (await s.execute(select(Transaction))).scalars().all() == []
+
+
 # ---------------------------------------------------------------------------
 # Reparse with >1 attached transaction → 409 (MultipleResultsFound).
 # ---------------------------------------------------------------------------
