@@ -54,6 +54,10 @@ dev = [
     "beancount>=3.2.3",
     "pytest>=9.0,<10",
     "pytest-anyio>=0.0.0",
+    "pytest-xdist>=3.8,<4",
     "ruff>=0.15.12",
     "ty>=0.0.34",
 ]
+
+[tool.pytest.ini_options]
+addopts = ["-n", "auto"]
