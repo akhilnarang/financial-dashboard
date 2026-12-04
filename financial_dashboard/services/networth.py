@@ -3,7 +3,6 @@
 import datetime
 from collections import defaultdict
 from decimal import Decimal
-from typing import cast
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -195,7 +194,7 @@ async def current_networth(
                 total=sum((row.value for row in rows), Decimal("0.00")),
                 rows=sorted(
                     rows,
-                    key=lambda row: cast(SourceBalance, row).label.lower(),
+                    key=lambda row: row.label.lower(),
                 ),
             )
         )
