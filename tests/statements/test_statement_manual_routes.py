@@ -273,6 +273,7 @@ async def _seed_cc_upload_with_status(
             status="imported",
             due_date="15/08/2026",
             total_amount_due=total,
+            reconciliation_data=json.dumps({"matched": [], "missing": []}),
             payment_status=payment_status,
             payment_paid_amount=paid_amount,
             payment_paid_at=(
@@ -306,6 +307,8 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
             assert upload.payment_paid_amount == Decimal("5000.00")
             first_paid_at = upload.payment_paid_at
         assert first_paid_at is not None
+        page = await client.get(f"/statements/{upload_id}")
+        assert ">paid</span>" in page.text
 
         # A second mark_paid must not stamp a new paid_at.
         await client.post(
