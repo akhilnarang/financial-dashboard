@@ -300,12 +300,11 @@ async def test_unsourced_merchant_description_cannot_change_category(monkeypatch
 
 
 async def test_engine_dispatches_to_openai_with_configured_settings(monkeypatch):
-    """With llm_provider 'openai', the OpenAI provider gets the configured settings."""
+    """The OpenAI provider gets the configured settings."""
     from financial_dashboard.services import settings as svc_settings
     from financial_dashboard.services.categorization import engine as eng
 
     for key, value in {
-        "categorization.llm_provider": "openai",
         "openai.api_key": "fake-openai-key",
         "openai.model": "gpt-5.6-luna",
         "openai.base_url": "",

@@ -31,16 +31,14 @@ def test_vocab_version_is_internal_and_not_form_editable():
 
 
 def test_api_keys_are_masked_and_kept_on_blank_post(monkeypatch):
-    keys = ("gemini.api_key", "openai.api_key")
-    for key in keys:
-        monkeypatch.setitem(settings_mod._cache, key, "sk-test-secret")
+    key = "openai.api_key"
+    monkeypatch.setitem(settings_mod._cache, key, "sk-test-secret")
     rows = {r["key"]: r for rs in get_grouped_settings().values() for r in rs}
-    for key in keys:
-        assert rows[key]["value"] == ""
-        assert rows[key]["is_set"] is True
+    assert rows[key]["value"] == ""
+    assert rows[key]["is_set"] is True
     # a blank secret field must not clear the stored key
-    updates, _ = parse_form_updates({key: "" for key in keys})
-    assert not set(keys) & set(updates)
+    updates, _ = parse_form_updates({key: ""})
+    assert key not in updates
 
 
 def test_reasoning_effort_accepts_a_valid_level_or_empty_and_rejects_a_typo():

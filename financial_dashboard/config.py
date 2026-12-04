@@ -36,11 +36,6 @@ class Settings(BaseSettings):
 
     email_source_master_key: str = ""  # Fernet key for encrypting credentials
 
-    # Optional .env fallback for the categorization Gemini key. The DB setting
-    # `gemini.api_key` (set via /settings, Fernet-encrypted) takes precedence;
-    # this lets you run the categorizer/preview from a local .env without the UI.
-    gemini_api_key: str = ""
-
     # Optional .env fallback for the OpenAI-compatible categorization provider.
     # DB settings `openai.api_key` / `openai.base_url` take precedence when set.
     openai_api_key: str = ""
@@ -56,6 +51,7 @@ class Settings(BaseSettings):
     auth_password: str = ""
     mcp_token: str = ""
     paisa_enabled: str = ""
+    gemini_api_key: str = ""
 
     @property
     def removed_keys_set(self) -> list[str]:
@@ -67,6 +63,7 @@ class Settings(BaseSettings):
                 "auth_password",
                 "mcp_token",
                 "paisa_enabled",
+                "gemini_api_key",
             )
             if getattr(self, name)
         ]

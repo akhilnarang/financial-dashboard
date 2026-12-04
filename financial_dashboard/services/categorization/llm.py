@@ -1,9 +1,8 @@
-"""Provider-neutral LLM contract for categorization.
+"""LLM contract for categorization.
 
-Holds the prompt, the result type, and the result parser. Both the Gemini
-and the OpenAI-compatible provider import from here. Each provider module
-only owns its transport: client construction, the call, and its own
-structured-output flag.
+Holds the prompt, the result type, and the result parser. The
+OpenAI-compatible provider module owns only its transport: client
+construction, the call, and its structured-output flag.
 """
 
 from collections.abc import Mapping, Sequence
