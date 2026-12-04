@@ -635,14 +635,16 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
         session.add(transaction)
         await session.flush()
         if touch == "receivable_link":
-            receivable = Receivable(kind="receivable", person="Sample", amount=1500)
+            receivable = Receivable(
+                kind="payable", person="Sample", amount=1500, status="settled"
+            )
             session.add(receivable)
             await session.flush()
             session.add(
                 ReceivableLink(
                     receivable_id=receivable.id,
                     transaction_id=transaction.id,
-                    role="charge",
+                    role="payment",
                 )
             )
         if touch == "statement_match":
@@ -682,3 +684,6 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
         assert stored.source == source
         assert stored.account_id == account_id
         assert len((await session.execute(select(Transaction))).scalars().all()) == 1
+        if touch == "receivable_link":
+            # The smaller amount no longer pays the payable, so it reopens.
+            assert await session.scalar(select(Receivable.status)) == "open"

@@ -21,6 +21,7 @@ from financial_dashboard.services.categorization.self_transfer import (
 from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
+from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.reminders import resync_tracked_cc_payment_state
 from financial_dashboard.services.txn_merge import (
     EnrichmentDiff,
@@ -41,6 +42,8 @@ _EMAIL_ONLY_SOURCES = (None, "email")
 _CARD_PAYMENT_FIELDS = frozenset(
     {"amount", "currency", "direction", "email_type", "transaction_date"}
 )
+# A change to one of these fields changes what a receivable payment pays.
+_RECEIVABLE_FIELDS = frozenset({"amount", "currency", "direction"})
 
 
 async def _named_by_statement(session: AsyncSession, txn_id: int) -> bool:
@@ -153,7 +156,8 @@ async def refresh_from_email(
     """Apply the email's parse to the row that the email owns.
 
     The source and the links of the row stay. A changed card payment
-    re-derives the paid sum of its open statement.
+    re-derives the paid sum of its open statement. A changed receivable
+    payment settles or reopens its receivable.
 
     Args:
         session: Open session. The caller owns the transaction.
@@ -184,6 +188,7 @@ async def refresh_from_email(
         )
     ):
         raise ConflictException(detail="A row linked to a receivable stays in INR")
+    was_paid_in_full = await payment_state(session, [existing.id])
     for key, value in diff.filled.items():
         setattr(existing, key, value)
     for key, (_old, value) in diff.overwritten.items():
@@ -197,6 +202,8 @@ async def refresh_from_email(
         )
     sync_counterparty_source(existing, txn_data)
     await session.flush()
+    if _RECEIVABLE_FIELDS & changed:
+        await sync_statuses(session, was_paid_in_full)
     await apply_reference_self_transfer_rule(session, existing)
     await requeue_after_enrichment(session, existing)
     if (
