@@ -36,7 +36,7 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
 
     async def fake_reparse(reparsed_statement_id, password):
         calls.append((reparsed_statement_id, password))
-        return True
+        return reparsed_statement_id if kind == "cc" else True
 
     monkeypatch.setattr(operation_path, fake_reparse)
 
@@ -70,7 +70,7 @@ async def test_api_cc_statement_reparse_rejects_summary_without_calling_operatio
 
     async def fake_reparse(statement_id, password):
         calls.append((statement_id, password))
-        return True
+        return statement_id
 
     monkeypatch.setattr(
         "financial_dashboard.api.statements.retry_cc_statement_upload",

@@ -4,10 +4,13 @@ import asyncio
 import logging
 from datetime import timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
+from financial_dashboard.core.uploads import unlink_statement_pdf
 from financial_dashboard.db import (
     Account,
     BankStatementUpload,
@@ -32,6 +35,7 @@ from financial_dashboard.services.statement_settlement import (
 )
 from financial_dashboard.services.statements.cc import (
     enrich_matched_transactions,
+    find_cycle_upload,
     import_missing_cc_txns,
     load_account_card_masks,
     parse_statement,
@@ -44,6 +48,13 @@ from financial_dashboard.services.statements.skip_summary import import_skip_sum
 logger = logging.getLogger(__name__)
 
 STMT_RECONCILE_DATE_BUFFER_DAYS = 7
+
+
+class CycleRow(NamedTuple):
+    """The statement row that takes a parse, and a PDF path it dropped."""
+
+    upload: StatementUpload
+    replaced_path: str | None
 
 
 def decrypt_statement_password(account: Account | None) -> str | None:
@@ -67,10 +78,57 @@ def decrypt_statement_password(account: Account | None) -> str | None:
         return None
 
 
+async def _hand_to_cycle_holder(
+    session: AsyncSession, upload: StatementUpload, due_date: str | None
+) -> CycleRow:
+    """Give a first parse of an upload to the row that already holds its cycle.
+
+    An upload with no due date yet, such as a password-locked one, can be a
+    re-send of a cycle that another row holds. That row takes this PDF and
+    this upload is deleted, so one cycle keeps one row.
+
+    Args:
+        session: The session that writes the parse.
+        upload: The upload that was parsed.
+        due_date: The parsed due date text.
+
+    Returns:
+        The row to write the parse to, and the PDF path it no longer uses.
+    """
+    if (
+        upload.due_date is not None
+        or (
+            holder := await find_cycle_upload(
+                session, upload.account_id, due_date, exclude_id=upload.id
+            )
+        )
+        is None
+    ):
+        return CycleRow(upload, None)
+    replaced_path = holder.file_path
+    holder.filename = upload.filename
+    holder.file_path = upload.file_path
+    holder.source_kind = "pdf"
+    await session.delete(upload)
+    return CycleRow(holder, replaced_path)
+
+
 async def retry_cc_statement_upload(
     upload_id: int,
     password: str,
-) -> bool:
+) -> int | None:
+    """Parse a stored CC statement PDF again and import what it adds.
+
+    A first parse of a cycle that another row already holds goes to that row.
+
+    Args:
+        upload_id: The CC statement upload to parse.
+        password: The PDF password. Empty uses the account's saved one.
+
+    Returns:
+        The id of the row that holds the parsed statement, or None when the
+        parse failed or the row is gone.
+    """
     async with async_session() as session:
         if not (upload := await session.get(StatementUpload, upload_id)):
             return False
@@ -84,14 +142,14 @@ async def retry_cc_statement_upload(
             "Skipping retry for CC statement #%s: email_summary has no PDF to reparse",
             upload_id,
         )
-        return False
+        return None
 
     if not file_path:
         logger.info(
             "Skipping retry for CC statement #%s: no file_path on disk",
             upload_id,
         )
-        return False
+        return None
 
     async with async_session() as session:
         password = (
@@ -109,7 +167,7 @@ async def retry_cc_statement_upload(
             if upload := await session.get(StatementUpload, upload_id):
                 upload.error = str(exc)
                 await session.commit()
-        return False
+        return None
 
     async with async_session() as session:
         stmt = select(Transaction).where(Transaction.account_id == account_id)
@@ -137,7 +195,10 @@ async def retry_cc_statement_upload(
             # The upload was deleted (or its account was) between the
             # first transaction and this one. Bail; nothing safe to
             # reconcile against.
-            return False
+            return None
+        upload, replaced_path = await _hand_to_cycle_holder(
+            session, upload, parsed.due_date
+        )
         upload.status = "parsed"
         upload.bank = parsed.bank
         upload.card_number = parsed.card_number
@@ -168,6 +229,8 @@ async def retry_cc_statement_upload(
         upload.error = skip_error  # None clears a prior error when nothing skipped
         await emit_cc_snapshot(session, upload)
         await session.commit()
+        upload_id = upload.id
+    unlink_statement_pdf(replaced_path)
 
     await ask_about_held_rows(upload_id)
 
@@ -175,7 +238,7 @@ async def retry_cc_statement_upload(
     from financial_dashboard.services.reminders import track_or_resync_payment
 
     await track_or_resync_payment(upload_id)
-    return True
+    return upload_id
 
 
 async def retry_bank_statement_upload(

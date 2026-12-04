@@ -2382,33 +2382,51 @@ def _parse_pdf_bytes_sync(
         tmp_path.unlink(missing_ok=True)
 
 
-async def _upload_for_due_date(
-    account_id: int, due_date: str | None
+async def find_cycle_upload(
+    session: AsyncSession,
+    account_id: int,
+    due_date: str | None,
+    *,
+    exclude_id: int | None = None,
 ) -> StatementUpload | None:
-    """Find an earlier upload of the statement cycle that ends on a due date.
+    """Find the statement row that already holds a billing cycle.
 
-    Only a real date identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on
-    every zero-due statement, so that text identifies no cycle.
+    A cycle is one account and one due date. The dates are compared as
+    dates, so "05/05/2026" and "5/5/2026" are one cycle. Only a real date
+    identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on every zero-due
+    statement, so that text identifies no cycle. Call this in the
+    transaction that writes the row. A check after the flush of a new row
+    holds the write lock, so two ingests of one statement cannot both pass.
+
+    Args:
+        session: The session that writes the new row.
+        account_id: The card account.
+        due_date: The parsed due date text.
+        exclude_id: The new row itself, when it is already flushed.
+
+    Returns:
+        The oldest other row with the same due date, or None.
     """
     if not due_date:
         return None
     try:
-        parse_cc_date(due_date)
+        due = parse_cc_date(due_date)
     except ValueError, OverflowError:
         return None
-    async with async_session() as session:
-        return (
-            (
-                await session.execute(
-                    select(StatementUpload).where(
-                        StatementUpload.account_id == account_id,
-                        StatementUpload.due_date == due_date,
-                    )
-                )
-            )
-            .scalars()
-            .first()
-        )
+    query = (
+        select(StatementUpload)
+        .where(StatementUpload.account_id == account_id)
+        .order_by(StatementUpload.id)
+    )
+    if exclude_id is not None:
+        query = query.where(StatementUpload.id != exclude_id)
+    for upload in (await session.execute(query)).scalars():
+        try:
+            if upload.due_date and parse_cc_date(upload.due_date) == due:
+                return upload
+        except ValueError, OverflowError:
+            continue
+    return None
 
 
 async def _find_account(bank: str, parsed) -> Account | None:
@@ -2661,25 +2679,6 @@ async def process_statement_email(
     if account is None:
         return None
 
-    if (
-        existing := await _upload_for_due_date(account.id, parsed.due_date)
-    ) is not None:
-        logger.info(
-            "duplicate CC statement email ignored: existing upload id=%s "
-            "source_id=%s account_id=%s due_date=%s",
-            existing.id,
-            source_id,
-            account.id,
-            parsed.due_date,
-        )
-        return {
-            "statement_upload_id": existing.id,
-            "matched": 0,
-            "missing": 0,
-            "imported": 0,
-        }
-
-    # Reconcile
     async with async_session() as session:
         db_txns = (
             (
@@ -2693,18 +2692,14 @@ async def process_statement_email(
         card_masks = await load_account_card_masks(session, account.id)
 
     recon = reconcile_statement(parsed, list(db_txns), account.id, card_masks)
-
-    # Save the PDF to disk
     safe_name = safe_upload_filename(filename)
-    file_path = save_statement_pdf(pdf_bytes, safe_name)
 
-    # Create StatementUpload and import missing transactions
     async with async_session() as session:
         upload = StatementUpload(
             account_id=account.id,
             bank=parsed.bank or bank,
             filename=safe_name,
-            file_path=str(file_path),
+            file_path="",
             status="parsed",
             card_number=parsed.card_number,
             statement_name=parsed.name,
@@ -2717,6 +2712,28 @@ async def process_statement_email(
         )
         session.add(upload)
         await session.flush()
+        if (
+            existing := await find_cycle_upload(
+                session, account.id, parsed.due_date, exclude_id=upload.id
+            )
+        ) is not None:
+            existing_id = existing.id
+            await session.rollback()
+            logger.info(
+                "duplicate CC statement email ignored: existing upload id=%s "
+                "source_id=%s account_id=%s due_date=%s",
+                existing_id,
+                source_id,
+                account.id,
+                parsed.due_date,
+            )
+            return {
+                "statement_upload_id": existing_id,
+                "matched": 0,
+                "missing": 0,
+                "imported": 0,
+            }
+        upload.file_path = str(save_statement_pdf(pdf_bytes, safe_name))
 
         imported_rows = await import_missing_cc_txns(
             session, upload, parsed, account, recon

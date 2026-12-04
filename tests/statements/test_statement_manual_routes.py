@@ -81,6 +81,30 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
         assert upload.imported_count == 1
         txn = (await session.execute(select(Transaction))).scalars().one()
         assert txn.counterparty == "AMAZON"
+        upload.payment_status = PaymentStatus.PAID
+        first_id = upload.id
+        await session.commit()
+
+    # A re-upload of the same cycle reuses the row and keeps a manual PAID.
+    parsed = h.cc_parsed(
+        due_date="15/8/2026",
+        transactions=[
+            h.cc_txn(date="01/07/2026", amount="1,000.00", narration="AMAZON")
+        ],
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/statements/upload",
+            data={"account_id": acc_id, "password": ""},
+            files={"file": _file_bytes()},
+        )
+    assert resp.headers["location"] == f"/statements/{first_id}"
+    async with maker() as session:
+        upload = (await session.execute(select(StatementUpload))).scalars().one()
+        assert upload.payment_status == PaymentStatus.PAID
+        assert len((await session.execute(select(Transaction))).scalars().all()) == 1
 
 
 # ---------------------------------------------------------------------------

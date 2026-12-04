@@ -91,7 +91,7 @@ async def retry_password_required_statements(
 
     for upload_id in cc_ids:
         try:
-            ok = await retry_cc_statement_upload(upload_id, password)
+            ok = await retry_cc_statement_upload(upload_id, password) is not None
         except Exception as exc:
             ok = False
             logger.warning(

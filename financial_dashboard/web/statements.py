@@ -50,7 +50,6 @@ from financial_dashboard.services.accounts import (
     retry_password_required_statements as accounts_retry_password_required_statements,
 )
 from financial_dashboard.services.reminders import (
-    init_payment_tracking,
     track_or_resync_payment,
 )
 from financial_dashboard.services.settings import get_telegram_chat_id
@@ -64,6 +63,7 @@ from financial_dashboard.services.statements.cc import (
     _parse_pdf_bytes_sync,
     enrich_matched_transactions,
     extract_pdf_from_email,
+    find_cycle_upload,
     group_recon_by_person,
     import_missing_cc_txns,
     load_account_card_masks,
@@ -80,8 +80,11 @@ from financial_dashboard.services.statements.shared import (
     retry_cc_statement_upload,
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
-from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
-from financial_dashboard.web.forms import _unlink_statement_file
+from financial_dashboard.core.uploads import (
+    safe_upload_filename,
+    save_statement_pdf,
+    unlink_statement_pdf,
+)
 from financial_dashboard.web.transaction_display import (
     hydrate_reconciliation_transactions,
 )
@@ -303,30 +306,31 @@ async def statement_upload(
     # Enrich matched DB transactions with statement narrations
     await enrich_matched_transactions(recon)
 
-    # Create upload and auto-import missing transactions
-    upload = StatementUpload(
-        account_id=account_id,
-        bank=parsed.bank,
-        filename=safe_name,
-        file_path=str(file_path),
-        status="parsed",
-        card_number=parsed.card_number,
-        statement_name=parsed.name,
-        due_date=parsed.due_date,
-        total_amount_due=parsed.statement_total_amount_due,
-        parsed_txn_count=len(recon["matched"]) + len(recon["missing"]),
-        matched_count=len(recon["matched"]),
-        missing_count=len(recon["missing"]),
-        reconciliation_data=reconciliation_to_json(recon),
-    )
-    session.add(upload)
+    replaced_path = None
+    if (
+        upload := await find_cycle_upload(session, account_id, parsed.due_date)
+    ) is None:
+        upload = StatementUpload(account_id=account_id, filename="", file_path="")
+        session.add(upload)
+    else:
+        replaced_path = upload.file_path
+    upload.bank = parsed.bank
+    upload.filename = safe_name
+    upload.file_path = str(file_path)
+    upload.source_kind = "pdf"
+    upload.status = "parsed"
+    upload.card_number = parsed.card_number
+    upload.statement_name = parsed.name
+    apply_statement_facts(upload, parsed.due_date, parsed.statement_total_amount_due)
+    upload.parsed_txn_count = len(recon["matched"]) + len(recon["missing"])
+    upload.matched_count = len(recon["matched"])
     await session.flush()
 
     imported = len(
         await import_missing_cc_txns(session, upload, parsed, account, recon)
     )
 
-    upload.imported_count = imported
+    upload.imported_count = (upload.imported_count or 0) + imported
     upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
     upload.reconciliation_data = reconciliation_to_json(recon)
     if upload.missing_count == 0:
@@ -334,15 +338,15 @@ async def statement_upload(
     elif imported > 0:
         upload.status = "partial_import"
     _dupes, _errs, skip_error = import_skip_summary(recon)
-    if skip_error:
-        upload.error = skip_error
+    upload.error = skip_error
     await emit_cc_snapshot(session, upload)
     await session.commit()
     upload_id = upload.id
+    unlink_statement_pdf(replaced_path)
 
     await ask_about_held_rows(upload_id)
 
-    await init_payment_tracking(upload_id)
+    await track_or_resync_payment(upload_id)
 
     return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
 
@@ -454,7 +458,8 @@ async def statement_retry(
     # password also unlocks any other password_required statements on the
     # same account (the coordinator skips this upload since its status is
     # no longer password_required after the retry above).
-    if await retry_cc_statement_upload(upload_id, password) and save_password == "1":
+    held_by = await retry_cc_statement_upload(upload_id, password)
+    if held_by is not None and save_password == "1":
         encrypted = get_fernet().encrypt(password.encode()).decode()
         if account := await session.get(Account, account_id):
             account.statement_password = encrypted
@@ -466,7 +471,7 @@ async def statement_retry(
             password,
         )
 
-    return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
+    return RedirectResponse(url=f"/statements/{held_by or upload_id}", status_code=303)
 
 
 @router.post("/statements/{upload_id}/delete")
@@ -482,7 +487,7 @@ async def statement_delete(
         .where(Transaction.statement_upload_id == upload_id)
         .values(statement_upload_id=None)
     )
-    _unlink_statement_file(upload.file_path)
+    unlink_statement_pdf(upload.file_path)
     await session.delete(upload)
     await session.commit()
 

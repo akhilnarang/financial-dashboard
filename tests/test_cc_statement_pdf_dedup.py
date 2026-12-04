@@ -1,9 +1,10 @@
 """Tests for the (account_id, due_date) dedup guard in
 ``process_statement_email`` — a re-sent CC statement PDF for a due-date we
 already have an upload row for must return the existing row and skip
-reconcile / PDF write / import.
+the PDF write and the import.
 """
 
+import asyncio
 import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -119,7 +120,7 @@ async def test_pdf_dedups_against_prior_upload_for_same_due_date(
             file_path="",
             source_kind="email_summary",
             status="parsed",
-            due_date="05/05/2026",
+            due_date="5/5/2026",
             payment_status="pending",
         )
         session.add(existing)
@@ -149,6 +150,38 @@ async def test_pdf_dedups_against_prior_upload_for_same_due_date(
         assert len(rows) == 1
         assert rows[0].id == existing_id
         assert rows[0].payment_status == "pending"
+
+
+@pytest.mark.anyio
+async def test_concurrent_ingests_of_one_statement_add_one_row(
+    session_factory, monkeypatch, tmp_path
+):
+    """The cycle check runs in the insert transaction, so parallel ingests of
+    one statement cannot each pass it."""
+    await _add_cc_account(session_factory)
+    import_calls: list = []
+    _install_common_monkeypatches(monkeypatch, tmp_path, "05/05/2026", import_calls)
+
+    async def _slow_import(session, upload, parsed, account, recon):
+        await asyncio.sleep(0.1)
+        import_calls.append(upload.id)
+        return []
+
+    monkeypatch.setattr(cc_module, "import_missing_cc_txns", _slow_import)
+    results = await asyncio.gather(
+        *(
+            cc_module.process_statement_email(
+                "jupiter", b"raw", "Your Jupiter Card Statement"
+            )
+            for _ in range(3)
+        )
+    )
+
+    async with session_factory() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+    assert len(rows) == 1
+    assert {r["statement_upload_id"] for r in results} == {rows[0].id}
+    assert import_calls == [rows[0].id]
 
 
 @pytest.mark.anyio
