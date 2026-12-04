@@ -829,8 +829,7 @@ async def statement_reprocess(
     upload.reconciliation_data = reconciliation_to_json(recon)
     await refresh_upload_counts(session, upload)
     _dupes, _errs, skip_error = import_skip_summary(recon)
-    if skip_error:
-        upload.error = skip_error
+    upload.error = skip_error
     await emit_cc_snapshot(session, upload)
     await session.commit()
     upload_id = upload.id

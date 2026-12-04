@@ -584,6 +584,7 @@ async def test_reprocess_of_a_locked_upload_reuses_the_cycle_row(
             total_amount_due="5,000.00",
             payment_status=PaymentStatus.PAID,
             payment_paid_amount=Decimal("5000.00"),
+            error="Statement does not reconcile.",
         )
         locked = StatementUpload(
             account_id=acc_id,
@@ -609,5 +610,7 @@ async def test_reprocess_of_a_locked_upload_reuses_the_cycle_row(
         rows = (await session.execute(select(StatementUpload))).scalars().all()
         assert [(r.id, r.file_path) for r in rows] == [(holder_id, str(holder_pdf))]
         assert rows[0].payment_status == PaymentStatus.PAID
+        # A clean reparse clears the error of the last one.
+        assert rows[0].error is None
     assert holder_pdf.exists()
     assert not locked_pdf.exists()
