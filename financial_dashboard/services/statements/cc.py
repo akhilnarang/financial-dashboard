@@ -2212,8 +2212,8 @@ async def process_cc_statement_email_summary(
     Returns:
         ``{"statement_upload_id": int, "summary_only": True}`` on success.
         ``{"statement_upload_id": None, "summary_only": True}`` for a summary
-        with nothing due and no due date: the email is done, and no row is
-        stored. ``None`` when the summary was refused. Refusal happens for
+        with nothing due and no due date, or for a summary of a cycle that a
+        PDF row holds: the email is done, and links no row. ``None`` when the summary was refused. Refusal happens for
         any of: missing ``total_amount_due``/``due_date`` on the parsed
         summary, no active credit_card ``Account`` for ``bank``, or an
         ambiguous match across multiple accounts. Each refusal is logged at
@@ -2352,6 +2352,7 @@ async def process_cc_statement_email_summary(
                 existing.email_id = email_id or existing.email_id
                 apply_statement_facts(existing, due_date_str, total_str)
             upload = existing
+        links_email = upload.source_kind == "email_summary"
         # Only emit here when init_payment_tracking won't (no due_date
         # → no payment status set → no follow-up emit). When due_date
         # is present, init_payment_tracking handles the emit with the
@@ -2366,7 +2367,10 @@ async def process_cc_statement_email_summary(
 
     await init_payment_tracking(upload_id)
 
-    return {"statement_upload_id": upload_id, "summary_only": True}
+    return {
+        "statement_upload_id": upload_id if links_email else None,
+        "summary_only": True,
+    }
 
 
 async def _stored_masks_by_account(

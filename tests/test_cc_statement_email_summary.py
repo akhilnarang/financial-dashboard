@@ -356,12 +356,12 @@ async def test_summary_creates_one_upload_and_dedupes_on_reparse(session_factory
         upload.payment_status = PaymentStatus.PAID
         await session.commit()
 
-    # A summary of a cycle that a PDF row holds reuses that row as it is.
+    # A summary of a cycle that a PDF row holds reuses that row as it is. It
+    # names no row, so its caller does not link the email to the PDF row.
     third = await cc_module.process_cc_statement_email_summary(
         "onecard", parsed, email_id=43
     )
-    assert third is not None
-    assert third["statement_upload_id"] == first_id
+    assert third == {"statement_upload_id": None, "summary_only": True}
     async with session_factory() as session:
         rows = (await session.execute(select(StatementUpload))).scalars().all()
         assert [(r.source_kind, r.payment_status, r.email_id) for r in rows] == [
