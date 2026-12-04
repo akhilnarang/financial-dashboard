@@ -21,7 +21,11 @@ from financial_dashboard.services.categorization.decision_lifecycle import (
     supersede_active_decisions,
 )
 from financial_dashboard.services.categorization.engine import requeue_after_enrichment
-from financial_dashboard.services.receivables import move_receivable_links
+from financial_dashboard.services.receivables import (
+    move_receivable_links,
+    payment_state,
+    sync_statuses,
+)
 from financial_dashboard.services.reminders import (
     _latest_active_cycle,
     resync_tracked_cc_payment_state,
@@ -212,6 +216,7 @@ async def answer(
         holder = await statement_card_holder(
             session, target.account_id, entry.get("person")
         )
+        was_paid_in_full = await payment_state(session, [recorded.id, target.id])
         _merge(entry, target, upload.id, holder)
         if target.attachment_path is None:
             target.attachment_path = recorded.attachment_path
@@ -224,6 +229,7 @@ async def answer(
         await supersede_active_decisions(session, recorded.id)
         await move_transaction_references(session, recorded.id, target.id)
         await move_receivable_links(session, recorded.id, target.id)
+        await sync_statuses(session, was_paid_in_full)
         await requeue_after_enrichment(session, target)
 
         await session.delete(recorded)

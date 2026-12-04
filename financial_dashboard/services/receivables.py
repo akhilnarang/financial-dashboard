@@ -475,15 +475,7 @@ async def move_receivable_links(
         on a plain delete, and ``receivable_links.dropped`` for links dropped
         on a merge.
     """
-    touched = select(ReceivableLink.receivable_id).where(
-        ReceivableLink.transaction_id.in_([old_id, new_id])
-    )
-    was_paid_in_full = {
-        receivable.id: _paid_in_full(receivable)
-        for receivable in await session.scalars(
-            select(Receivable).where(Receivable.id.in_(touched))
-        )
-    }
+    was_paid_in_full = await payment_state(session, [old_id, new_id])
     prompt = ReceivableMatchPrompt.transaction_id == old_id
     await session.execute(
         update(TelegramOutboundDelivery)
@@ -501,7 +493,7 @@ async def move_receivable_links(
     stale = ReceivableLink.transaction_id == old_id
     if new_id is None:
         result = await session.execute(delete(ReceivableLink).where(stale))
-        await _sync_statuses(session, was_paid_in_full)
+        await sync_statuses(session, was_paid_in_full)
         removed = cast(CursorResult, result).rowcount
         return {"receivable_links": removed} if removed else {}
     keeper = ReceivableLink.transaction_id == new_id
@@ -521,7 +513,7 @@ async def move_receivable_links(
     moved = await session.execute(
         update(ReceivableLink).where(stale).values(transaction_id=new_id)
     )
-    await _sync_statuses(session, was_paid_in_full)
+    await sync_statuses(session, was_paid_in_full)
     counts = {
         "receivable_links": cast(CursorResult, moved).rowcount,
         "receivable_links.dropped": cast(CursorResult, dropped).rowcount,
@@ -529,15 +521,41 @@ async def move_receivable_links(
     return {key: n for key, n in counts.items() if n}
 
 
-async def _sync_statuses(
-    session: AsyncSession, was_paid_in_full: dict[int, bool]
-) -> None:
-    """Reload the receivables that a moved or removed row touched, and sync them.
+async def payment_state(
+    session: AsyncSession, transaction_ids: list[int | None]
+) -> dict[int, bool]:
+    """Tell, per receivable that links one of the rows, whether it is paid in full.
+
+    Take this state before a change to the rows or their links. Then give it
+    to ``sync_statuses`` after the change.
 
     Args:
-        session: The session that moved or removed the links.
-        was_paid_in_full: Per receivable id, whether its links paid it in
-            full before the change.
+        session: The session that will change the rows.
+        transaction_ids: The rows that will change. ``None`` is ignored.
+
+    Returns:
+        Per receivable id, whether its payment links pay its amount.
+    """
+    touched = select(ReceivableLink.receivable_id).where(
+        ReceivableLink.transaction_id.in_([i for i in transaction_ids if i is not None])
+    )
+    return {
+        receivable.id: _paid_in_full(receivable)
+        for receivable in await session.scalars(
+            select(Receivable).where(Receivable.id.in_(touched))
+        )
+    }
+
+
+async def sync_statuses(
+    session: AsyncSession, was_paid_in_full: dict[int, bool]
+) -> None:
+    """Reload the receivables that a change touched, and settle or reopen them.
+
+    Args:
+        session: The session that made the change.
+        was_paid_in_full: The state that ``payment_state`` gave before the
+            change.
     """
     for receivable in await session.scalars(
         select(Receivable)
