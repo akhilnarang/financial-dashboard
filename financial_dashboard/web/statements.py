@@ -79,6 +79,7 @@ from financial_dashboard.services.statements.shared import (
     retry_cc_statement_upload,
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.web.forms import _unlink_statement_file
 from financial_dashboard.web.transaction_display import (
@@ -321,17 +322,10 @@ async def statement_upload(
     session.add(upload)
     await session.flush()
 
-    imported = len(
-        await import_missing_cc_txns(session, upload, parsed, account, recon)
-    )
+    await import_missing_cc_txns(session, upload, parsed, account, recon)
 
-    upload.imported_count = imported
-    upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
     upload.reconciliation_data = reconciliation_to_json(recon)
-    if upload.missing_count == 0:
-        upload.status = "imported"
-    elif imported > 0:
-        upload.status = "partial_import"
+    await refresh_upload_counts(session, upload)
     _dupes, _errs, skip_error = import_skip_summary(recon)
     if skip_error:
         upload.error = skip_error
@@ -761,19 +755,11 @@ async def statement_reprocess(
     upload.due_date = parsed.due_date
     upload.total_amount_due = parsed.statement_total_amount_due
 
-    newly_imported = len(
-        await import_missing_cc_txns(session, upload, parsed, account, recon)
-    )
+    await import_missing_cc_txns(session, upload, parsed, account, recon)
 
     upload.parsed_txn_count = len(recon["matched"]) + len(recon["missing"])
-    upload.matched_count = len(recon["matched"])
-    upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
-    upload.imported_count = (upload.imported_count or 0) + newly_imported
     upload.reconciliation_data = reconciliation_to_json(recon)
-    if upload.missing_count == 0:
-        upload.status = "imported"
-    elif newly_imported > 0:
-        upload.status = "partial_import"
+    await refresh_upload_counts(session, upload)
     _dupes, _errs, skip_error = import_skip_summary(recon)
     if skip_error:
         upload.error = skip_error

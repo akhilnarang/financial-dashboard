@@ -89,6 +89,7 @@ from financial_dashboard.services.statements.contention import (
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.settings import (
     get_setting_int,
     get_telegram_chat_id,
@@ -2745,13 +2746,8 @@ async def process_statement_email(
                 )
             )
 
-        upload.imported_count = len(imported_rows)
-        upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
         upload.reconciliation_data = reconciliation_to_json(recon)
-        if upload.missing_count == 0:
-            upload.status = "imported"  # all matched or all imported
-        elif imported_rows:
-            upload.status = "partial_import"
+        await refresh_upload_counts(session, upload)
         _dupes, _errs, skip_error = import_skip_summary(recon)
         if skip_error:
             upload.error = skip_error

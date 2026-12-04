@@ -50,6 +50,9 @@ from financial_dashboard.services.statement_previews import (
     statement_candidate_index,
     statement_of,
 )
+from financial_dashboard.services.statements.upload_counts import (
+    refresh_linked_upload_counts,
+)
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import (
     _normalized_currency,
@@ -553,6 +556,9 @@ async def _merge_pair(
     keep.source = source
 
     await session.flush()
+    await refresh_linked_upload_counts(
+        session, data["statement_upload_id"], data["bank_statement_upload_id"]
+    )
 
     cc_state = None
     if cycle is not None and not await resync_tracked_cc_payment_state(session, cycle):

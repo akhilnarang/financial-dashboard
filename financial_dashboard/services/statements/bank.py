@@ -69,6 +69,7 @@ from financial_dashboard.services.statements.contention import (
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.telegram import (
     build_account_label,
     send_bulk_summary,
@@ -1406,17 +1407,10 @@ async def upload_bank_statement(
     await session.flush()
 
     # One bad row must not abort the whole manual upload.
-    imported = len(
-        await import_missing_bank_txns(session, upload, parsed, account, recon)
-    )
+    await import_missing_bank_txns(session, upload, parsed, account, recon)
 
-    upload.imported_count = imported
-    upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
     upload.reconciliation_data = reconciliation_to_json(recon)
-    if upload.missing_count == 0:
-        upload.status = "imported"
-    elif imported > 0:
-        upload.status = "partial_import"
+    await refresh_upload_counts(session, upload)
     _dupes, _errs, skip_error = import_skip_summary(recon)
     if skip_error:
         upload.error = skip_error
@@ -1725,13 +1719,8 @@ async def process_bank_statement_email(
             )
 
         imported = len(imported_rows)
-        upload.imported_count = imported
-        upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
         upload.reconciliation_data = reconciliation_to_json(recon)
-        if upload.missing_count == 0:
-            upload.status = "imported"
-        elif imported > 0:
-            upload.status = "partial_import"
+        await refresh_upload_counts(session, upload)
         _dupes, _errs, skip_error = import_skip_summary(recon)
         if skip_error:
             upload.error = skip_error

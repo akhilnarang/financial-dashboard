@@ -930,3 +930,5 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
         ],
         "missing": [],
     }
+    # The seven rows that still link to the statement stay imported.
+    assert stored.imported_count == 7

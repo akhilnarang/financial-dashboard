@@ -401,13 +401,20 @@ async def test_reprocess_resets_tracking_when_due_changes(
     ) as client:
         resp = await client.post(f"/statements/{upload_id}/reprocess")
         assert resp.status_code == 303
-        # The second run matches the imported row and imports nothing.
+        # The second run matches the imported row and imports nothing. Its
+        # unreadable new line stays missing, so the upload is not "imported".
+        parsed.transactions.append(
+            h.cc_txn(date="99/99/2026", amount="700.00", narration="UNREADABLE")
+        )
         await client.post(f"/statements/{upload_id}/reprocess")
 
     async with maker() as session:
         txns = (await session.execute(select(Transaction))).scalars().all()
         assert [t.counterparty for t in txns] == ["NEW"]
         upload = await session.get(StatementUpload, upload_id)
+        assert upload.status == "partial_import"
+        assert (upload.imported_count, upload.matched_count) == (1, 0)
+        assert upload.missing_count == 1
         assert upload.payment_status is None
         assert upload.payment_paid_amount == Decimal("0")
         assert upload.payment_paid_at is None
