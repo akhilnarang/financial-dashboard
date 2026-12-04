@@ -499,10 +499,12 @@ async def statement_payment(
 
     action=mark_paid   -> set PAID, stamp payment_paid_at, fill payment_paid_amount
                          from total_amount_due if parseable.
-    action=mark_unpaid -> revert to UNPAID and replay reminders. Preserves any
-                         real partial payment amount (from bank auto-detection)
-                         so history isn't lost; only clears the manual full-pay
-                         marker. No-op if there is no due date tracked.
+    action=mark_unpaid -> revert to UNPAID and replay reminders. A PARTIALLY_PAID
+                         or LATE statement keeps its real paid amount (from
+                         bank auto-detection) and becomes PARTIALLY_PAID when
+                         that amount is above zero. A PAID statement loses its
+                         manual full-pay amount. No-op if there is no due date
+                         tracked.
     """
 
     upload = await session.get(StatementUpload, upload_id)
@@ -524,13 +526,15 @@ async def statement_payment(
             await session.commit()
     elif action == "mark_unpaid":
         if upload.payment_status is not None:
-            was_partial = upload.payment_status == PaymentStatus.PARTIALLY_PAID
+            if upload.payment_status == PaymentStatus.PAID:
+                upload.payment_paid_amount = Decimal(0)
             upload.payment_status = (
-                PaymentStatus.PARTIALLY_PAID if was_partial else PaymentStatus.UNPAID
+                PaymentStatus.PARTIALLY_PAID
+                if upload.payment_status == PaymentStatus.PARTIALLY_PAID
+                or (upload.payment_paid_amount or 0) > 0
+                else PaymentStatus.UNPAID
             )
             upload.payment_paid_at = None
-            if not was_partial:
-                upload.payment_paid_amount = Decimal(0)
             upload.payment_sent_offsets = "[]"
             upload.payment_last_reminded_at = None
             await emit_cc_snapshot(session, upload)
