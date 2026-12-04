@@ -846,55 +846,59 @@ async def handle_polled_email(
                 pending_payment_checks.clear()
                 pending_disambiguations.clear()
 
-    if pending_notifications:
-        chat_id = get_telegram_chat_id()
-        bulk_threshold = get_setting_int("telegram.bulk_threshold", 5)
-        if len(pending_notifications) <= bulk_threshold:
-            for txn_id, txn_info in pending_notifications:
-                await send_transaction_notification(
-                    txn_id, txn_info, chat_id, source="email"
-                )
-            # Enrichment notifications fire alongside primaries only on the
-            # per-row dispatch path. The bulk-summary path below collapses
-            # everything into one message and can't represent diffs.
-            if pending_enrichment_notifications:
-                for (
-                    enrich_txn_id,
-                    diff,
-                    enrich_info,
-                ) in pending_enrichment_notifications:
-                    await send_enrichment_notification(
+    # The rows are committed. A failed send must not skip the payment checks.
+    try:
+        if pending_notifications:
+            chat_id = get_telegram_chat_id()
+            bulk_threshold = get_setting_int("telegram.bulk_threshold", 5)
+            if len(pending_notifications) <= bulk_threshold:
+                for txn_id, txn_info in pending_notifications:
+                    await send_transaction_notification(
+                        txn_id, txn_info, chat_id, source="email"
+                    )
+                # Enrichment notifications fire alongside primaries only on the
+                # per-row dispatch path. The bulk-summary path below collapses
+                # everything into one message and can't represent diffs.
+                if pending_enrichment_notifications:
+                    for (
                         enrich_txn_id,
                         diff,
-                        chat_id,
-                        source="email",
-                        txn_info=enrich_info,
-                    )
-        else:
-            await send_bulk_summary(
-                len(pending_notifications),
-                chat_id,
-                source="email",
-                txns=pending_notifications,
-            )
-            # Drop per-row enrichments when the batch took the bulk path.
-            if pending_enrichment_notifications:
-                logger.info(
-                    "Dropped %d enrichment notifications in bulk email poll",
-                    len(pending_enrichment_notifications),
+                        enrich_info,
+                    ) in pending_enrichment_notifications:
+                        await send_enrichment_notification(
+                            enrich_txn_id,
+                            diff,
+                            chat_id,
+                            source="email",
+                            txn_info=enrich_info,
+                        )
+            else:
+                await send_bulk_summary(
+                    len(pending_notifications),
+                    chat_id,
+                    source="email",
+                    txns=pending_notifications,
                 )
-    elif pending_enrichment_notifications:
-        # No primaries fired (everything was enrichment-only); still emit
-        # the per-row enrichments — they're not part of the bulk path.
-        chat_id = get_telegram_chat_id()
-        for enrich_txn_id, diff, enrich_info in pending_enrichment_notifications:
-            await send_enrichment_notification(
-                enrich_txn_id,
-                diff,
-                chat_id,
-                source="email",
-                txn_info=enrich_info,
-            )
+                # Drop per-row enrichments when the batch took the bulk path.
+                if pending_enrichment_notifications:
+                    logger.info(
+                        "Dropped %d enrichment notifications in bulk email poll",
+                        len(pending_enrichment_notifications),
+                    )
+        elif pending_enrichment_notifications:
+            # No primaries fired (everything was enrichment-only); still emit
+            # the per-row enrichments — they're not part of the bulk path.
+            chat_id = get_telegram_chat_id()
+            for enrich_txn_id, diff, enrich_info in pending_enrichment_notifications:
+                await send_enrichment_notification(
+                    enrich_txn_id,
+                    diff,
+                    chat_id,
+                    source="email",
+                    txn_info=enrich_info,
+                )
+    except Exception as exc:
+        logger.warning("Telegram dispatch failed for email %s: %s", msg_id, exc)
 
     if pending_payment_checks:
         for txn_id, acct_id, amt in pending_payment_checks:

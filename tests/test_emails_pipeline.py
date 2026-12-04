@@ -317,14 +317,19 @@ async def test_cc_payment_created_only_reconciles_enriched_does_not(
         card_mask=None,
     )
 
-    # First email → created → reconciliation fires once.
+    # First email → created → reconciliation fires once, even when the
+    # Telegram send fails after commit.
+    monkeypatch.setattr(
+        emails_mod,
+        "send_transaction_notification",
+        AsyncMock(side_effect=RuntimeError("telegram down")),
+    )
     await _run_handle_polled_email(
         session_maker,
         monkeypatch,
         rule_id=rule_id,
         txn_data=txn_data,
         msg_id="ccpay-1",
-        should_notify=False,
     )
     assert len(check_calls) == 1
 
@@ -419,14 +424,13 @@ async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeyp
     Email row stays, marked failed, so the next poll does not fetch it again.
     The half-written transaction goes."""
     rule_id = await _seed_rule(session_maker)
-
-    async def _fail_after_insert(session, channel, txn_data, **kwargs):
-        session.add(Transaction(**txn_data))
-        await session.flush()
-        raise RuntimeError("synthetic failure")
-
+    send = AsyncMock()
+    monkeypatch.setattr(emails_mod, "send_transaction_notification", send)
+    # The error comes after the row is made and counted as parsed.
     monkeypatch.setattr(
-        "financial_dashboard.services.txn_merge.merge_transaction", _fail_after_insert
+        emails_mod,
+        "resolve_cc_payment_account",
+        AsyncMock(side_effect=RuntimeError("synthetic failure")),
     )
 
     stats = await _run_handle_polled_email(
@@ -435,7 +439,6 @@ async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeyp
         rule_id=rule_id,
         txn_data=_txn_data(),
         msg_id="broken-1",
-        should_notify=False,
     )
 
     assert (stats["parsed"], stats["failed"]) == (0, 1)
@@ -443,6 +446,7 @@ async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeyp
         em = (await s.execute(select(Email))).scalar_one()
         assert (em.status, em.error) == ("failed", "Processing failed: RuntimeError")
         assert (await s.execute(select(Transaction))).scalars().all() == []
+    send.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
