@@ -403,20 +403,24 @@ async def test_delete_duplicate_statement_restores_active_liability(
                 )
             )
         await session.commit()
-        copy_id = max((await session.scalars(select(StatementUpload.id))).all())
+        original_id, copy_id = (await session.scalars(select(StatementUpload.id))).all()
 
     async with AsyncClient(
         transport=ASGITransport(app=_build_app(maker)), base_url="http://test"
     ) as client:
         resp = await client.post(f"/statements/{copy_id}/delete")
-    assert resp.status_code == 303
+        assert resp.status_code == 303
+        async with maker() as session:
+            snapshots = (await session.scalars(select(BalanceSnapshot))).all()
+            assert [(s.as_of_date, s.value) for s in snapshots] == [
+                (datetime.date(2026, 7, 1), Decimal("3000.00"))
+            ]
+        assert not pdf_path.exists()
 
+        # The last statement goes, so its liability goes too.
+        await client.post(f"/statements/{original_id}/delete")
     async with maker() as session:
-        snapshots = (await session.scalars(select(BalanceSnapshot))).all()
-        assert [(s.as_of_date, s.value) for s in snapshots] == [
-            (datetime.date(2026, 7, 1), Decimal("3000.00"))
-        ]
-    assert not pdf_path.exists()
+        assert (await session.scalars(select(BalanceSnapshot))).all() == []
 
 
 @pytest.mark.anyio

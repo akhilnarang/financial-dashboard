@@ -161,7 +161,7 @@ async def test_dry_run_writes_nothing(client, session):
 
 async def test_batch_merges_each_pair_once(client, session):
     alert_id, statement_id, upload_id = await _seed_pair(session)
-    other_alert, other_statement, _ = await _seed_pair(
+    other_alert, other_statement, other_upload_id = await _seed_pair(
         session, alert_ref="UTR000777888", statement_ref="777888"
     )
     keeper_row = await session.get(Transaction, other_alert)
@@ -178,8 +178,18 @@ async def test_batch_merges_each_pair_once(client, session):
         email_id=13,
     )
     session.add(email_copy)
-    await session.commit()
+    await session.flush()
     email_copy_id = email_copy.id
+    # The statement matched the email copy before the merge.
+    other_upload = await session.get(BankStatementUpload, other_upload_id)
+    assert other_upload is not None
+    other_upload.reconciliation_data = json.dumps(
+        {
+            "matched": [{"stmt_idx": 1, "db_txn_id": email_copy_id}],
+            "missing": [{"stmt_idx": 0, "imported_txn_id": other_statement}],
+        }
+    )
+    await session.commit()
     paid_alert, paid_statement, _ = await _seed_pair(
         session, alert_ref="555666", statement_ref="UTR000555666", direction="credit"
     )
@@ -194,6 +204,7 @@ async def test_batch_merges_each_pair_once(client, session):
     own.links = [ReceivableLink(transaction_id=statement_id, role="charge")]
     paid.links = [ReceivableLink(transaction_id=paid_alert, role="payment")]
     paid_twice.links = [ReceivableLink(transaction_id=paid_statement, role="payment")]
+    paid_twice.status = "settled"
     # The match prompt of a merged-away row goes with its unsent message.
     owner = AuditInteraction(inbound_chat_id=7, trigger="receivable_match")
     session.add(owner)
@@ -209,6 +220,7 @@ async def test_batch_merges_each_pair_once(client, session):
     session.add_all([shared, own, paid, paid_twice, prompt])
     await session.commit()
     shared_id, own_id, paid_id, delivery_id = shared.id, own.id, paid.id, delivery.id
+    paid_twice_id = paid_twice.id
     request = _batch(
         (alert_id, statement_id),
         (other_alert, other_statement),
@@ -242,6 +254,11 @@ async def test_batch_merges_each_pair_once(client, session):
         (paid_id, paid_alert),
     ]
     assert (await session.scalars(select(ReceivableMatchPrompt))).all() == []
+    # Its only payment went with the duplicate, so it no longer reads paid.
+    assert (await session.get(Receivable, paid_twice_id)).status == "open"
+    # The keeper holds both lines of the statement. It counts once, as imported.
+    merged_upload = await session.get(BankStatementUpload, other_upload_id)
+    assert (merged_upload.imported_count, merged_upload.matched_count) == (1, 0)
     assert (await session.get(TelegramOutboundDelivery, delivery_id)).status == (
         "cancelled"
     )
@@ -738,10 +755,12 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
                 transaction_id=rows["phantom"].id,
             ),
             Receivable(
+                kind="payable",
                 person="Friend A",
                 amount=Decimal("9000.00"),
+                status="settled",
                 links=[
-                    ReceivableLink(transaction_id=rows["phantom"].id, role="charge")
+                    ReceivableLink(transaction_id=rows["phantom"].id, role="payment")
                 ],
             ),
         ]
@@ -910,6 +929,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     assert sorted(remaining) == sorted(set(ids.values()) - {phantom_id})
     assert await session.scalar(select(TelegramMessageContext.transaction_id)) is None
     assert await session.scalar(select(func.count(ReceivableLink.id))) == 0
+    assert await session.scalar(select(Receivable.status)) == "open"
     record = await session.scalar(
         select(AuditAction).where(AuditAction.action_type == "delete_transaction")
     )

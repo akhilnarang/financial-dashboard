@@ -140,6 +140,7 @@ async def test_emit_skips_null_or_unparseable_values(session):
         bank=cc_account.bank,
         filename="cc.pdf",
         file_path="/tmp/cc.pdf",
+        due_date="25/06/2026",
         total_amount_due="not money",
     )
     session.add_all([bank_upload, cc_upload])

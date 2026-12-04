@@ -52,6 +52,7 @@ from financial_dashboard.services.statement_previews import (
 )
 from financial_dashboard.services.statements.upload_counts import (
     refresh_linked_upload_counts,
+    refresh_upload_counts,
 )
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import (
@@ -307,6 +308,7 @@ async def move_references(
             recon = json.loads(upload.reconciliation_data)
             if _repoint_reconciliation(recon, old_id, new_id):
                 upload.reconciliation_data = json.dumps(recon)
+                await refresh_upload_counts(session, upload)
                 key = f"{model.__tablename__}.reconciliation_data"
                 moved[key] = moved.get(key, 0) + 1
     return moved
