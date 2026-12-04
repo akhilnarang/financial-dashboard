@@ -215,6 +215,8 @@ class EmailMergePreview(BaseModel):
         "conflict",
         "multiple_linked",
         "completion",
+        "notify_only",
+        "declined",
     ]
     target_transaction_id: int | None
     match_kind: Annotated[str | None, Field(max_length=32)]

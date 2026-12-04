@@ -8,9 +8,8 @@ second row — it must find the existing SMS row via the cross-channel
 matcher and enrich it (``source='sms+email'``), exactly as the live
 ingest path does.
 
-The reparse handler keeps its bespoke ``email_id``-keyed upsert for the
-"fix a historical orphan attached to *this* email" workflow; the dedup
-only fires when no transaction is yet attached to the email.
+A row that the email already owns gets the same email enrichment as a
+matched row. The matcher runs only when no row is attached to the email.
 """
 
 import datetime
@@ -403,9 +402,10 @@ async def test_single_reparse_retains_sms_enrichment_on_none(session_maker):
 
 
 @pytest.mark.anyio
-async def test_reparse_does_not_steal_row_claimed_by_another_email(session_maker):
-    """A fuzzy candidate that another email owns is not a match. The second
-    email inserts its own row. Thus neither email is orphaned."""
+async def test_reparse_defers_on_row_claimed_by_another_email(session_maker):
+    """A fuzzy candidate that another email owns can be a re-sent copy of the
+    same alert. The live poll defers it, so a reparse must defer it too. It
+    must not insert a second row or take the row from the first email."""
     async with session_maker() as session:
         rule = _hdfc_rule()
         session.add(rule)
@@ -431,14 +431,17 @@ async def test_reparse_does_not_steal_row_claimed_by_another_email(session_maker
 
     async with session_maker() as s:
         rows = (await s.execute(select(Transaction))).scalars().all()
-        # Email A keeps its row; email B gets its own. Neither orphaned.
-        assert sorted(r.email_id for r in rows) == sorted([email_a_id, email_b_id])
+        assert [r.email_id for r in rows] == [email_a_id]
+        email_b = await s.get(Email, email_b_id)
+        assert email_b.status == "skipped"
+        assert email_b.error.startswith("[dup-defer]")
 
 
 @pytest.mark.anyio
 async def test_reparse_ref_hit_does_not_steal_row_of_another_email(session_maker):
     """An exact reference hit returns a match even when another email owns the
-    row. The reparse must not move that row to the second email."""
+    row. The reparse joins that row, as the live poll does. It must not move
+    the row to the second email or insert a second row."""
     raw = _kotak_digital_eml(amount="7777.00", txn_id="999000111222")
     txn_data = _process_email_full("kotak", raw).txn_data
     async with session_maker() as session:
@@ -500,7 +503,7 @@ async def test_reparse_ref_hit_does_not_steal_row_of_another_email(session_maker
     async with session_maker() as s:
         rows = (await s.execute(select(Transaction))).scalars().all()
         assert [r.email_id for r in rows] == [email_a_id]
-        assert (await s.get(Email, email_b_id)).status == "skipped"
+        assert (await s.get(Email, email_b_id)).status == "parsed"
 
 
 @pytest.mark.anyio
@@ -509,9 +512,9 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
 ):
     """The time-source flag describes the stored transaction time.
 
-    A parser fix can make a reparse change the time. If the new time comes
-    from message arrival, the flag must change to true. If the flag stays
-    false, the matcher uses the unsafe 10-minute window.
+    A reparse can move the time earlier. If the new time comes from message
+    arrival, the flag must change to true. If the flag stays false, the
+    matcher uses the unsafe 10-minute window.
     """
     async with session_maker() as session:
         rule = _hdfc_rule()
@@ -532,8 +535,8 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
             direction="debit",
             amount=Decimal("1234.56"),
             currency="INR",
-            transaction_date=datetime.date(2026, 7, 26),
-            transaction_time=datetime.time(19, 33, 0),
+            transaction_date=datetime.date(2026, 7, 27),
+            transaction_time=datetime.time(1, 10, 0),
             transaction_time_is_received_time=False,
             source="email",
         )
@@ -556,3 +559,57 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
         assert stored.transaction_date == datetime.date(2026, 7, 27)
         assert stored.transaction_time == datetime.time(1, 3, 51)
         assert stored.transaction_time_is_received_time is True
+
+
+@pytest.mark.anyio
+async def test_reparse_keeps_match_keys_manual_amount_and_account_link(
+    session_maker,
+):
+    """A reparse of the email that owns a row must not undo what the user or
+    a statement set. It keeps the manual amount, the earlier date and the
+    account link. It still fills the fields that the row lacks."""
+    async with session_maker() as session:
+        rule = _hdfc_rule()
+        session.add(rule)
+        account = Account(
+            bank="hdfc",
+            type="bank_account",
+            label="HDFC Other",
+            account_number="000000009999",
+            active=True,
+        )
+        session.add(account)
+        await session.flush()
+        email_row = _hdfc_email(
+            rule.id,
+            "test-hdfc-neft-manual",
+            received_at=datetime.datetime(2026, 7, 26, 19, 33, 51, tzinfo=datetime.UTC),
+        )
+        session.add(email_row)
+        await session.flush()
+        transaction = Transaction(
+            email_id=email_row.id,
+            bank="hdfc",
+            email_type="hdfc_account_neft_debit_alert",
+            direction="debit",
+            amount=Decimal("1500.00"),
+            amount_source="manual",
+            currency="INR",
+            transaction_date=datetime.date(2026, 7, 26),
+            account_id=account.id,
+            source="email",
+        )
+        session.add(transaction)
+        await session.commit()
+        email_id, txn_id, account_id = email_row.id, transaction.id, account.id
+
+    with _reparse_patches(_hdfc_neft_eml()):
+        await _post(session_maker, f"/emails/{email_id}/reparse")
+
+    async with session_maker() as session:
+        stored = await session.get(Transaction, txn_id)
+        assert (stored.amount, stored.amount_source) == (Decimal("1500.00"), "manual")
+        assert stored.transaction_date == datetime.date(2026, 7, 26)
+        assert stored.account_id == account_id
+        assert stored.counterparty == "Sample Payee"
+        assert len((await session.execute(select(Transaction))).scalars().all()) == 1

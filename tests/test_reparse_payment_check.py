@@ -265,23 +265,23 @@ class TestReparseAllFailedBulkRoute:
     lazy-load with no greenlet attached and raised MissingGreenlet.
     """
 
-    async def test_bulk_reparse_processes_each_email_and_bumps_statement(
+    async def test_bulk_reparse_bumps_statement_once_for_a_resent_alert(
         self, session_maker
     ):
+        """Two failed copies of one alert make one row. The second copy
+        defers, as on the live poll, so the statement is paid once."""
         await _seed(session_maker, due_amount="100,000.00", email_count=2)
 
         r = await _post(session_maker, "/emails/reparse-all-failed")
         assert r.status_code == 200, r.text
-        assert r.json()["succeeded"] == 2
-        assert r.json()["failed"] == 0
+        assert r.json() == {"succeeded": 1, "skipped": 1, "failed": 0}
 
         async with session_maker() as s:
             txns = (await s.execute(select(Transaction))).scalars().all()
-            assert len(txns) == 2
-            assert all(t.direction == "credit" for t in txns)
-            assert all(t.amount == Decimal("12345.00") for t in txns)
+            assert len(txns) == 1
+            assert txns[0].direction == "credit"
+            assert txns[0].amount == Decimal("12345.00")
 
             upload = (await s.execute(select(StatementUpload))).scalars().one()
-            # Both credit transactions should have bumped paid_amount.
-            assert upload.payment_paid_amount == Decimal("24690.00")
+            assert upload.payment_paid_amount == Decimal("12345.00")
             assert upload.payment_status == PaymentStatus.PARTIALLY_PAID

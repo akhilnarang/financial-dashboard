@@ -27,7 +27,6 @@ from financial_dashboard.services.sms_pipeline import (
 )
 from financial_dashboard.services.txn_merge import (
     DUP_DEFER_PREFIX,
-    _alias_must_not_replace,
     _bank_name_replaces_alias,
     MatchEvidence,
     compute_applied_enrichment_diff,
@@ -375,38 +374,6 @@ def _statement_summary_preview(
     )
 
 
-def _email_refresh_fields(existing: Transaction, txn_data: dict[str, Any]) -> list[str]:
-    """Project direct parser-field changes for a linked email transaction.
-
-    Args:
-        existing: Transaction currently linked to the email.
-        txn_data: Non-null fields produced by the current parser.
-
-    Returns:
-        Field names whose proposed non-null values differ from storage. Derived
-        attribution changes are excluded because attribution reruns separately.
-    """
-    changed = [
-        field
-        for field, value in txn_data.items()
-        if value is not None and getattr(existing, field) != value
-    ]
-    # The reparse refuses a user label over a stored name, so the preview must
-    # not offer it. counterparty_source rides along with the name it describes.
-    if existing.counterparty is not None and _alias_must_not_replace(
-        existing, txn_data
-    ):
-        # The reparse refuses a label over a stored name. It still fills an
-        # empty one.
-        changed = [
-            f for f in changed if f not in ("counterparty", "counterparty_source")
-        ]
-    elif "counterparty" not in changed:
-        # The column follows the name it describes.
-        changed = [f for f in changed if f != "counterparty_source"]
-    return changed
-
-
 def _email_merge(
     action: Literal[
         "none",
@@ -416,9 +383,10 @@ def _email_merge(
         "match",
         "insert",
         "defer",
-        "conflict",
         "multiple_linked",
         "completion",
+        "notify_only",
+        "declined",
     ],
     *,
     target_id: int | None = None,
@@ -612,6 +580,8 @@ async def preview_email_parse(
             )
         elif txn_data is None:
             merge = _email_merge("none")
+        elif gate := non_ledger_kind(parsed.ledger_role, txn_data["direction"]):
+            merge = _email_merge(gate)
         elif len(linked) > 1:
             merge = _email_merge("multiple_linked")
         elif linked:
@@ -620,9 +590,11 @@ async def preview_email_parse(
                 "refresh_linked",
                 target_id=existing.id,
                 match_kind="linked_source",
-                changed_fields=_email_refresh_fields(existing, txn_data),
+                changed_fields=compute_applied_enrichment_diff(
+                    existing, txn_data, "email"
+                ).changed_fields,
                 identity_conflicts=_identity_conflicts(existing, txn_data),
-                linked_attribution_refresh=True,
+                linked_attribution_refresh=existing.account_id is None,
             )
         elif parsed.ledger_role == COMPLETION_ROLE:
             # A completion leg does not enter the matcher. It stamps its
@@ -658,11 +630,7 @@ async def preview_email_parse(
                 decision = await find_match(
                     session, txn_data, "email", evidence=evidence
                 )
-            if (
-                decision.action == "match"
-                and decision.transaction is not None
-                and decision.transaction.email_id is None
-            ):
+            if decision.action == "match" and decision.transaction is not None:
                 diff = compute_applied_enrichment_diff(
                     decision.transaction, txn_data, "email", decision.kind
                 )
@@ -673,23 +641,11 @@ async def preview_email_parse(
                     changed_fields=diff.changed_fields,
                     match_evidence=evidence,
                 )
-            elif (
-                decision.action == "match"
-                and decision.transaction is not None
-                and decision.transaction.email_id is not None
-                and (txn_data.get("reference_number") or "").strip()
-                and decision.transaction.reference_number
-                == (txn_data.get("reference_number") or "").strip()
-            ):
+            elif decision.action == "defer":
                 merge = _email_merge(
-                    "conflict",
-                    target_id=decision.transaction.id,
-                    match_kind="claimed_reference",
+                    "defer",
+                    match_kind=decision.kind or decision.deferral_reason,
                     match_evidence=evidence,
-                )
-            elif decision.action == "defer" and decision.kind == "ref_amount_mismatch":
-                merge = _email_merge(
-                    "defer", match_kind=decision.kind, match_evidence=evidence
                 )
             else:
                 merge = _email_merge("insert", match_evidence=evidence)
