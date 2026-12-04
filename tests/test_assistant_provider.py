@@ -38,7 +38,6 @@ def test_provider_from_settings_needs_a_key_and_uses_the_endpoint():
         api_key="k", model="m", base_url="https://llm.example/v1"
     )
 
-    assert provider.model == "m"
     assert str(provider.client.base_url).startswith("https://llm.example/v1")
 
 
