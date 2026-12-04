@@ -320,14 +320,15 @@ def _now_utc(now: datetime.datetime | None = None) -> datetime.datetime:
     return dt.astimezone(datetime.UTC)
 
 
-def _store(dt: datetime.datetime) -> datetime.datetime:
-    """Strip a tz-aware UTC datetime to naive UTC for SQLite storage.
+def _store(dt: datetime.datetime) -> str:
+    """Format a tz-aware UTC datetime as naive UTC ISO text for SQLite storage.
 
     Naive ISO storage is consistent with the triggers' ``CURRENT_TIMESTAMP``
     and with the existing direct-SQL tests, so cross-format comparisons and
-    round-trips stay well-behaved.
+    round-trips stay well-behaved. The text matches the sqlite3 default
+    datetime adapter, which Python 3.12 deprecates.
     """
-    return dt.astimezone(datetime.UTC).replace(tzinfo=None)
+    return dt.astimezone(datetime.UTC).replace(tzinfo=None).isoformat(" ")
 
 
 def _row_to_snapshot(row: Any) -> SyncStateSnapshot:
