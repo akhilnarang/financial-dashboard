@@ -1159,7 +1159,7 @@ async def test_am_pm_alias_with_differing_balance_inserts(session: AsyncSession)
 async def test_force_new_bypasses_find_match(session: AsyncSession):
     """force_new inserts a new row even when a same-balance candidate exists
     — the manual Parse of a deferred row."""
-    await merge_transaction(
+    _, first, _ = await merge_transaction(
         session,
         "sms",
         _icici_spend_sms(balance="100000.00", transaction_time=time(21, 36, 27)),
@@ -1176,6 +1176,16 @@ async def test_force_new_bypasses_find_match(session: AsyncSession):
     assert txn is not None
     rows = (await session.execute(select(Transaction))).scalars().all()
     assert len(rows) == 2
+
+    # A plain reparse of the first SMS matches its own row. The equal balance
+    # of the forced row does not make it ambiguous.
+    reparse = await merge_transaction(
+        session,
+        "sms",
+        _icici_spend_sms(balance="100000.00", transaction_time=time(21, 36, 27)),
+        sms_message_id=389,
+    )
+    assert (reparse.outcome, reparse.transaction) == ("enriched", first)
 
     # A row that holds the reference blocks the insert. The matcher decides.
     txn.reference_number = "REF-HELD"

@@ -625,15 +625,20 @@ def _references_prove_distinct(
 
 
 def _is_source_row(
-    candidate: Transaction, channel: Channel, source_id: int | None
+    candidate: Transaction,
+    channel: Channel,
+    source_id: int | None,
+    linked_id: int | None,
 ) -> bool:
     """Return whether ``candidate`` is the row the incoming message already owns.
 
     A reparse feeds a message back through the matcher. The message may already
-    own a row. On the incoming channel, that row carries this ``source_id``. The
-    reference split and the slot check must not treat that row as a different
-    event.
+    own a row. On the incoming channel, that row carries this ``source_id``. An
+    SMS can also point at a row whose SMS slot another SMS holds, after a merge.
+    ``linked_id`` is that row.
     """
+    if linked_id is not None and candidate.id == linked_id:
+        return True
     if source_id is None:
         return False
     if channel == "sms":
@@ -646,20 +651,26 @@ def _decide(
     txn_data: dict,
     channel: Channel,
     source_id: int | None = None,
+    linked_id: int | None = None,
 ) -> MatchDecision:
     """The unified balance/slot decision, run on the gathered candidate
     list. Returns match / insert / defer.
 
+    0. Reparse — the row the message already owns is its event. Match it,
+       whatever the balance, reference or other candidates say.
     1. Authoritative split — drop candidates with a different *known*
        balance; if that empties the set, the incoming is a new event.
     2. Positive confirmation — a single equal known balance is the same
        event (a legit pair or a bank's duplicate notification).
-    3. Incoming has no balance — merge the row the message already owns.
-       Otherwise merge only the clean balance-less 1+1 pair; defer any
-       balance-less multiplicity.
+    3. Incoming has no balance — merge only the clean balance-less 1+1
+       pair; defer any balance-less multiplicity.
     """
     if not candidates:
         return MatchDecision("insert")
+    if own := [
+        c for c in candidates if _is_source_row(c, channel, source_id, linked_id)
+    ]:
+        return MatchDecision("match", own[0], "standard")
 
     # A screenshot row holds the payment's UTR. Another reference of the same
     # form on any channel, with or without a balance, is another payment.
@@ -667,8 +678,7 @@ def _decide(
     candidates = [
         c
         for c in candidates
-        if _is_source_row(c, channel, source_id)
-        or not (c.source or "").startswith("screenshot")
+        if not (c.source or "").startswith("screenshot")
         or not payment_references_differ(incoming_ref, c.reference_number)
     ]
     if not candidates:
@@ -715,24 +725,15 @@ def _decide(
     # are two payments. They are not a duplicate to merge. Do not defer them to
     # a manual prompt. If the split empties the set, the incoming row is new.
     if incoming_ref:
-        # Keep the row the incoming message already owns. A reparse can change a
-        # message's reference. Without this guard, the split would drop that own
-        # row and insert a duplicate. See _is_source_row.
         candidates = [
             c
             for c in candidates
-            if _is_source_row(c, channel, source_id)
-            or not _references_prove_distinct(
+            if not _references_prove_distinct(
                 incoming_ref, txn_data.get("email_type"), channel, c
             )
         ]
         if not candidates:
             return MatchDecision("insert")
-
-    # A reparse matches the row the message already owns, even when other
-    # rows are candidates too. That row is this message's event.
-    if own := [c for c in candidates if _is_source_row(c, channel, source_id)]:
-        return MatchDecision("match", own[0], "standard")
 
     balanceless = [c for c in candidates if c.balance is None]
     open_bl = [c for c in balanceless if _slot_open(c, channel)]
@@ -966,7 +967,14 @@ async def find_match(
 
     candidates = await _gather_fuzzy_candidates(session, txn_data)
     if candidates:
-        decision = _decide(candidates, txn_data, channel, source_id=source_id)
+        linked_id = None
+        if channel == "sms" and source_id is not None:
+            linked_id = await session.scalar(
+                select(SmsMessage.transaction_id).where(SmsMessage.id == source_id)
+            )
+        decision = _decide(
+            candidates, txn_data, channel, source_id=source_id, linked_id=linked_id
+        )
         _record_match_evidence(
             evidence,
             path="fuzzy",

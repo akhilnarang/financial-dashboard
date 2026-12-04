@@ -92,7 +92,7 @@ async def _seed_deferred(
 async def test_resolver_merge_claims_open_sms_slot_without_stealing(
     session, monkeypatch, owner
 ):
-    parsed = _parsed()
+    parsed = _parsed(balance=None)
     _patch_parsers(monkeypatch, parsed)
     sms_id, target_id = await _seed_deferred(session, target_sms_id=owner)
 
@@ -106,8 +106,11 @@ async def test_resolver_merge_claims_open_sms_slot_without_stealing(
     assert sms.status == "enriched"
     assert sms.parse_error is None
     assert target.sms_message_id == (owner or sms_id)
-    assert target.balance == Decimal("5753.20")
     assert target.card_mask == "4242"
+
+    # A plain reparse after the merge keeps the SMS on the merged row.
+    outcome = await process_sms_row(session, sms, await build_link_context(session))
+    assert (outcome.status, outcome.transaction_id) == ("enriched", target_id)
 
     # A forced Parse after the merge returns the merged row, not a new one.
     outcome = await process_sms_row(
