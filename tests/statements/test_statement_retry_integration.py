@@ -84,6 +84,8 @@ async def test_retry_cc_wrong_password_then_import_is_idempotent(
     monkeypatch.setattr(cc_module, "parse_statement", _parse)
     monkeypatch.setattr(shared_module, "parse_statement", _parse)
 
+    # A missing row and a wrong password both report no row.
+    assert await retry_cc_statement_upload(upload_id + 1, "secret") is None
     # A supplied password wins over the saved one.
     assert await retry_cc_statement_upload(upload_id, "wrongpw") is None
     async with maker() as session:

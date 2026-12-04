@@ -89,7 +89,7 @@ async def retry_cc_statement_upload(
     """
     async with async_session() as session:
         if not (upload := await session.get(StatementUpload, upload_id)):
-            return False
+            return None
         account_id = upload.account_id
         file_path = upload.file_path
         bank = upload.bank

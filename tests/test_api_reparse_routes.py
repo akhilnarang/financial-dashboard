@@ -32,11 +32,24 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
     session.add(statement)
     await session.commit()
     statement_id = statement.id
+    expected_id = statement_id
+    if kind == "cc":
+        # A CC reparse can hand the PDF to the row that holds the cycle.
+        holder = StatementUpload(
+            account_id=77,
+            bank="synthetic",
+            filename="holder.pdf",
+            file_path="/synthetic/holder.pdf",
+            status="parsed",
+        )
+        session.add(holder)
+        await session.commit()
+        expected_id = holder.id
     calls = []
 
     async def fake_reparse(reparsed_statement_id, password):
         calls.append((reparsed_statement_id, password))
-        return reparsed_statement_id if kind == "cc" else True
+        return expected_id if kind == "cc" else True
 
     monkeypatch.setattr(operation_path, fake_reparse)
 
@@ -46,7 +59,7 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == statement_id
+    assert response.json()["id"] == expected_id
     assert response.json()["status"] == "parsed"
     assert "pw-123" not in response.text
     assert response.headers["cache-control"] == "no-store"
