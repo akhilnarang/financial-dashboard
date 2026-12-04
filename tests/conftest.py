@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from httpx import ASGITransport, AsyncClient
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import StaticPool
 
 import financial_dashboard
+from financial_dashboard.config import settings
 from financial_dashboard.api import get_router as get_api_router
 from financial_dashboard.core.auth import SESSION_COOKIE, start_web_session
 from financial_dashboard.core.deps import get_session
@@ -26,6 +28,9 @@ from financial_dashboard.services.extensions import bootstrap_extensions
 from financial_dashboard.web import get_router
 
 collect_ignore_glob = ["test_paisa_*", "test_synth_*"]
+
+# Without a key, get_fernet makes an ephemeral one and warns.
+settings.email_source_master_key = Fernet.generate_key().decode()
 
 # Router trees are stateless. Build them once, not for each test.
 _API_ROUTER = get_api_router(paisa_enabled=True)
