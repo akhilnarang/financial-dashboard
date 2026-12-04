@@ -29,8 +29,8 @@ def _days_from_today(days: int) -> datetime.date:
 def _due_this_month(day: int = 15) -> str:
     """A due date in the current month, in the statement's DD/MM/YYYY form.
 
-    init_payment_tracking does not track a statement due more than one
-    billing cycle ago. A fixed date passes that gate only for a while, so
+    init_payment_tracking does not track a bill with no newer statement for
+    more than 32 days. A fixed date passes that gate only for a while, so
     the tests derive the date from today.
     """
     return datetime.date.today().replace(day=day).strftime("%d/%m/%Y")
@@ -238,8 +238,9 @@ async def test_init_payment_tracking_detects_prepaid_bill(maker):
     ids=["due-last-month-end", "old-backfill"],
 )
 async def test_init_payment_tracking_due_cutoff(maker, due, tracked):
-    """A bill due at the end of last month and loaded this month is tracked.
-    An old backfilled cycle stays untracked."""
+    """A bill due at the end of last month and loaded this month is in its
+    32-day window and is tracked. An old backfilled cycle counts from its due
+    date, so it stays untracked."""
     acc_id = await h.add_cc_account(maker)
     async with maker() as session:
         upload = StatementUpload(

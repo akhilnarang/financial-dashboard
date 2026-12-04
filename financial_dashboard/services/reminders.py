@@ -22,6 +22,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from financial_dashboard.db.active_statement import no_statement_since
 from financial_dashboard.db import (
     Account,
     PaymentStatus,
@@ -58,16 +59,16 @@ ACTIVE_STATUSES = (
     PaymentStatus.LATE,
 )
 STALE_DAYS = 7  # stop reminding after this many days past due
-TRACKING_LOOKBACK_DAYS = 31  # one billing cycle
 
 
 async def init_payment_tracking(statement_upload_id: int) -> bool:
     """Set payment_status on a StatementUpload if it has a valid due date.
 
     Skips if: no due_date, unparseable, already tracked, not the active
-    statement for its account, or due more than one billing cycle ago. The
-    last rule keeps an old backfilled cycle untracked. A bill that is due at
-    the end of a month and arrives after the month ends is still tracked.
+    statement for its account, or the bank skipped a cycle after it
+    (no_statement_since). The last rule keeps an old backfilled cycle
+    untracked. A bill that is due at the end of a month and arrives after
+    the month ends is still tracked.
     Never raises — logs errors internally.
 
     Args:
@@ -93,9 +94,7 @@ async def init_payment_tracking(statement_upload_id: int) -> bool:
             except ValueError, InvalidOperation:
                 return False
 
-            if due < date.today() - timedelta(days=TRACKING_LOOKBACK_DAYS):
-                return False
-            if not upload.is_active:
+            if not upload.is_active or no_statement_since(upload, date.today()):
                 return False
 
             if amount_due <= 0:
@@ -178,7 +177,7 @@ async def check_and_send_reminders() -> int:
         )
 
         for upload in uploads:
-            if not upload.due_date:
+            if not upload.due_date or no_statement_since(upload, today):
                 continue
             try:
                 due = parse_cc_date(upload.due_date)
