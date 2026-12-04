@@ -96,7 +96,8 @@ scripts/
 ```bash
 uv run uvicorn financial_dashboard.main:create_app --factory --reload
 uv run python scripts/seed.py
-uv run pytest -q
+uv run pytest -q          # parallel; warnings fail the run
+uv run pytest -q -n 0     # serial
 # optional, dev-only — never touches a production DB:
 uv run python -m scripts.synth generate
 uv run python scripts/paisa_contract.py --skip-if-unavailable   # needs Docker
