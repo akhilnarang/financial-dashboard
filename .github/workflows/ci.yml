@@ -56,10 +56,6 @@ jobs:
       - name: Type check (ty)
         run: uv run ty check financial_dashboard
 
-      - name: Pytest (default suite)
-        env:
-          # Keep the opt-in stress projection benchmark OUT of the default CI
-          # run (it loads 200k+ rows and is documented/tested separately).
-          SYNTH_BENCH: ""
+      - name: Pytest
         run: uv run pytest -q
 

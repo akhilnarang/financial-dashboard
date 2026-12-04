@@ -26,8 +26,6 @@ from financial_dashboard.core.deps import get_session
 from financial_dashboard.db.models import Account, Base
 from financial_dashboard.web import get_router
 
-collect_ignore_glob = ["test_synth_*"]
-
 # Without a key, get_fernet makes an ephemeral one and warns.
 settings.email_source_master_key = Fernet.generate_key().decode()
 
