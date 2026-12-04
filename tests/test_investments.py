@@ -70,6 +70,11 @@ def _mf_purchase(**overrides) -> dict:
         ({"nav": None}, "missing_lot_facts"),
         # inconsistent cost basis: amount != units*nav
         ({"amount": "40000.00"}, "cost_basis_inconsistent"),
+        # a discrepancy of exactly one paisa is already inconsistent
+        (
+            {"units": "1", "nav": "100.01", "amount": "100.00"},
+            "cost_basis_inconsistent",
+        ),
     ],
 )
 def test_incomplete_or_excluded_transactions_are_reported_not_fabricated(
@@ -90,35 +95,9 @@ def test_incomplete_or_excluded_transactions_are_reported_not_fabricated(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("units", "nav", "amount", "accepted", "label"),
-    [
-        # difference 0.009 (sub-penny) -> accepted
-        ("1", "100.009", "100.00", True, "diff_subpenny"),
-        # difference exactly 0.01 -> REJECTED (the former 1-paisa grey zone)
-        ("1", "100.01", "100.00", False, "diff_exactly_one_paisa"),
-    ],
-)
-def test_lot_agreement_boundary(units, nav, amount, accepted, label):
-    """The agreement gate accepts sub-penny disagreement (< 0.01, exclusive)
-    and rejects a discrepancy of a full paisa or more, with a stable reason."""
-    lots, excluded = extract_lots_from_payload(
-        {"transactions": [_mf_purchase(units=units, nav=nav, amount=amount)]}
-    )
-    if accepted:
-        assert len(lots) == 1, label
-        assert excluded == [], label
-    else:
-        assert lots == [], label
-        assert len(excluded) == 1, label
-        # Rejected reason is stable across every boundary case.
-        assert excluded[0].reason == "cost_basis_inconsistent", label
-        assert excluded[0].detail, label
-
-
 def test_accepted_lot_cost_basis_is_quantized_product():
-    """An accepted lot stores the quantized units x NAV product as its cost
-    basis, not the printed amount."""
+    """A sub-paisa discrepancy is accepted. The lot stores the quantized
+    units x NAV product as its cost basis, not the printed amount."""
     lots, excluded = extract_lots_from_payload(
         {"transactions": [_mf_purchase(units="1", nav="100.009", amount="100.00")]}
     )

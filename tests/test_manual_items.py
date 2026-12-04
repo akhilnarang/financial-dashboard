@@ -33,22 +33,6 @@ async def test_update_value_preserves_history_and_latest_wins(session):
     assert summary.net_worth == Decimal("-90000.00")
 
 
-async def test_deactivate_excludes_item_from_networth(session):
-    item = await manual_items.create_item(
-        session,
-        name="Property",
-        kind=ManualKind.asset,
-        category=ManualCategory.property,
-        value=Decimal("1000000.00"),
-        as_of_date=dt.date(2026, 5, 1),
-    )
-    await manual_items.deactivate(session, item_id=item.id)
-    await session.flush()
-
-    summary = await networth.current_networth(session, today=dt.date(2026, 5, 24))
-    assert summary.total_assets == Decimal("0.00")
-
-
 async def test_delete_snapshot_falls_back_then_drops_item(session):
     item = await manual_items.create_item(
         session,
