@@ -17,10 +17,8 @@ from financial_dashboard.schemas.transactions import (
     TransactionDeleteReport,
     TransactionDeleteResponse,
 )
-from financial_dashboard.services.duplicate_merge import (
-    BatchRefused,
-    move_references,
-)
+from financial_dashboard.services.duplicate_merge import BatchRefused
+from financial_dashboard.services.transaction_references import move_references
 from financial_dashboard.services.statement_previews import (
     STATEMENT_UPLOADS,
     StatementRef,
@@ -29,6 +27,9 @@ from financial_dashboard.services.statement_previews import (
     reconcile_stored_statement,
     statement_candidate_index,
     statement_of,
+)
+from financial_dashboard.services.statements.upload_counts import (
+    refresh_linked_upload_counts,
 )
 from financial_dashboard.services.transaction_reads import transaction_read
 
@@ -198,6 +199,9 @@ async def _delete_row(
     )
     await session.delete(row)
     await session.flush()
+    await refresh_linked_upload_counts(
+        session, row.statement_upload_id, row.bank_statement_upload_id
+    )
     return TransactionDeleteReport(transaction=before, cleaned_references=cleaned)
 
 

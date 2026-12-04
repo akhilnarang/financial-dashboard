@@ -20,6 +20,7 @@ from bank_sms_parser.models import ParsedSms
 
 from financial_dashboard.core.dates import IST
 from financial_dashboard.db import SmsMessage, Transaction
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import LinkContext, link_transaction
 from financial_dashboard.services.txn_merge import (
     DUP_DEFER_NOTE,
@@ -110,13 +111,6 @@ def parsed_sms_to_txn_data(parsed: ParsedSms, sms_row: SmsMessage) -> dict | Non
         "identifies_by": parsed.identifies_by,
     }
 
-
-DECLINED_DIRECTION = "declined"
-
-# The parser roles that do not open a ledger row: a pre-announcement whose
-# settlement is a later message, or a redundant echo of an earlier one. Both
-# are notify-only here. See bank_sms_parser ParsedSms.ledger_role.
-NOTIFY_ONLY_ROLES = ("provisional", "restatement")
 
 # A parser sets `ledger_role="completion"` on a message that supplies a field an
 # earlier message left out. The field is usually a reference. The earlier
@@ -327,53 +321,36 @@ async def process_sms_row(
     # success path below (provisional, declined, merge) relies on this.
     sms_row.parse_error = None
 
-    # Notify-only pre-gate. A message the parser classed as provisional or
-    # restatement pre-announces or echoes a payment another SMS carries; it
-    # must NOT create a Transaction, touch outstanding, or fire the
-    # payment-check / disambiguation hooks (leaving them None is a correctness
-    # requirement, not an incidental default). The direction check keeps this
-    # ahead of the declined/merge paths: only a credit is suppressed here, so a
-    # (hypothetical) non-credit shape of such a role falls through instead of
-    # being swallowed. Reading the role off ``parsed`` keeps it out of the
-    # ``txn_data`` dict, which is unpacked directly into a Transaction row.
-    # ``settle_provisional`` lifts the gate ONLY for a provisional credit — the
-    # manual "Settle" case. A restatement stays notify-only even with the flag:
-    # it echoes a payment another message carries, so promoting it would
-    # duplicate a real credit.
-    gate_bypassed = settle_provisional and parsed.ledger_role == "provisional"
-    if (
-        not gate_bypassed
-        and parsed.ledger_role in NOTIFY_ONLY_ROLES
-        and txn_data["direction"] == "credit"
+    # A notify-only or declined message opens no row and fires no payment
+    # hook. ``settle_provisional`` lifts the gate only for a provisional
+    # credit, which the user settles by hand. Read the role off ``parsed``:
+    # ``txn_data`` is unpacked into a Transaction row.
+    match non_ledger_kind(
+        parsed.ledger_role,
+        txn_data["direction"],
+        settle_provisional=settle_provisional,
     ):
-        sms_row.status = "parsed"
-        # Notify-only makes no NEW row, but must not orphan an old one. A
-        # reparse of a message that produced a row under an earlier parser
-        # arrives already linked; clearing the link would leave the Transaction
-        # pointing back at an SMS that no longer claims it, and break the
-        # force_new idempotency contract. Preserve whatever link exists — None
-        # for a fresh message, the existing id on reparse.
-        primary = {**txn_data, "_ledger_role": parsed.ledger_role}
-        return ProcessSmsOutcome(
-            status="parsed",
-            transaction_id=sms_row.transaction_id,
-            primary_notification=primary,
-        )
+        case "notify_only":
+            sms_row.status = "parsed"
+            # Keep any link from an earlier parse. Clearing it would orphan
+            # the row and break the force_new idempotency contract.
+            return ProcessSmsOutcome(
+                status="parsed",
+                transaction_id=sms_row.transaction_id,
+                primary_notification={
+                    **txn_data,
+                    "_ledger_role": parsed.ledger_role,
+                },
+            )
+        case "declined":
+            sms_row.status = "parsed"
+            return ProcessSmsOutcome(
+                status="parsed",
+                transaction_id=None,
+                primary_notification={**txn_data, "_declined": True},
+            )
 
-    # 2. Declined-event pre-gate. Declined events never enter merge —
-    #    they take the existing declined-notification path. The match
-    #    key includes `direction`, so a correctly-parsed declined event
-    #    wouldn't pair with a debit anyway; this is defense-in-depth.
-    if txn_data["direction"] == DECLINED_DIRECTION:
-        sms_row.status = "parsed"
-        primary = {**txn_data, "_declined": True}
-        return ProcessSmsOutcome(
-            status="parsed",
-            transaction_id=None,
-            primary_notification=primary,
-        )
-
-    # 2b. Completion leg. The parser marks this message ledger_role="completion".
+    # 2. Completion leg. The parser marks this message ledger_role="completion".
     # It supplies a reference for an event an earlier message recorded. It opens
     # no row of its own. Route it to the completion step before merge, so its
     # transaction never reaches the matcher.

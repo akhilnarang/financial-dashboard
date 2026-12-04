@@ -781,7 +781,7 @@ def _build_statement_uploads(
     bank_acct = next(a for a in accounts if a.label == "HDFC Savings")
     bank_acct_2 = next(a for a in accounts if a.label == "HDFC Salary")
     period_end_date = as_of - datetime.timedelta(days=20)
-    period_end = period_end_date.isoformat()
+    period_end = period_end_date.strftime("%d/%m/%Y")
     period_lo = period_end_date - datetime.timedelta(days=30)
     window = (period_lo, period_end_date)
 

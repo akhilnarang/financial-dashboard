@@ -354,28 +354,28 @@ def test_ref_with_opposite_direction_does_not_collide():
 
 def test_unparseable_amount_lands_in_missing():
     """Rows whose amount/date can't be parsed go straight to missing
-    without consuming any DB candidate."""
+    without consuming any DB candidate. An ISO date is not DD/MM/YYYY, so it
+    is refused, not read with day and month swapped onto the DB row."""
     db_txn = StubDbTxn(
         id=30,
-        transaction_date=datetime.date(2026, 4, 14),
+        transaction_date=datetime.date(2026, 4, 5),
         amount=Decimal("100.00"),
         direction="debit",
         reference_number=None,
     )
     parsed = _stmt(
         [
-            _txn(date="not-a-date", amount="100.00", direction="debit", ref=None),
-            _txn(date="14/04/2026", amount="100.00", direction="debit", ref=None),
+            _txn(
+                date="05/04/2026", amount="100.00", direction="debit", ref=None
+            ).model_copy(update={"date": "2026-05-04"}),
+            _txn(date="05/04/2026", amount="100.00", direction="debit", ref=None),
         ]
     )
 
     recon = reconcile_bank_statement(parsed, [db_txn], account_id=1)
 
-    # The valid second row should still match the DB candidate; the
-    # garbage row stays in missing.
-    assert len(recon["matched"]) == 1
-    assert len(recon["missing"]) == 1
-    assert recon["matched"][0]["db_txn_id"] == 30
+    assert [m["db_txn_id"] for m in recon["matched"]] == [30]
+    assert [m["date"] for m in recon["missing"]] == ["2026-05-04"]
 
 
 def test_db_ref_inside_stmt_narration_matches_despite_ref_disagreement():

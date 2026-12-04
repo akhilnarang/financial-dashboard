@@ -28,7 +28,7 @@ import logging
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import Account, StatementUpload, Transaction
@@ -57,7 +57,6 @@ _CC_PAYMENT_RECEIVED_SUFFIXES = (
     "_cc_upi_payment_alert",
     "_cc_credit_alert",
     "_cc_payment",
-    "_cc_bill_paid",
     "_cc_payment_received_alert",
     "_cc_bill_paid_alert",
     # Slice sends the manual-repayment SMS under the shape
@@ -114,7 +113,7 @@ async def _load_cc_candidates(
     rows = (
         await session.execute(
             select(Account.id, Account.label).where(
-                Account.bank == bank,
+                func.lower(Account.bank) == bank.strip().lower(),
                 Account.type == "credit_card",
             )
         )

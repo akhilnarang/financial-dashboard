@@ -49,6 +49,40 @@ async def test_post_sms_stores_trimmed_row_and_dedups_without_bank(client, sessi
 
 
 @pytest.mark.anyio
+async def test_post_sms_keeps_raw_sms_when_processing_fails(
+    client, session, monkeypatch
+):
+    async def _fail_after_insert(session, sms_row, link_ctx, **kwargs):
+        sms_row.status = "parsed"
+        session.add(
+            Transaction(
+                bank="hdfc",
+                email_type="sample_debit_alert",
+                direction="debit",
+                amount=Decimal("500"),
+                currency="INR",
+                sms_message_id=sms_row.id,
+            )
+        )
+        await session.flush()
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(
+        "financial_dashboard.api.sms.process_sms_row", _fail_after_insert
+    )
+
+    resp = await client.post("/api/sms", json=_ingest_json())
+
+    assert resp.status_code == 201
+    sms = (await session.execute(select(SmsMessage))).scalar_one()
+    assert (sms.status, sms.parse_error) == (
+        "error",
+        "Processing failed: RuntimeError",
+    )
+    assert (await session.execute(select(Transaction))).scalars().all() == []
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "mutation",
     [{"sender": "   "}, {"received_at": "2026-05-02T14:23:11"}],

@@ -21,7 +21,6 @@ financial_dashboard/
     bank_statements.py    Included before statements.py
     settings.py
     polling.py
-    forms.py
     networth.py           /networth + /networth/manual
     cas.py                /cas/upload
     extensions.py         /extensions + /extensions/paisa HTML surface (PRG)

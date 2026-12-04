@@ -32,25 +32,38 @@ async def test_api_statement_reparse_forwards_password_without_persisting(
     session.add(statement)
     await session.commit()
     statement_id = statement.id
+    expected_id = statement_id
+    if kind == "cc":
+        # A CC reparse can hand the PDF to the row that holds the cycle.
+        holder = StatementUpload(
+            account_id=77,
+            bank="synthetic",
+            filename="holder.pdf",
+            file_path="/synthetic/holder.pdf",
+            status="parsed",
+        )
+        session.add(holder)
+        await session.commit()
+        expected_id = holder.id
     calls = []
 
-    async def fake_reparse(reparsed_statement_id, password):
-        calls.append((reparsed_statement_id, password))
-        return True
+    async def fake_reparse(reparsed_statement_id, password, *, import_unreconciled):
+        calls.append((reparsed_statement_id, password, import_unreconciled))
+        return expected_id if kind == "cc" else True
 
     monkeypatch.setattr(operation_path, fake_reparse)
 
     response = await client.post(
         f"/api/statements/{kind}/{statement_id}/reparse",
-        json={"password": "pw-123"},
+        json={"password": "pw-123", "import_unreconciled": True},
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == statement_id
+    assert response.json()["id"] == expected_id
     assert response.json()["status"] == "parsed"
     assert "pw-123" not in response.text
     assert response.headers["cache-control"] == "no-store"
-    assert calls == [(statement_id, "pw-123")]
+    assert calls == [(statement_id, "pw-123", True)]
 
 
 async def test_api_cc_statement_reparse_rejects_summary_without_calling_operation(
@@ -70,7 +83,7 @@ async def test_api_cc_statement_reparse_rejects_summary_without_calling_operatio
 
     async def fake_reparse(statement_id, password):
         calls.append((statement_id, password))
-        return True
+        return statement_id
 
     monkeypatch.setattr(
         "financial_dashboard.api.statements.retry_cc_statement_upload",
@@ -103,7 +116,7 @@ async def test_api_bank_statement_reparse_failure_is_sanitized(
     session.add(statement)
     await session.commit()
 
-    async def fake_reparse(_statement_id, _password):
+    async def fake_reparse(_statement_id, _password, *, import_unreconciled):
         return False
 
     monkeypatch.setattr(

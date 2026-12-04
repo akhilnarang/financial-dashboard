@@ -2,13 +2,14 @@
 
 import json
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.core.dates import parse_date
+
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind, SnapshotSource
 from financial_dashboard.db.models import (
     BalanceSnapshot,
@@ -38,9 +39,12 @@ async def ingest_cas_payload(
     if not meta.get("statement_period_end"):
         raise CasIngestError("CAS has no statement period end; refusing to import.")
 
-    statement_date = parse_date(meta["statement_period_end"], dayfirst=True)
-    if statement_date is None:
-        raise CasIngestError("CAS statement period end could not be parsed.")
+    try:
+        statement_date = date.fromisoformat(meta["statement_period_end"])
+    except ValueError as exc:
+        raise CasIngestError(
+            "CAS statement period end is not an ISO date; refusing to import."
+        ) from exc
 
     grand_total = _decimal(summary["grand_total"])
     portfolio_key = (meta.get("pan") or "primary").upper()

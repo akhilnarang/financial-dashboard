@@ -10,10 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from financial_dashboard.db import Base, SmsMessage, Transaction
+from financial_dashboard.services.linker import build_link_context
 from financial_dashboard.services.sms_duplicate_resolution import (
     SmsDuplicateResolutionError,
     resolve_sms_duplicate,
 )
+from financial_dashboard.services.sms_pipeline import process_sms_row
 from financial_dashboard.services.txn_merge import DUP_DEFER_NOTE
 
 
@@ -55,6 +57,7 @@ async def _seed_deferred(
     target_amount="246.80",
     target_balance=None,
     reference=None,
+    target_sms_id=None,
 ) -> tuple[int, int]:
     target = Transaction(
         bank="samplebank",
@@ -69,6 +72,7 @@ async def _seed_deferred(
         reference_number=reference,
         source="email",
         email_id=42,
+        sms_message_id=target_sms_id,
     )
     sms = SmsMessage(
         bank="samplebank",
@@ -84,12 +88,13 @@ async def _seed_deferred(
 
 
 @pytest.mark.anyio
-async def test_resolver_merges_without_stealing_transaction_sms_slot(
-    session, monkeypatch
+@pytest.mark.parametrize("owner", [None, 777], ids=["open_slot", "owned_slot"])
+async def test_resolver_merge_claims_open_sms_slot_without_stealing(
+    session, monkeypatch, owner
 ):
-    parsed = _parsed()
+    parsed = _parsed(balance=None)
     _patch_parsers(monkeypatch, parsed)
-    sms_id, target_id = await _seed_deferred(session)
+    sms_id, target_id = await _seed_deferred(session, target_sms_id=owner)
 
     result = await resolve_sms_duplicate(session, sms_id, "merge", target_id)
 
@@ -100,16 +105,27 @@ async def test_resolver_merges_without_stealing_transaction_sms_slot(
     assert sms.transaction_id == target_id
     assert sms.status == "enriched"
     assert sms.parse_error is None
-    assert target.sms_message_id is None
-    assert target.balance == Decimal("5753.20")
+    assert target.sms_message_id == (owner or sms_id)
     assert target.card_mask == "4242"
+
+    # A plain reparse after the merge keeps the SMS on the merged row.
+    outcome = await process_sms_row(session, sms, await build_link_context(session))
+    assert (outcome.status, outcome.transaction_id) == ("enriched", target_id)
+
+    # A forced Parse after the merge returns the merged row, not a new one.
+    outcome = await process_sms_row(
+        session, sms, await build_link_context(session), force_new=True
+    )
+    assert outcome.transaction_id == target_id
+    assert len((await session.scalars(select(Transaction))).all()) == 1
 
 
 @pytest.mark.anyio
 async def test_resolver_creates_new_transaction(session, monkeypatch):
-    parsed = _parsed()
+    # No balance and another SMS in the target's slot: the matcher defers.
+    parsed = _parsed(balance=None)
     _patch_parsers(monkeypatch, parsed)
-    sms_id, target_id = await _seed_deferred(session)
+    sms_id, target_id = await _seed_deferred(session, target_sms_id=777)
 
     result = await resolve_sms_duplicate(session, sms_id, "create_new")
 
@@ -124,6 +140,12 @@ async def test_resolver_creates_new_transaction(session, monkeypatch):
     # The new row gets its own notification, so its note and category can be set.
     assert result.notification is not None
     assert result.notification["amount"] == created.amount
+
+    # A plain reparse matches the row the SMS owns. It does not defer again.
+    sms = await session.get(SmsMessage, sms_id)
+    outcome = await process_sms_row(session, sms, await build_link_context(session))
+    assert (outcome.status, outcome.transaction_id) == ("enriched", created.id)
+    assert sms.transaction_id == created.id
 
 
 @pytest.mark.anyio

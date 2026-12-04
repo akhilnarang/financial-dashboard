@@ -1,0 +1,61 @@
+{# Review card for the new rows of a statement that does not reconcile. #}
+{% macro held_review(base_url, recon) %}
+{% set held = recon.missing|selectattr("held_unreconciled")|list %}
+{% set ignored = recon.missing|selectattr("ignored")|list %}
+{% if held or ignored or recon.unreconciled %}
+<article class="card" style="margin-bottom: 1.5rem;{% if held %} border-left: 3px solid var(--clr-debit);{% endif %}">
+    {% if held %}
+    <p><strong>This statement does not reconcile.</strong> {{ held|length }} new rows are held. Check each row. Then import it or ignore it.</p>
+    {% else %}
+    <p><strong>This statement does not reconcile.</strong> No new row waits for a decision. {{ ignored|length }} rows are ignored.</p>
+    {% endif %}
+    {% if held or ignored %}
+    <figure style="margin: 0.75rem 0;">
+        <div class="table">
+            <table>
+                <thead>
+                    <tr><th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th><th>Status</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                    {% for entry in recon.missing if entry.row_key and (entry.held_unreconciled or entry.ignored) %}
+                    <tr>
+                        <td class="text-sm">{{ entry.date }}</td>
+                        <td>
+                            {% if entry.direction == "debit" %}
+                            <span class="badge danger">debit</span>
+                            {% else %}
+                            <span class="badge success">credit</span>
+                            {% endif %}
+                        </td>
+                        <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
+                        <td class="text-sm">{{ entry.narration }}</td>
+                        <td>{% if entry.ignored %}<span class="badge">ignored</span>{% else %}<span class="badge badge-pending">held</span>{% endif %}</td>
+                        <td style="white-space: nowrap;">
+                            {% if entry.ignored %}
+                            <form method="post" action="{{ base_url }}/held-rows" style="display: inline; margin: 0;">
+                                <input type="hidden" name="key" value="{{ entry.row_key }}">
+                                <button type="submit" name="action" value="unhold" class="secondary" style="margin: 0;">Undo</button>
+                            </form>
+                            {% else %}
+                            <form method="post" action="{{ base_url }}/held-rows" style="display: inline; margin: 0;">
+                                <input type="hidden" name="key" value="{{ entry.row_key }}">
+                                <button type="submit" name="action" value="import" style="margin: 0;">Import</button>
+                                <button type="submit" name="action" value="ignore" class="secondary" style="margin: 0;">Ignore</button>
+                            </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </figure>
+    {% endif %}
+    {% if held %}
+    <form method="post" action="{{ base_url }}/import-held" style="margin: 0;">
+        <button type="submit" style="margin-block-end: 0;">Import all held rows</button>
+    </form>
+    {% endif %}
+</article>
+{% endif %}
+{% endmacro %}

@@ -194,11 +194,7 @@ def match_rules(fields: dict, config: RuleConfig) -> RuleResult | None:
     # excluded); generic cc_credit is ambiguous and left to the rules/LLM below.
     if "cc_refund" in email_type or email_type.endswith("refund_screenshot"):
         return RuleResult(REFUND_SLUG, 0.9)
-    if (
-        "cc_payment" in email_type
-        or "cc_bill_paid" in email_type
-        or "cc_smartpay" in email_type
-    ):
+    if "cc_payment" in email_type or "cc_bill_paid" in email_type:
         return RuleResult("credit_card_payment", 0.95)
 
     # Fee reversal: a credit reversing a previously-debited fee nets against the

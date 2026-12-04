@@ -875,6 +875,13 @@ async def init_db(engine, *, paisa_enabled: bool = True) -> None:
                     "NOT NULL DEFAULT 0"
                 )
             )
+        for table in ("statement_uploads", "bank_statement_uploads"):
+            try:
+                await conn.execute(text(f"SELECT ignored_rows FROM {table} LIMIT 0"))
+            except Exception:
+                await conn.execute(
+                    text(f"ALTER TABLE {table} ADD COLUMN ignored_rows TEXT")
+                )
         try:
             await conn.execute(text("SELECT is_family FROM cards LIMIT 0"))
         except Exception:

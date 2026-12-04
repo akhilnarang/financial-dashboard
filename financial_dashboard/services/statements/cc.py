@@ -60,7 +60,6 @@ from financial_dashboard.db import (
 )
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.core.dates import parse_date
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.core.masks import (
     mask_digits,
@@ -80,15 +79,33 @@ from financial_dashboard.services.categorization.engine import requeue_after_enr
 from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
 )
-from financial_dashboard.services.linker import build_link_context, link_transaction
+from financial_dashboard.services.linker import (
+    LinkContext,
+    build_link_context,
+    link_transaction,
+)
+from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
+from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
+    find_cycle_upload,
+    parse_cc_amount,
+    parse_cc_date,
+)
 from financial_dashboard.services.statements.contention import (
     candidate_evidence,
     contended_miss,
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
+from financial_dashboard.services.statements.held_rows import (
+    assign_row_keys,
+    hold_row,
+    load_ignored,
+    take_ignored,
+)
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.settings import (
     get_setting_int,
     get_telegram_chat_id,
@@ -151,6 +168,7 @@ _LINE_KEYS = (
     "amount",
     "direction",
     "narration",
+    "counterparty",
     "card_number",
     "person",
 )
@@ -233,11 +251,6 @@ def parse_statement(pdf_path: Path, password: str | None = None, bank: str = "au
     return parse_cc_statement_pdf(pdf_path, password, bank=bank)
 
 
-def parse_cc_amount(amount_str: str) -> Decimal:
-    """Convert cc-parser amount string '25,000.00' to Decimal."""
-    return Decimal(amount_str.replace(",", ""))
-
-
 def format_cc_amount(amount: Decimal) -> str:
     """Render a ``Decimal`` in cc-parser's comma-grouped string shape.
 
@@ -251,14 +264,6 @@ def format_cc_amount(amount: Decimal) -> str:
         indistinguishable to downstream consumers.
     """
     return f"{amount:,.2f}"
-
-
-def parse_cc_date(date_str: str) -> date_type:
-    """Convert cc-parser date 'DD/MM/YYYY' to date object."""
-    parsed = parse_date(date_str, dayfirst=True)
-    if parsed is None:
-        raise ValueError(f"Could not parse CC statement date: {date_str!r}")
-    return parsed
 
 
 def last4_from_card(card_str: str | None) -> str | None:
@@ -1197,6 +1202,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1240,6 +1246,7 @@ def reconcile_statement(
                         "amount": txn.amount,
                         "direction": direction,
                         "narration": txn.narration,
+                        "counterparty": txn.counterparty,
                         "card_number": txn.card_number,
                         "person": txn.person,
                         "db_txn_id": db_txn.id,
@@ -1275,6 +1282,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1368,6 +1376,7 @@ def reconcile_statement(
                 "amount": entry["amount"],
                 "direction": entry["direction"],
                 "narration": entry["narration"],
+                "counterparty": entry["counterparty"],
                 "card_number": entry["card_number"],
                 "person": entry["person"],
                 "imported": False,
@@ -1578,6 +1587,33 @@ def takes_narration(txn: Transaction, narration: str) -> bool:
     )
 
 
+def statement_name(txn: Transaction, entry: dict) -> str | None:
+    """Return the name that a matched statement line gives the row.
+
+    The name is the parsed counterparty, else the narration. The row takes it
+    when ``takes_narration`` accepts the name. The row also takes it when
+    ``takes_narration`` accepts the narration: a row from an older parser can
+    hold a cut form of the narration with its rail prefix, such as
+    "Upi-sample Sto" for "UPI-SAMPLE STORE".
+
+    Args:
+        txn: The matched row.
+        entry: The statement line from the reconciliation.
+
+    Returns:
+        The name to write, or None when the row keeps its counterparty.
+    """
+    narration = (entry.get("narration") or "").strip()
+    name = (entry.get("counterparty") or "").strip() or narration
+    if txn.counterparty == name:
+        return None
+    if takes_narration(txn, name) or (
+        name != narration and takes_narration(txn, narration)
+    ):
+        return name
+    return None
+
+
 async def enrich_matched_transactions(recon: dict) -> int:
     """Update matched DB transactions from their statement lines.
 
@@ -1617,10 +1653,11 @@ async def enrich_matched_transactions(recon: dict) -> int:
             if not db_txn_id or not (txn := await session.get(Transaction, db_txn_id)):
                 continue
 
-            converted = _take_statement_rupees(txn, entry)
-            narration = (entry.get("narration") or "").strip()
-            if named := takes_narration(txn, narration):
-                txn.counterparty = narration
+            was_paid_in_full = await payment_state(session, [txn.id])
+            if converted := _take_statement_rupees(txn, entry):
+                await sync_statuses(session, was_paid_in_full)
+            if named := (name := statement_name(txn, entry)) is not None:
+                txn.counterparty = name
                 txn.counterparty_source = "bank"
             holder = await statement_card_holder(
                 session, txn.account_id, entry.get("person")
@@ -1746,10 +1783,146 @@ async def _recorded_by_a_statement(
             Decimal(str(txn.amount)),
             txn.transaction_date,
             txn.direction,
-            _normalize_narration(txn.counterparty),
+            _normalize_narration(txn.raw_description or txn.counterparty),
         )
         by_key.setdefault(key, []).append(txn)
     return by_key
+
+
+def _settle_ambiguous(
+    entry: dict,
+    recorded: dict[CopyKey, list[Transaction]],
+    claimed: set[int],
+    holder: str | None,
+) -> bool:
+    """Fold an ambiguous row onto its earlier copy, or refuse it.
+
+    A held row that a statement recorded before names that copy, and is not
+    imported again. A row without a copy and without a settlement hold is
+    refused, because the DB may already hold it.
+
+    Args:
+        entry: The ambiguous missing entry. Mutated in place.
+        recorded: Rows that statements of this account recorded, by copy key.
+        claimed: Row ids that matched or folded rows hold. Mutated in place.
+        holder: Card holder of the entry, or None.
+
+    Returns:
+        True when the entry is done and must not be imported.
+    """
+    try:
+        key = CopyKey(
+            parse_cc_amount(entry["amount"]),
+            parse_cc_date(entry["date"]),
+            entry["direction"],
+            _normalize_narration(entry.get("narration")),
+        )
+    except ValueError, InvalidOperation, KeyError:
+        copies = []
+    else:
+        copies = recorded.get(key, [])
+    copy = _take_copy(
+        [txn for txn in copies if txn.id not in claimed],
+        holder,
+        card_holder_name(entry.get("person")),
+    )
+    if copy is not None:
+        entry["imported"] = True
+        entry["imported_txn_id"] = copy.id
+        entry["import_error"] = None
+        claimed.add(copy.id)
+        return True
+    if not entry.get("settlement_hold"):
+        entry["import_error"] = (
+            "ambiguous match — the DB may already hold this transaction under a "
+            "row it could not be safely paired with; resolve manually"
+        )
+        return True
+    return False
+
+
+async def import_cc_row(
+    session: AsyncSession,
+    upload: StatementUpload,
+    bank: str,
+    account: Account | None,
+    entry: dict,
+    link_ctx: LinkContext,
+    holder: str | None,
+) -> Transaction | None:
+    """Create one CC-statement row as a ``Transaction`` and link it.
+
+    The row is added inside its own SAVEPOINT. A duplicate or an unexpected
+    error tags the entry and leaves the rest of the import intact.
+
+    Args:
+        session: Open async session. The caller owns the transaction.
+        upload: The statement the row comes from.
+        bank: Bank of the statement.
+        account: The card account, the last fallback for the card mask.
+        entry: The missing reconciliation entry. Mutated in place: it gets
+            ``imported`` and ``imported_txn_id``, or the failure tags.
+        link_ctx: Card and account lookups for ``link_transaction``.
+        holder: Card holder that the statement names for the row, or None.
+
+    Returns:
+        The new transaction, or None when the row was not created.
+    """
+    try:
+        amount = parse_cc_amount(entry["amount"])
+        txn_date = parse_cc_date(entry["date"])
+    except ValueError, KeyError:
+        entry["import_error"] = "could not parse amount/date"
+        return None
+    txn = Transaction(
+        statement_upload_id=upload.id,
+        account_id=upload.account_id,
+        bank=bank,
+        email_type="cc_statement",
+        direction=entry["direction"],
+        amount=amount,
+        currency="INR",
+        transaction_date=txn_date,
+        counterparty=entry.get("counterparty") or entry.get("narration"),
+        card_mask=await resolve_cc_card_mask(
+            session, account, entry.get("card_number")
+        ),
+        channel="cc_statement",
+        raw_description=entry.get("narration"),
+        card_holder=holder,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(txn)
+            await session.flush()
+            link_transaction(link_ctx, txn)
+            await session.flush()
+    except IntegrityError as e:
+        entry["duplicate"] = True
+        entry["import_error"] = "duplicate transaction"
+        logger.info(
+            "Skipping duplicate CC stmt txn (direction=%s date=%s amount=%s): %s",
+            entry["direction"],
+            entry["date"],
+            entry["amount"],
+            e.orig,
+        )
+        return None
+    except Exception as e:
+        entry["import_failed"] = True
+        entry["import_error"] = f"{type(e).__name__}: {e}"
+        logger.exception(
+            "Unexpected error importing CC stmt txn (direction=%s date=%s amount=%s)",
+            entry["direction"],
+            entry["date"],
+            entry["amount"],
+        )
+        return None
+
+    await apply_reference_self_transfer_rule(session, txn)
+    entry["imported"] = True
+    entry["imported_txn_id"] = txn.id
+    return txn
 
 
 async def import_missing_cc_txns(
@@ -1758,6 +1931,8 @@ async def import_missing_cc_txns(
     parsed,
     account: Account | None,
     recon: dict,
+    *,
+    import_unreconciled: bool = False,
 ) -> list[Transaction]:
     """Import ``recon["missing"]`` entries as CC-statement ``Transaction`` rows.
 
@@ -1779,6 +1954,12 @@ async def import_missing_cc_txns(
     alert. A held row with a same-amount candidate is not imported. It gets an
     ``import_error``, and a person must resolve it.
 
+    When cc-parser read every input and the statement does not reconcile, a
+    parse error can glue or split rows. Then no new row is created. Each held
+    entry gets ``held_unreconciled=True`` so the owner can examine it first.
+    ``recon["unreconciled"]`` records the check. A row that the owner ignored
+    is never held or imported again. Each missing entry gets a ``row_key``.
+
     Args:
         session: Open async SQLAlchemy session. The caller owns the
             transaction; this function calls ``flush`` but never ``commit``.
@@ -1797,12 +1978,18 @@ async def import_missing_cc_txns(
             ``duplicate``/``import_error``/``import_failed`` tags. Entries
             already marked ``imported`` are skipped, making this function
             idempotent.
+        import_unreconciled: Import the rows even when the statement does not
+            reconcile. Only an explicit owner action sets it.
 
     Returns:
         The newly-created ``Transaction`` objects, in order of processing.
         Excludes rows already imported in a prior call. Callers that only
         need the count can take ``len()`` of the result.
     """
+    recon["unreconciled"] = parsed.reconciliation.reconciled is False
+    hold = recon["unreconciled"] and not import_unreconciled
+    ignored_left = Counter(load_ignored(upload.ignored_rows).counts)
+    assign_row_keys(recon["missing"])
     link_ctx = await build_link_context(session)
     recorded = await _recorded_by_a_statement(session, upload)
     # A held row must not take a row that a matched row holds.
@@ -1818,93 +2005,21 @@ async def import_missing_cc_txns(
         holder = await statement_card_holder(
             session, upload.account_id, entry.get("person")
         )
-        # A held row that a statement recorded before names that copy, and is not
-        # imported again.
-        if entry.get("ambiguous"):
-            try:
-                key = CopyKey(
-                    parse_cc_amount(entry["amount"]),
-                    parse_cc_date(entry["date"]),
-                    entry["direction"],
-                    _normalize_narration(entry.get("narration")),
-                )
-            except ValueError, InvalidOperation, KeyError:
-                copies = []
-            else:
-                copies = recorded.get(key, [])
-            copy = _take_copy(
-                [txn for txn in copies if txn.id not in claimed],
-                holder,
-                card_holder_name(entry.get("person")),
-            )
-            if copy is not None:
-                entry["imported"] = True
-                entry["imported_txn_id"] = copy.id
-                entry["import_error"] = None
-                claimed.add(copy.id)
-                continue
-            if not entry.get("settlement_hold"):
-                entry["import_error"] = (
-                    "ambiguous match — the DB may already hold this transaction under a "
-                    "row it could not be safely paired with; resolve manually"
-                )
-                continue
-        try:
-            amount = parse_cc_amount(entry["amount"])
-            txn_date = parse_cc_date(entry["date"])
-        except ValueError, KeyError:
-            entry["import_error"] = "could not parse amount/date"
+        if entry.get("ambiguous") and _settle_ambiguous(
+            entry, recorded, claimed, holder
+        ):
             continue
-        txn = Transaction(
-            statement_upload_id=upload.id,
-            account_id=upload.account_id,
-            bank=parsed.bank,
-            email_type="cc_statement",
-            direction=entry["direction"],
-            amount=amount,
-            currency="INR",
-            transaction_date=txn_date,
-            counterparty=entry.get("narration"),
-            card_mask=await resolve_cc_card_mask(
-                session, account, entry.get("card_number")
-            ),
-            channel="cc_statement",
-            raw_description=entry.get("narration"),
-            card_holder=holder,
-        )
-        try:
-            async with session.begin_nested():
-                session.add(txn)
-                await session.flush()
-                link_transaction(link_ctx, txn)
-                await session.flush()
-        except IntegrityError as e:
-            entry["duplicate"] = True
-            entry["import_error"] = "duplicate transaction"
-            logger.info(
-                "Skipping duplicate CC stmt txn (direction=%s date=%s amount=%s): %s",
-                entry["direction"],
-                entry["date"],
-                entry["amount"],
-                e.orig,
-            )
+        if take_ignored(entry, ignored_left):
             continue
-        except Exception as e:
-            entry["import_failed"] = True
-            entry["import_error"] = f"{type(e).__name__}: {e}"
-            logger.exception(
-                "Unexpected error importing CC stmt txn (direction=%s "
-                "date=%s amount=%s)",
-                entry["direction"],
-                entry["date"],
-                entry["amount"],
-            )
+        if hold:
+            hold_row(entry)
             continue
-
-        await apply_reference_self_transfer_rule(session, txn)
-        entry["imported"] = True
-        entry["imported_txn_id"] = txn.id
-        imported.append(txn)
+        if (
+            txn := await import_cc_row(
+                session, upload, parsed.bank, account, entry, link_ctx, holder
+            )
+        ) is not None:
+            imported.append(txn)
 
     return imported
 
@@ -2023,6 +2138,54 @@ def _format_cc_money(value: Money | None) -> str | None:
     return format_cc_amount(value.amount)
 
 
+async def _summary_cycle_row(
+    session: AsyncSession,
+    account_id: int,
+    due_date: str | None,
+    total: str | None,
+    *,
+    exclude_id: int,
+) -> StatementUpload | None:
+    """Find the row that already holds an email summary's cycle.
+
+    Any row of the cycle counts, a PDF row too. A summary with no real due
+    date names no cycle, so only an equal earlier summary matches it.
+
+    Args:
+        session: The session that writes the summary.
+        account_id: The card account.
+        due_date: The summary's due date text.
+        total: The summary's total due text.
+        exclude_id: The new summary row itself.
+
+    Returns:
+        The row to update, or None.
+    """
+    if (
+        holder := await find_cycle_upload(
+            session, account_id, due_date, exclude_id=exclude_id
+        )
+    ) is not None:
+        return holder
+    return (
+        (
+            await session.execute(
+                select(StatementUpload)
+                .where(
+                    StatementUpload.source_kind == "email_summary",
+                    StatementUpload.account_id == account_id,
+                    StatementUpload.due_date == due_date,
+                    StatementUpload.total_amount_due == total,
+                    StatementUpload.id != exclude_id,
+                )
+                .order_by(StatementUpload.id)
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
 async def process_cc_statement_email_summary(
     bank: str,
     parsed_email: ParsedEmail,
@@ -2047,11 +2210,14 @@ async def process_cc_statement_email_summary(
             function returns). See comment in ``parse_email_by_kind``.
 
     Returns:
-        ``{"statement_upload_id": int, "summary_only": True}`` on success, or
-        ``None`` when the summary was refused. Refusal happens for any of:
-        missing ``total_amount_due``/``due_date`` on the parsed summary, no
-        active credit_card ``Account`` for ``bank``, or an ambiguous match
-        across multiple accounts. Each refusal is logged at INFO or WARNING.
+        ``{"statement_upload_id": int, "summary_only": True}`` on success.
+        ``{"statement_upload_id": None, "summary_only": True}`` for a summary
+        with nothing due and no due date, or for a summary of a cycle that a
+        PDF row holds: the email is done, and links no row. ``None`` when the summary was refused. Refusal happens for
+        any of: missing ``total_amount_due``/``due_date`` on the parsed
+        summary, no active credit_card ``Account`` for ``bank``, or an
+        ambiguous match across multiple accounts. Each refusal is logged at
+        INFO or WARNING.
     """
     summary = parsed_email.statement
     if summary is None:
@@ -2063,7 +2229,15 @@ async def process_cc_statement_email_summary(
     # parsers that only extract subsets), but persisting a summary row
     # without ``total_amount_due`` + ``due_date`` would create a phantom
     # entry that the dashboard/reminder pipeline can't act on and that
-    # the user can't fix via reprocess.
+    # the user can't fix via reprocess. A zero-due summary has no due date
+    # and nothing to pay or track, so the email is done without a row.
+    if (
+        summary.total_amount_due is not None
+        and summary.total_amount_due.amount == 0
+        and summary.due_date is None
+    ):
+        logger.info("statement summary for bank=%s has nothing due", bank)
+        return {"statement_upload_id": None, "summary_only": True}
     if summary.total_amount_due is None or summary.due_date is None:
         logger.info(
             "incomplete statement summary for bank=%s "
@@ -2142,69 +2316,61 @@ async def process_cc_statement_email_summary(
     min_str = _format_cc_money(summary.minimum_amount_due)
 
     async with async_session() as session:
-        # One row per (account, statement cycle). Reparse hits this path
-        # repeatedly with the same payload; we update the existing row
-        # instead of accumulating duplicates.
-        existing = (
-            await session.execute(
-                select(StatementUpload).where(
-                    StatementUpload.source_kind == "email_summary",
-                    StatementUpload.account_id == account.id,
-                    StatementUpload.due_date == due_date_str,
-                    StatementUpload.total_amount_due == total_str,
-                )
+        upload = StatementUpload(
+            account_id=account.id,
+            email_id=email_id,
+            bank=parsed_email.bank or bank,
+            filename="",
+            file_path="",
+            source_kind="email_summary",
+            status="parsed",
+            card_number=card_mask,
+            due_date=due_date_str,
+            total_amount_due=total_str,
+            minimum_amount_due=min_str,
+            parsed_txn_count=0,
+            matched_count=0,
+            missing_count=0,
+            imported_count=0,
+            reconciliation_data=None,
+        )
+        session.add(upload)
+        # The flush takes the write lock, so the check below cannot race a
+        # parallel ingest of the same summary.
+        await session.flush()
+        if (
+            existing := await _summary_cycle_row(
+                session, account.id, due_date_str, total_str, exclude_id=upload.id
             )
-        ).scalar_one_or_none()
-        if existing is not None:
-            existing.bank = parsed_email.bank or bank
-            existing.card_number = card_mask
-            existing.minimum_amount_due = min_str
-            if email_id is not None:
-                existing.email_id = email_id
-            # Only emit here when init_payment_tracking won't (no due_date
-            # → no payment status set → no follow-up emit). When due_date
-            # is present, init_payment_tracking handles the emit with the
-            # correct payment_status — avoids a 'wrong intermediate value'
-            # window between the two commits.
-            if not existing.due_date:
-                await emit_cc_snapshot(session, existing)
-            await session.commit()
-            upload_id = existing.id
-        else:
-            upload = StatementUpload(
-                account_id=account.id,
-                email_id=email_id,
-                bank=parsed_email.bank or bank,
-                filename="",
-                file_path="",
-                source_kind="email_summary",
-                status="parsed",
-                card_number=card_mask,
-                due_date=due_date_str,
-                total_amount_due=total_str,
-                minimum_amount_due=min_str,
-                parsed_txn_count=0,
-                matched_count=0,
-                missing_count=0,
-                imported_count=0,
-                reconciliation_data=None,
-            )
-            session.add(upload)
-            # Only emit here when init_payment_tracking won't (no due_date
-            # → no payment status set → no follow-up emit). When due_date
-            # is present, init_payment_tracking handles the emit with the
-            # correct payment_status — avoids a 'wrong intermediate value'
-            # window between the two commits.
-            if not upload.due_date:
-                await emit_cc_snapshot(session, upload)
-            await session.commit()
-            upload_id = upload.id
+        ) is not None:
+            await session.delete(upload)
+            # A PDF row holds better data than an email summary of it.
+            if existing.source_kind == "email_summary":
+                existing.bank = parsed_email.bank or bank
+                existing.card_number = card_mask
+                existing.minimum_amount_due = min_str
+                existing.email_id = email_id or existing.email_id
+                apply_statement_facts(existing, due_date_str, total_str)
+            upload = existing
+        links_email = upload.source_kind == "email_summary"
+        # Only emit here when init_payment_tracking won't (no due_date
+        # → no payment status set → no follow-up emit). When due_date
+        # is present, init_payment_tracking handles the emit with the
+        # correct payment_status — avoids a 'wrong intermediate value'
+        # window between the two commits.
+        if not upload.due_date:
+            await emit_cc_snapshot(session, upload)
+        await session.commit()
+        upload_id = upload.id
     # function-local: breaks cycle with services.reminders (reminders imports services.statements at top)
     from financial_dashboard.services.reminders import init_payment_tracking
 
     await init_payment_tracking(upload_id)
 
-    return {"statement_upload_id": upload_id, "summary_only": True}
+    return {
+        "statement_upload_id": upload_id if links_email else None,
+        "summary_only": True,
+    }
 
 
 async def _stored_masks_by_account(
@@ -2380,35 +2546,6 @@ def _parse_pdf_bytes_sync(
         return parse_statement(tmp_path, password, bank=bank)
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-async def _upload_for_due_date(
-    account_id: int, due_date: str | None
-) -> StatementUpload | None:
-    """Find an earlier upload of the statement cycle that ends on a due date.
-
-    Only a real date identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on
-    every zero-due statement, so that text identifies no cycle.
-    """
-    if not due_date:
-        return None
-    try:
-        parse_cc_date(due_date)
-    except ValueError, OverflowError:
-        return None
-    async with async_session() as session:
-        return (
-            (
-                await session.execute(
-                    select(StatementUpload).where(
-                        StatementUpload.account_id == account_id,
-                        StatementUpload.due_date == due_date,
-                    )
-                )
-            )
-            .scalars()
-            .first()
-        )
 
 
 async def _find_account(bank: str, parsed) -> Account | None:
@@ -2661,25 +2798,6 @@ async def process_statement_email(
     if account is None:
         return None
 
-    if (
-        existing := await _upload_for_due_date(account.id, parsed.due_date)
-    ) is not None:
-        logger.info(
-            "duplicate CC statement email ignored: existing upload id=%s "
-            "source_id=%s account_id=%s due_date=%s",
-            existing.id,
-            source_id,
-            account.id,
-            parsed.due_date,
-        )
-        return {
-            "statement_upload_id": existing.id,
-            "matched": 0,
-            "missing": 0,
-            "imported": 0,
-        }
-
-    # Reconcile
     async with async_session() as session:
         db_txns = (
             (
@@ -2693,18 +2811,14 @@ async def process_statement_email(
         card_masks = await load_account_card_masks(session, account.id)
 
     recon = reconcile_statement(parsed, list(db_txns), account.id, card_masks)
-
-    # Save the PDF to disk
     safe_name = safe_upload_filename(filename)
-    file_path = save_statement_pdf(pdf_bytes, safe_name)
 
-    # Create StatementUpload and import missing transactions
     async with async_session() as session:
         upload = StatementUpload(
             account_id=account.id,
             bank=parsed.bank or bank,
             filename=safe_name,
-            file_path=str(file_path),
+            file_path="",
             status="parsed",
             card_number=parsed.card_number,
             statement_name=parsed.name,
@@ -2717,6 +2831,28 @@ async def process_statement_email(
         )
         session.add(upload)
         await session.flush()
+        if (
+            existing := await find_cycle_upload(
+                session, account.id, parsed.due_date, exclude_id=upload.id
+            )
+        ) is not None:
+            existing_id = existing.id
+            await session.rollback()
+            logger.info(
+                "duplicate CC statement email ignored: existing upload id=%s "
+                "source_id=%s account_id=%s due_date=%s",
+                existing_id,
+                source_id,
+                account.id,
+                parsed.due_date,
+            )
+            return {
+                "statement_upload_id": existing_id,
+                "matched": 0,
+                "missing": 0,
+                "imported": 0,
+            }
+        upload.file_path = str(save_statement_pdf(pdf_bytes, safe_name))
 
         imported_rows = await import_missing_cc_txns(
             session, upload, parsed, account, recon
@@ -2745,13 +2881,8 @@ async def process_statement_email(
                 )
             )
 
-        upload.imported_count = len(imported_rows)
-        upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
         upload.reconciliation_data = reconciliation_to_json(recon)
-        if upload.missing_count == 0:
-            upload.status = "imported"  # all matched or all imported
-        elif imported_rows:
-            upload.status = "partial_import"
+        await refresh_upload_counts(session, upload)
         _dupes, _errs, skip_error = import_skip_summary(recon)
         if skip_error:
             upload.error = skip_error

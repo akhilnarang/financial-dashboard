@@ -93,14 +93,37 @@ def _paid(receivable: Receivable) -> Decimal:
     )
 
 
+def _paid_in_full(receivable: Receivable) -> bool:
+    """Tell whether the payment links of a receivable pay its amount."""
+    return _paid(receivable) >= receivable.amount
+
+
 def _settle_if_paid(receivable: Receivable) -> None:
     """Settle an open receivable that its payment links pay in full."""
-    if (
-        receivable.status == ReceivableStatus.open
-        and _paid(receivable) >= receivable.amount
-    ):
+    if receivable.status == ReceivableStatus.open and _paid_in_full(receivable):
         receivable.status = ReceivableStatus.settled
         receivable.closed_at = utc_now()
+
+
+def _sync_status(receivable: Receivable, was_paid_in_full: bool) -> None:
+    """Settle or reopen a receivable after its links or its amount change.
+
+    An open receivable paid in full settles. A settled receivable reopens
+    when it was paid in full before the change and is not now. A person can
+    settle a receivable that is not paid in full. That choice stays.
+
+    Args:
+        receivable: The receivable with its links loaded after the change.
+        was_paid_in_full: Whether the links paid the amount before the change.
+    """
+    if (
+        receivable.status == ReceivableStatus.settled
+        and was_paid_in_full
+        and not _paid_in_full(receivable)
+    ):
+        receivable.status = ReceivableStatus.open
+        receivable.closed_at = None
+    _settle_if_paid(receivable)
 
 
 async def list_receivables(
@@ -308,6 +331,7 @@ async def apply_update(
         None.
     """
     amount_changed = payload.amount not in (None, receivable.amount)
+    was_paid_in_full = _paid_in_full(receivable)
     if payload.amount is not None:
         receivable.amount = payload.amount
     if payload.person is not None:
@@ -320,7 +344,7 @@ async def apply_update(
         is_open = payload.status == ReceivableStatus.open
         receivable.closed_at = None if is_open else utc_now()
     elif amount_changed and "status" not in payload.model_fields_set:
-        _settle_if_paid(receivable)
+        _sync_status(receivable, was_paid_in_full)
 
 
 async def add_link(
@@ -408,6 +432,13 @@ async def remove_link(
         The changed receivable, or ``None`` when it does not link the row.
     """
     await write_lock(session)
+    load = (
+        select(Receivable)
+        .where(Receivable.id == receivable_id)
+        .execution_options(populate_existing=True)
+    )
+    before = await session.scalar(load)
+    was_paid_in_full = before is not None and _paid_in_full(before)
     result = await session.execute(
         delete(ReceivableLink).where(
             ReceivableLink.receivable_id == receivable_id,
@@ -417,12 +448,10 @@ async def remove_link(
     if not cast(CursorResult, result).rowcount:
         await session.rollback()
         return None
+    if (receivable := await session.scalar(load)) is not None:
+        _sync_status(receivable, was_paid_in_full)
     await session.commit()
-    return await session.scalar(
-        select(Receivable)
-        .where(Receivable.id == receivable_id)
-        .execution_options(populate_existing=True)
-    )
+    return await session.scalar(load)
 
 
 async def move_receivable_links(
@@ -446,6 +475,7 @@ async def move_receivable_links(
         on a plain delete, and ``receivable_links.dropped`` for links dropped
         on a merge.
     """
+    was_paid_in_full = await payment_state(session, [old_id, new_id])
     prompt = ReceivableMatchPrompt.transaction_id == old_id
     await session.execute(
         update(TelegramOutboundDelivery)
@@ -463,6 +493,7 @@ async def move_receivable_links(
     stale = ReceivableLink.transaction_id == old_id
     if new_id is None:
         result = await session.execute(delete(ReceivableLink).where(stale))
+        await sync_statuses(session, was_paid_in_full)
         removed = cast(CursorResult, result).rowcount
         return {"receivable_links": removed} if removed else {}
     keeper = ReceivableLink.transaction_id == new_id
@@ -482,19 +513,53 @@ async def move_receivable_links(
     moved = await session.execute(
         update(ReceivableLink).where(stale).values(transaction_id=new_id)
     )
-    for receivable in await session.scalars(
-        select(Receivable)
-        .join(ReceivableLink)
-        .where(
-            ReceivableLink.transaction_id == new_id,
-            ReceivableLink.role == ReceivableRole.payment,
-            Receivable.status == ReceivableStatus.open,
-        )
-        .execution_options(populate_existing=True)
-    ):
-        _settle_if_paid(receivable)
+    await sync_statuses(session, was_paid_in_full)
     counts = {
         "receivable_links": cast(CursorResult, moved).rowcount,
         "receivable_links.dropped": cast(CursorResult, dropped).rowcount,
     }
     return {key: n for key, n in counts.items() if n}
+
+
+async def payment_state(
+    session: AsyncSession, transaction_ids: list[int | None]
+) -> dict[int, bool]:
+    """Tell, per receivable that links one of the rows, whether it is paid in full.
+
+    Take this state before a change to the rows or their links. Then give it
+    to ``sync_statuses`` after the change.
+
+    Args:
+        session: The session that will change the rows.
+        transaction_ids: The rows that will change. ``None`` is ignored.
+
+    Returns:
+        Per receivable id, whether its payment links pay its amount.
+    """
+    touched = select(ReceivableLink.receivable_id).where(
+        ReceivableLink.transaction_id.in_([i for i in transaction_ids if i is not None])
+    )
+    return {
+        receivable.id: _paid_in_full(receivable)
+        for receivable in await session.scalars(
+            select(Receivable).where(Receivable.id.in_(touched))
+        )
+    }
+
+
+async def sync_statuses(
+    session: AsyncSession, was_paid_in_full: dict[int, bool]
+) -> None:
+    """Reload the receivables that a change touched, and settle or reopen them.
+
+    Args:
+        session: The session that made the change.
+        was_paid_in_full: The state that ``payment_state`` gave before the
+            change.
+    """
+    for receivable in await session.scalars(
+        select(Receivable)
+        .where(Receivable.id.in_(was_paid_in_full))
+        .execution_options(populate_existing=True)
+    ):
+        _sync_status(receivable, was_paid_in_full[receivable.id])

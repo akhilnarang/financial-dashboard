@@ -92,7 +92,7 @@ async def test_cc_statement_parse_and_reconcile_preview(
     pdf.write_bytes(b"synthetic PDF bytes")
     upload = StatementUpload(
         account_id=account.id,
-        bank=account.bank,
+        bank="generic",
         filename="synthetic.pdf",
         file_path=str(pdf),
         source_kind="pdf",
@@ -111,11 +111,16 @@ async def test_cc_statement_parse_and_reconcile_preview(
     )
     session.add_all([upload, transaction])
     await session.commit()
-    monkeypatch.setattr(
-        "financial_dashboard.services.statement_previews.parse_statement",
-        lambda *_args, **_kwargs: _cc_parsed(
+    banks: list[str] = []
+
+    def _parse(_path, _password, bank):
+        banks.append(bank)
+        return _cc_parsed(
             [_cc_row(narration=f"Synthetic merchant {index}") for index in range(105)]
-        ),
+        )
+
+    monkeypatch.setattr(
+        "financial_dashboard.services.statement_previews.parse_statement", _parse
     )
     statements: list[str] = []
     bind = session.get_bind()
@@ -141,6 +146,8 @@ async def test_cc_statement_parse_and_reconcile_preview(
         event.remove(bind, "before_cursor_execute", record_statement)
 
     assert parse_response.status_code == 200, parse_response.text
+    # An old upload can carry the "generic" stamp. The account bank wins.
+    assert banks == [account.bank]
     parsed = parse_response.json()
     assert parsed["kind"] == "cc"
     assert parsed["card_mask"] == "XXXX1234"

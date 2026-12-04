@@ -139,10 +139,20 @@ async def post_sms(
         sms_row, stored = await _ingest_sms_no_commit(session, payload)
         if not stored:
             return Response(status_code=204)
+        sms_id = sms_row.id
         link_ctx = await build_link_context(session)
-        outcome = await process_sms_row(session, sms_row, link_ctx)
-        primary = outcome.primary_notification
-        enrichment = outcome.enrichment_notification
+        # Keep the raw SMS when processing fails, so a reparse can retry it.
+        try:
+            async with session.begin_nested():
+                outcome = await process_sms_row(session, sms_row, link_ctx)
+        except Exception as exc:
+            logger.exception("Processing failed for SMS %s", sms_id)
+            sms_row.status = "error"
+            sms_row.parse_error = f"Processing failed: {type(exc).__name__}"
+            outcome = None
+        else:
+            primary = outcome.primary_notification
+            enrichment = outcome.enrichment_notification
 
     if should_notify_transactions() and outcome is not None:
         chat_id = get_telegram_chat_id()

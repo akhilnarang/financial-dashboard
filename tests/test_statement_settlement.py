@@ -16,6 +16,7 @@ from financial_dashboard.db import (
     Account,
     Card,
     PaymentStatus,
+    SmsMessage,
     StatementUpload,
     Transaction,
 )
@@ -205,7 +206,7 @@ async def test_a_fold_states_what_the_statement_states(maker):
     Without this merge, stored records retain outdated amounts, dates, and merchant
     descriptions. An add-on number takes the label of the account's card.
     """
-    addon = _row(person="ADDON 0000")
+    addon = _row(person="ADDON 0000") | {"counterparty": "SAMPLE FUEL STATION"}
     upload_id = await _seed(maker, recon=_recon([addon]))
     async with maker() as session:
         session.add(
@@ -215,6 +216,18 @@ async def test_a_fold_states_what_the_statement_states(maker):
         alert.transaction_date = datetime.date(2026, 4, 6)
         recorded = await session.get(Transaction, 2)
         recorded.attachment_path = "receipt.jpg"
+        # A late SMS enriched the held row before the answer.
+        sms = SmsMessage(
+            bank="hdfc",
+            sender="AD-SAMPLE",
+            body="Synthetic card alert",
+            received_at=datetime.datetime(2026, 4, 7, 5, 0, tzinfo=datetime.UTC),
+            status="enriched",
+            transaction_id=2,
+        )
+        session.add(sms)
+        await session.flush()
+        recorded.sms_message_id = sms.id
         session.add(
             TelegramMessageContext(
                 chat_id=7,
@@ -346,7 +359,13 @@ async def test_a_fold_states_what_the_statement_states(maker):
         row.transaction_date,
         row.counterparty,
         row.card_holder,
-    ) == (1, Decimal("2529.00"), datetime.date(2026, 4, 7), NARRATION, "Sample Person")
+    ) == (
+        1,
+        Decimal("2529.00"),
+        datetime.date(2026, 4, 7),
+        "SAMPLE FUEL STATION",
+        "Sample Person",
+    )
     # SQLite can reuse id 2. A reply to the old message must reach the survivor.
     async with maker() as session:
         context = await session.scalar(select(TelegramMessageContext))
@@ -354,14 +373,21 @@ async def test_a_fold_states_what_the_statement_states(maker):
         conversations = (await session.scalars(select(TelegramConversation))).all()
         link = await session.scalar(select(ReceivableLink.transaction_id))
         payable = await session.scalar(select(Receivable))
+        sms = await session.scalar(select(SmsMessage))
     assert (
         context.transaction_id,
         queued.transaction_id,
         link,
         row.attachment_path,
-    ) == (1, 1, 1, "receipt.jpg")
+        sms.transaction_id,
+        row.sms_message_id,
+    ) == (1, 1, 1, "receipt.jpg", 1, sms.id)
     # The folded amount pays the payable in full, so the merge settles it.
     assert payable.status == "settled"
+    # The statement links the survivor only.
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+    assert upload.imported_count == 1
     # A later "yes" must not apply an action that names the deleted id.
     assert [c.pending_confirmation_json for c in conversations] == [
         None,
@@ -378,9 +404,11 @@ async def test_only_the_row_the_prompt_showed_is_folded_once(maker):
     """Verifies that a fold applies only to the row the prompt showed, and only once.
 
     Without this check, a tap can fold a changed row, or fold one row twice. A
-    row of another holder is a changed row.
+    row of another holder is a changed row. Another held row stops offering
+    the folded row.
     """
-    upload_id = await _seed(maker)
+    other = _row(stmt_idx=1, recorded=3, candidates=(1, 2))
+    upload_id = await _seed(maker, recon=_recon([_row(), other]))
 
     async with maker() as session:
         changed = await answer(
@@ -401,7 +429,39 @@ async def test_only_the_row_the_prompt_showed_is_folded_once(maker):
         first.outcome,
         second.outcome,
     ) == ("stale", "stale", "merged", "stale")
-    assert [row.amount for row in await _rows(maker)] == [Decimal("2529.00")]
+    assert [row.id for row in await _rows(maker)] == [1, 3]
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+    recon = json.loads(upload.reconciliation_data)
+    assert recon["missing"][1]["candidate_transaction_ids"] == [1]
+
+
+async def test_a_fold_that_lowers_a_payment_reopens_its_payable(maker):
+    """Verifies that a fold to a lower statement amount reopens a settled payable.
+
+    Without this check, the payable stays settled with money outstanding.
+    """
+    upload_id = await _seed(maker, stored=("2600.00",))
+    async with maker() as session:
+        session.add(
+            Receivable(
+                kind="payable",
+                person="Friend A",
+                amount=Decimal("2600.00"),
+                status="settled",
+                closed_at=datetime.datetime(2026, 4, 8, tzinfo=datetime.UTC),
+                links=[ReceivableLink(transaction_id=1, role="payment")],
+            )
+        )
+        await session.commit()
+
+    async with maker() as session:
+        result = await answer(session, upload_id, 0, row_digest(_row()), 1)
+    async with maker() as session:
+        payable = await session.scalar(select(Receivable))
+
+    assert result.outcome == "merged"
+    assert (payable.status, payable.closed_at) == ("open", None)
 
 
 async def test_folding_a_held_payment_credit_recomputes_the_paid_amount(maker):

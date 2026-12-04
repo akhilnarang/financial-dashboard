@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Statement #{{ upload.id }} - Ledger{% endblock %}
 {% block content %}
+{% from "partials/held_rows.html" import held_review %}
 
 {# ── Macros ─────────────────────────────────────────────────────────── #}
 
@@ -512,6 +513,8 @@
 
 {% elif recon %}
 
+{{ held_review("/statements/" ~ upload.id, recon) }}
+
 {# ── Statement Summary ─────────────────────────────────────────────── #}
 
 {% set enriched_count = recon.matched|selectattr("enriched")|list|length %}
@@ -571,11 +574,11 @@
         <dl class="stmt-payments-metric stmt-payments-status-metric">
             <dt>Status</dt>
             <dd>
-                {% if upload.payment_status.value == "paid" %}
+                {% if upload.payment_status == "paid" %}
                 <span class="badge success-outline">paid</span>
-                {% elif upload.payment_status.value == "partially_paid" %}
+                {% elif upload.payment_status == "partially_paid" %}
                 <span class="badge badge-pending">partially paid</span>
-                {% elif upload.payment_status.value == "late" %}
+                {% elif upload.payment_status == "late" %}
                 <span class="badge danger">late</span>
                 {% else %}
                 <span class="badge stmt-payments-badge-unpaid">unpaid</span>
@@ -810,7 +813,7 @@
 
 {% set txn_matched = recon.matched|selectattr("stmt_list", "equalto", "transactions")|list %}
 {% set txn_imported = recon.missing|selectattr("imported")|selectattr("stmt_list", "equalto", "transactions")|list %}
-{% set txn_unimported = recon.missing|rejectattr("imported")|selectattr("stmt_list", "equalto", "transactions")|list %}
+{% set txn_unimported = recon.missing|rejectattr("imported")|rejectattr("held_unreconciled")|rejectattr("ignored")|selectattr("stmt_list", "equalto", "transactions")|list %}
 
 {% if person_groups %}
     {# ── Grouped by Person ────────────────────────────────────────── #}

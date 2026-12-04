@@ -48,7 +48,7 @@ wheels = [
 [[package]]
 name = "bank-email-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-email-parser#0de46db39933506ccf994b55fa8b667f7ed9d88d" }
+source = { git = "https://github.com/akhilnarang/bank-email-parser#3753e79679d8db92ee249a14ea2b065e4bf3d183" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "pydantic" },
@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "bank-sms-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-sms-parser#2d916642a297c6458e0d400687558c63e06aec14" }
+source = { git = "https://github.com/akhilnarang/bank-sms-parser#a0e9b76fdbcd6cd71c7fe59c0eb774afd3c79051" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
@@ -69,7 +69,7 @@ dependencies = [
 [[package]]
 name = "bank-statement-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-statement-parser#00c944bd658ed30bd6fa237a0f93f4a699a6008d" }
+source = { git = "https://github.com/akhilnarang/bank-statement-parser#080c35fee515d59bcd22b9952645f7001d5000ab" }
 dependencies = [
     { name = "pdfplumber" },
     { name = "pydantic" },
@@ -145,7 +145,7 @@ wheels = [
 [[package]]
 name = "cc-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/cc-parser#a8698c628d79b852213656d0cafc7fb8b7ea6deb" }
+source = { git = "https://github.com/akhilnarang/cc-parser#a85bbadc0d5e0e5a0bfba71271c5f124a9c46291" }
 dependencies = [
     { name = "pdfplumber" },
     { name = "pydantic" },

@@ -4,27 +4,25 @@ It asks users whether to merge the row into a stored purchase. It then updates t
 database records with the chosen action.
 """
 
-import hashlib
-import json
 import logging
 from decimal import Decimal, InvalidOperation
 from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
-from financial_dashboard.services.assistant.message_context import (
-    move_transaction_references,
-)
-from financial_dashboard.services.categorization.decision_lifecycle import (
-    supersede_active_decisions,
-)
 from financial_dashboard.services.categorization.engine import requeue_after_enrichment
-from financial_dashboard.services.receivables import move_receivable_links
+from financial_dashboard.services.receivables import payment_state, sync_statuses
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
+from financial_dashboard.services.transaction_references import move_references
 from financial_dashboard.services.reminders import (
     _latest_active_cycle,
     resync_tracked_cc_payment_state,
+)
+from financial_dashboard.services.statements.held_rows import (
+    lock_statement_upload,
+    row_digest,
 )
 from financial_dashboard.services.statements.cc import (
     parse_cc_amount,
@@ -45,12 +43,14 @@ class HeldRow(TypedDict):
     amount: str
     direction: str
     narration: str | None
+    counterparty: NotRequired[str | None]
     card_number: str | None
     person: NotRequired[str | None]
     imported: bool
     imported_txn_id: int | None
     ambiguous: NotRequired[bool]
     candidate_transaction_ids: NotRequired[list[int]]
+    held_unreconciled: NotRequired[bool]
 
 
 class MatchedRow(TypedDict):
@@ -76,24 +76,6 @@ class SettlementError(Exception):
     """Raised when an answer names no row it can act on."""
 
 
-def row_digest(entry: HeldRow) -> str:
-    """Returns a stable hash of key statement row fields.
-
-    Callbacks carry this value to detect changes to the row.
-    """
-    payload = json.dumps(
-        [
-            entry["date"],
-            entry["amount"],
-            entry["direction"],
-            entry["narration"] or "",
-            entry["card_number"] or "",
-            entry.get("person") or "",
-        ]
-    )
-    return hashlib.sha256(payload.encode()).hexdigest()[:12]
-
-
 def held_rows(recon: Reconciliation) -> list[HeldRow]:
     """Returns the recorded statement rows that still wait for an answer."""
     return [
@@ -114,22 +96,6 @@ def _find_row(recon: Reconciliation, stmt_idx: int, digest: str) -> HeldRow:
                 raise SettlementError("The statement row changed")
             return entry
     raise SettlementError("That row no longer awaits an answer")
-
-
-async def _lock_upload(session: AsyncSession, upload_id: int) -> StatementUpload | None:
-    """Locks the statement upload record for update.
-
-    This lock prevents concurrent tasks from modifying reconciliation data.
-    """
-    if session.get_bind().dialect.name == "sqlite":
-        await session.execute(text("BEGIN IMMEDIATE"))
-    return (
-        await session.scalars(
-            select(StatementUpload)
-            .where(StatementUpload.id == upload_id)
-            .with_for_update()
-        )
-    ).one_or_none()
 
 
 def _claimed(recon: Reconciliation) -> set[int]:
@@ -167,8 +133,8 @@ def _merge(
     except ValueError, InvalidOperation:
         raise SettlementError("The statement row is unreadable") from None
 
-    if entry["narration"]:
-        target.counterparty = entry["narration"]
+    if name := entry.get("counterparty") or entry["narration"]:
+        target.counterparty = name
     if holder:
         target.card_holder = holder
     target.statement_upload_id = upload_id
@@ -187,7 +153,7 @@ async def answer(
     changed or has an answer already.
     """
     async with session.begin():
-        upload = await _lock_upload(session, upload_id)
+        upload = await lock_statement_upload(session, StatementUpload, upload_id)
         if upload is None or not upload.reconciliation_data:
             raise SettlementError("That statement is gone")
 
@@ -212,6 +178,7 @@ async def answer(
         holder = await statement_card_holder(
             session, target.account_id, entry.get("person")
         )
+        was_paid_in_full = await payment_state(session, [recorded.id, target.id])
         _merge(entry, target, upload.id, holder)
         if target.attachment_path is None:
             target.attachment_path = recorded.attachment_path
@@ -221,15 +188,21 @@ async def answer(
                 recorded.attachment_path,
                 recorded.id,
             )
-        await supersede_active_decisions(session, recorded.id)
-        await move_transaction_references(session, recorded.id, target.id)
-        await move_receivable_links(session, recorded.id, target.id)
+        for slot in ("sms_message_id", "email_id"):
+            if getattr(target, slot) is None:
+                setattr(target, slot, getattr(recorded, slot))
+        await move_references(session, recorded.id, target.id)
+        await sync_statuses(session, was_paid_in_full)
         await requeue_after_enrichment(session, target)
 
         await session.delete(recorded)
-        entry["imported_txn_id"] = target.id
-        entry["ambiguous"] = False
+        # move_references rewrote the stored reconciliation. Read it again.
+        recon = cast(
+            Reconciliation, reconciliation_from_json(upload.reconciliation_data)
+        )
+        _find_row(recon, stmt_idx, digest)["ambiguous"] = False
         upload.reconciliation_data = reconciliation_to_json(recon)
+        await refresh_upload_counts(session, upload)
         if (
             cycle := await _latest_active_cycle(
                 session, upload.account_id, include_paid=True
@@ -239,16 +212,27 @@ async def answer(
         return SettlementResult("merged", target.id)
 
 
-async def ask_about_held_rows(upload_id: int) -> None:
+async def ask_about_held_rows(
+    upload_id: int, only_rows: set[int] | None = None
+) -> None:
     """Sends one Telegram prompt for each held statement row in an upload.
 
+    Rows held because the statement does not reconcile get one note instead.
     The import is already committed, so a failed prompt is not raised. It is
     logged and written to the upload's ``error``, where the statement page
     shows it.
+
+    Args:
+        upload_id: The CC statement upload.
+        only_rows: The ``stmt_idx`` of each row to ask about. None asks about
+            every held row and sends the note.
     """
-    from financial_dashboard.db import async_session
+    from financial_dashboard.db import Account, async_session
     from financial_dashboard.services.settings import get_telegram_chat_id
-    from financial_dashboard.services.telegram import send_settlement_prompt
+    from financial_dashboard.services.telegram import (
+        send_settlement_prompt,
+        send_statement_balance_note,
+    )
 
     chat_id = get_telegram_chat_id()
     if not chat_id:
@@ -264,6 +248,8 @@ async def ask_about_held_rows(upload_id: int) -> None:
                 Reconciliation, reconciliation_from_json(upload.reconciliation_data)
             )
             for entry in held_rows(recon):
+                if only_rows is not None and entry["stmt_idx"] not in only_rows:
+                    continue
                 rows = (
                     await session.scalars(
                         select(Transaction).where(
@@ -298,6 +284,20 @@ async def ask_about_held_rows(upload_id: int) -> None:
                         ],
                     },
                     chat_id,
+                )
+            if only_rows is None and (
+                unreconciled := sum(
+                    1 for entry in recon["missing"] if entry.get("held_unreconciled")
+                )
+            ):
+                account = await session.get(Account, upload.account_id)
+                await send_statement_balance_note(
+                    chat_id,
+                    account_label=account.label if account else upload.bank,
+                    mismatches=[],
+                    held=[],
+                    gap=None,
+                    unreconciled=unreconciled,
                 )
     except Exception as exc:
         logger.warning("Settlement prompt failed: %s", exc)

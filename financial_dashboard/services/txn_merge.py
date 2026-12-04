@@ -24,7 +24,7 @@ from financial_dashboard.core.masks import (
     mask_matches,
     normalize_mask,
 )
-from financial_dashboard.db import Transaction
+from financial_dashboard.db import SmsMessage, Transaction
 from financial_dashboard.services.categorization.engine import requeue_after_enrichment
 from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
@@ -625,14 +625,20 @@ def _references_prove_distinct(
 
 
 def _is_source_row(
-    candidate: Transaction, channel: Channel, source_id: int | None
+    candidate: Transaction,
+    channel: Channel,
+    source_id: int | None,
+    linked_id: int | None,
 ) -> bool:
     """Return whether ``candidate`` is the row the incoming message already owns.
 
     A reparse feeds a message back through the matcher. The message may already
-    own a row. On the incoming channel, that row carries this ``source_id``. The
-    reference split must not treat that row as a different event.
+    own a row. On the incoming channel, that row carries this ``source_id``. An
+    SMS can also point at a row whose SMS slot another SMS holds, after a merge.
+    ``linked_id`` is that row.
     """
+    if linked_id is not None and candidate.id == linked_id:
+        return True
     if source_id is None:
         return False
     if channel == "sms":
@@ -645,10 +651,13 @@ def _decide(
     txn_data: dict,
     channel: Channel,
     source_id: int | None = None,
+    linked_id: int | None = None,
 ) -> MatchDecision:
     """The unified balance/slot decision, run on the gathered candidate
     list. Returns match / insert / defer.
 
+    0. Reparse — the row the message already owns is its event. Match it,
+       whatever the balance, reference or other candidates say.
     1. Authoritative split — drop candidates with a different *known*
        balance; if that empties the set, the incoming is a new event.
     2. Positive confirmation — a single equal known balance is the same
@@ -658,6 +667,10 @@ def _decide(
     """
     if not candidates:
         return MatchDecision("insert")
+    if own := [
+        c for c in candidates if _is_source_row(c, channel, source_id, linked_id)
+    ]:
+        return MatchDecision("match", own[0], "standard")
 
     # A screenshot row holds the payment's UTR. Another reference of the same
     # form on any channel, with or without a balance, is another payment.
@@ -665,8 +678,7 @@ def _decide(
     candidates = [
         c
         for c in candidates
-        if _is_source_row(c, channel, source_id)
-        or not (c.source or "").startswith("screenshot")
+        if not (c.source or "").startswith("screenshot")
         or not payment_references_differ(incoming_ref, c.reference_number)
     ]
     if not candidates:
@@ -713,14 +725,10 @@ def _decide(
     # are two payments. They are not a duplicate to merge. Do not defer them to
     # a manual prompt. If the split empties the set, the incoming row is new.
     if incoming_ref:
-        # Keep the row the incoming message already owns. A reparse can change a
-        # message's reference. Without this guard, the split would drop that own
-        # row and insert a duplicate. See _is_source_row.
         candidates = [
             c
             for c in candidates
-            if _is_source_row(c, channel, source_id)
-            or not _references_prove_distinct(
+            if not _references_prove_distinct(
                 incoming_ref, txn_data.get("email_type"), channel, c
             )
         ]
@@ -959,7 +967,14 @@ async def find_match(
 
     candidates = await _gather_fuzzy_candidates(session, txn_data)
     if candidates:
-        decision = _decide(candidates, txn_data, channel, source_id=source_id)
+        linked_id = None
+        if channel == "sms" and source_id is not None:
+            linked_id = await session.scalar(
+                select(SmsMessage.transaction_id).where(SmsMessage.id == source_id)
+            )
+        decision = _decide(
+            candidates, txn_data, channel, source_id=source_id, linked_id=linked_id
+        )
         _record_match_evidence(
             evidence,
             path="fuzzy",
@@ -1212,13 +1227,22 @@ async def merge_transaction(
     directly — used by the manual "Parse" reparse of a deferred row, which
     would otherwise DEFER again forever. It is idempotent on a source row
     already linked to a transaction: if the incoming ``sms_message_id`` /
-    ``email_id`` already owns a row, that row is returned untouched.
+    ``email_id`` already owns a row, that row is returned untouched. A row
+    that already holds the reference blocks the insert. Then the matcher
+    decides, as for a plain parse.
     """
     if force_new:
         existing = await _existing_for_source(session, sms_message_id, email_id)
         if existing is not None:
             return MergeTransactionResult("enriched", existing, EnrichmentDiff())
-        return await _insert_new(session, channel, txn_data, sms_message_id, email_id)
+        try:
+            async with session.begin_nested():
+                return await _insert_new(
+                    session, channel, txn_data, sms_message_id, email_id
+                )
+        except IntegrityError as exc:
+            if not is_duplicate_transaction_error(exc):
+                raise
 
     source_id = sms_message_id if channel == "sms" else email_id
     decision = await find_match(session, txn_data, channel, source_id=source_id)
@@ -1343,24 +1367,37 @@ async def apply_transaction_enrichment(
 async def _existing_for_source(
     session: AsyncSession, sms_message_id: int | None, email_id: int | None
 ) -> Transaction | None:
-    """The transaction already linked to this source row, if any — the
-    idempotency key for a force-create reparse (so a double Parse of one SMS
-    or email can't create two rows). Channel-specific: SMS guards on
-    ``sms_message_id``, email on ``email_id``."""
+    """Return the transaction that this source row already has, if any.
+
+    This is the idempotency key for a force-create reparse, so a double Parse
+    of one SMS or email cannot create two rows. An SMS has a row when the row
+    holds the SMS in its slot, or when the SMS points at the row.
+
+    Args:
+        session: The caller's session.
+        sms_message_id: The incoming SMS, if the source is an SMS.
+        email_id: The incoming email, if the source is an email.
+
+    Returns:
+        The linked transaction, or ``None``.
+    """
     if sms_message_id is not None:
-        result = await session.execute(
+        row = await session.scalar(
             select(Transaction)
             .where(Transaction.sms_message_id == sms_message_id)
             .limit(1)
         )
-        row = result.scalars().first()
         if row is not None:
             return row
+        linked_id = await session.scalar(
+            select(SmsMessage.transaction_id).where(SmsMessage.id == sms_message_id)
+        )
+        if linked_id is not None and (row := await session.get(Transaction, linked_id)):
+            return row
     if email_id is not None:
-        result = await session.execute(
+        return await session.scalar(
             select(Transaction).where(Transaction.email_id == email_id).limit(1)
         )
-        return result.scalars().first()
     return None
 
 

@@ -29,10 +29,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from financial_dashboard.db import (
     Account,
     Card,
+    Receivable,
+    ReceivableLink,
     StatementUpload,
     Transaction,
 )
 from financial_dashboard.services.statements import cc as cc_module
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
 from financial_dashboard.services.statement_settlement import (
     Reconciliation,
     answer,
@@ -82,6 +88,7 @@ def _stmt_txn(
     narration: str,
     direction: Literal["debit", "credit"] = "debit",
     person: str | None = None,
+    counterparty: str | None = None,
 ) -> CcTransaction:
     return CcTransaction(
         date=date,
@@ -90,6 +97,7 @@ def _stmt_txn(
         card_number=CARD_NUMBER,
         person=person,
         transaction_type=direction,
+        counterparty=counterparty,
     )
 
 
@@ -105,6 +113,7 @@ def _parsed(transactions: list[CcTransaction]):
         possible_adjustment_pairs=[],
         overall_total="0.00",
         overall_reward_points="0",
+        reconciliation=SimpleNamespace(reconciled=None),
     )
 
 
@@ -1270,6 +1279,41 @@ async def test_equal_payments_with_blank_alerts_pair_in_date_order(
 
 
 @pytest.mark.anyio
+async def test_a_reprocess_finds_a_held_copy_named_by_its_counterparty(
+    session_factory,
+):
+    """Held lines whose counterparty differs from their narration are recorded
+    once. A reprocess finds each copy by its narration, so the held lines
+    keep naming their copies and nothing is imported again."""
+    await _seed_account(session_factory)
+    await _seed_txn(session_factory, amount=Decimal("90.00"), counterparty="SAMPLE")
+    parsed = _parsed(
+        [
+            _stmt_txn(
+                date="07/04/2026",
+                amount="91.00",
+                narration="SAMPLE FUEL 356",
+                counterparty="SAMPLE FUEL",
+                person=person,
+            )
+            for person in ("PRIMARY HOLDER", "ADDON 0000")
+        ]
+    )
+
+    copies = []
+    for _ in range(2):
+        recon = await _reconcile(session_factory, parsed)
+        _imported, rows = await _import(
+            session_factory, parsed, recon, due_date="20/05/2026"
+        )
+        copies.append({e["person"]: e["imported_txn_id"] for e in recon["missing"]})
+
+    assert len(rows) == 3
+    assert copies[1] == copies[0]
+    assert None not in copies[0].values()
+
+
+@pytest.mark.anyio
 async def test_a_reprocess_keeps_the_question_open(session_factory):
     """Verifies that reprocessing a statement keeps held rows open for user resolution.
 
@@ -1413,7 +1457,8 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
     as its candidate. The row is recorded, and Telegram offers the stored row. A
     prompt that fails is written to the upload's error, so a person sees it.
     An exact line keeps the stored row, but a second alert in the group is
-    free, so the surcharged line is still held and asked about.
+    free, so the surcharged line is still held and asked about. A statement
+    that does not reconcile holds the row, and the owner's import asks too.
     """
     await _seed_account(session_factory)
     stored_id, _free_id = [
@@ -1432,6 +1477,7 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
             for day, amount in (("08/04/2026", "2,500.00"), ("06/04/2026", "2,529.00"))
         ]
     )
+    parsed.reconciliation.reconciled = False
 
     recon = await _reconcile(session_factory, parsed)
 
@@ -1440,8 +1486,7 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
     assert recon["missing"][0]["candidate_transaction_ids"] == [stored_id]
 
     imported, rows = await _import(session_factory, parsed, recon)
-    assert [txn.amount for txn in imported] == [Decimal("2529.00")]
-    assert len(rows) == 3
+    assert (imported, len(rows)) == ([], 2)
     async with session_factory() as session:
         upload = await session.scalar(select(StatementUpload))
         upload.reconciliation_data = reconciliation_to_json(recon)
@@ -1458,15 +1503,28 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
 
     monkeypatch.setattr("financial_dashboard.db.async_session", session_factory)
     monkeypatch.setattr(
+        "financial_dashboard.services.reminders.async_session", session_factory
+    )
+    monkeypatch.setattr(
         "financial_dashboard.services.settings.get_telegram_chat_id", lambda: 1
     )
-    for sender in (send, fail):
-        monkeypatch.setattr(
-            "financial_dashboard.services.telegram.send_settlement_prompt", sender
+    monkeypatch.setattr(
+        "financial_dashboard.services.telegram.send_settlement_prompt", send
+    )
+    async with session_factory() as session:
+        review = await review_held_rows(
+            session,
+            "cc",
+            upload_id,
+            [HeldRowChoice(recon["missing"][0]["row_key"], "import")],
         )
-        await ask_about_held_rows(upload_id)
-
+    assert len(review.imported_ids) == 1
     assert prompts == [[stored_id]]
+
+    monkeypatch.setattr(
+        "financial_dashboard.services.telegram.send_settlement_prompt", fail
+    )
+    await ask_about_held_rows(upload_id)
     async with session_factory() as session:
         upload = await session.get(StatementUpload, upload_id)
         assert "prompt for held rows failed" in upload.error
@@ -1669,10 +1727,22 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
     # billed amount is outside the settlement band.
     manual_id = await _seed_txn(
         session_factory,
-        amount=Decimal("900.00"),
+        amount=Decimal("950.00"),
         counterparty="SAMPLEHOST",
         amount_source="manual",
     )
+    # The lower billed amount no longer pays the payable it settled.
+    async with session_factory() as session:
+        session.add(
+            Receivable(
+                kind="payable",
+                person="Friend A",
+                amount=Decimal("950.00"),
+                status="settled",
+                links=[ReceivableLink(transaction_id=manual_id, role="payment")],
+            )
+        )
+        await session.commit()
     # A manual row that a line matched by amount cannot pair with a second
     # line too. The second line is a new charge and imports.
     matched_manual_id = await _seed_txn(
@@ -1721,6 +1791,7 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
             row.id: row.counterparty
             for row in (await session.scalars(select(Transaction))).all()
         }
+        status = await session.scalar(select(Receivable.status))
     assert rows[alert_id] == (Decimal("2529.00"), "INR")
     assert rows[other_id] == (Decimal("12.00"), "USD")
     assert rows[mail_id] == (Decimal("1650.00"), "INR")
@@ -1728,6 +1799,7 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
     assert rows[manual_id] == (Decimal("914.00"), "INR")
     assert rows[matched_manual_id] == (Decimal("700.00"), "INR")
     assert sources[manual_id] == sources[matched_manual_id] == "bank"
+    assert status == "open"
     # A cut alert name takes the full narration. Any other name stays.
     assert names[alert_id] == NARRATION.strip()
     assert names[manual_id] == "SAMPLEHOST US"
@@ -1739,6 +1811,58 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
         [alert_id, mail_id, manual_id, matched_manual_id] + [txn.id for txn in imported]
     )
     assert again["missing"] == []
+
+
+@pytest.mark.anyio
+async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
+    session_factory,
+):
+    """A statement line with a parsed counterparty names the row by it.
+
+    The matched cut alert name takes the counterparty, not the narration with
+    its rail prefix. An older cut name that still has the rail prefix takes it
+    too. The imported line takes the counterparty and keeps the raw narration.
+    """
+    await _seed_account(session_factory)
+    alert_id = await _seed_txn(session_factory, counterparty="SAMPLE STO")
+    old_id = await _seed_txn(
+        session_factory, amount=Decimal("300.00"), counterparty="Upi-other Sh"
+    )
+    parsed = _parsed(
+        [
+            _stmt_txn(
+                date="07/04/2026",
+                amount="450.00",
+                narration="UPI-SAMPLE STORE",
+                counterparty="SAMPLE STORE",
+            ),
+            _stmt_txn(
+                date="07/04/2026",
+                amount="300.00",
+                narration="UPI-OTHER SHOP",
+                counterparty="OTHER SHOP",
+            ),
+            _stmt_txn(
+                date="07/04/2026",
+                amount="999.00",
+                narration="SAMPLESHOP 356",
+                counterparty="SAMPLESHOP",
+            ),
+        ]
+    )
+
+    recon = await _reconcile(session_factory, parsed)
+    await enrich_matched_transactions(recon)
+    imported, _rows = await _import(session_factory, parsed, recon)
+
+    async with session_factory() as session:
+        alert = await session.get(Transaction, alert_id)
+        old = await session.get(Transaction, old_id)
+        assert alert is not None and old is not None
+        assert (alert.counterparty, old.counterparty) == ("SAMPLE STORE", "OTHER SHOP")
+    assert [(t.counterparty, t.raw_description) for t in imported] == [
+        ("SAMPLESHOP", "SAMPLESHOP 356")
+    ]
 
 
 @pytest.mark.anyio

@@ -1,6 +1,8 @@
 """Bank statement HTML routes."""
 
 import logging
+from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import (
     APIRouter,
@@ -22,6 +24,7 @@ from financial_dashboard.db import (
     BankStatementUpload,
     Transaction,
 )
+from financial_dashboard.core.uploads import unlink_statement_pdf
 from financial_dashboard.services.accounts import (
     retry_password_required_statements as accounts_retry_password_required_statements,
 )
@@ -29,10 +32,15 @@ from financial_dashboard.services.statements.bank import (
     reconciliation_from_json,
     upload_bank_statement,
 )
+from financial_dashboard.exceptions import ApiException
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
+from financial_dashboard.services.statements.held_rows import HeldRowAction
 from financial_dashboard.services.statements.shared import (
     retry_bank_statement_upload,
 )
-from financial_dashboard.web.forms import _unlink_statement_file
 from financial_dashboard.web.transaction_display import (
     hydrate_reconciliation_transactions,
 )
@@ -126,6 +134,49 @@ async def bank_statement_retry(
     return RedirectResponse(url=f"/statements/bank/{upload_id}", status_code=303)
 
 
+@router.post("/statements/bank/{upload_id}/import-held")
+async def bank_statement_import_held(upload_id: int) -> RedirectResponse:
+    """Import the rows held because the statement does not reconcile.
+
+    Args:
+        upload_id: The bank statement upload to reparse.
+
+    Returns:
+        A redirect to the statement page, with an error when the reparse fails.
+    """
+    if await retry_bank_statement_upload(upload_id, "", import_unreconciled=True):
+        return RedirectResponse(url=f"/statements/bank/{upload_id}", status_code=303)
+    return RedirectResponse(
+        url=f"/statements/bank/{upload_id}?error=Reparse+failed", status_code=303
+    )
+
+
+@router.post("/statements/bank/{upload_id}/held-rows")
+async def bank_statement_decide_held_row(
+    upload_id: int,
+    key: Annotated[str, Form(max_length=64)],
+    action: Annotated[HeldRowAction, Form()],
+    session: AsyncSession = Depends(get_session),
+) -> RedirectResponse:
+    """Import, ignore or unhold one held row of the statement.
+
+    Args:
+        upload_id: The bank statement upload.
+        key: The row key.
+        action: ``import``, ``ignore`` or ``unhold``.
+        session: Request session.
+
+    Returns:
+        A redirect to the statement page, with an error when the action fails.
+    """
+    url = f"/statements/bank/{upload_id}"
+    try:
+        await review_held_rows(session, "bank", upload_id, [HeldRowChoice(key, action)])
+    except ApiException as exc:
+        url += "?" + urlencode({"error": str(exc.detail)})
+    return RedirectResponse(url=url, status_code=303)
+
+
 @router.post("/statements/bank/{upload_id}/delete")
 async def bank_statement_delete(
     upload_id: int,
@@ -139,8 +190,9 @@ async def bank_statement_delete(
         .where(Transaction.bank_statement_upload_id == upload_id)
         .values(bank_statement_upload_id=None)
     )
-    _unlink_statement_file(upload.file_path)
+    file_path = upload.file_path
     await session.delete(upload)
     await session.commit()
+    unlink_statement_pdf(file_path)
 
     return RedirectResponse(url="/statements", status_code=303)

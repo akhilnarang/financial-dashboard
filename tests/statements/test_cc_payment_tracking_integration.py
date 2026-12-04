@@ -29,9 +29,9 @@ def _days_from_today(days: int) -> datetime.date:
 def _due_this_month(day: int = 15) -> str:
     """A due date in the current month, in the statement's DD/MM/YYYY form.
 
-    init_payment_tracking does not track a statement whose due date is
-    before the first of the current month. A fixed date passes that gate
-    only until the month ends, so the tests derive the date from today.
+    init_payment_tracking does not track a bill with no newer statement for
+    more than 32 days. A fixed date passes that gate only for a while, so
+    the tests derive the date from today.
     """
     return datetime.date.today().replace(day=day).strftime("%d/%m/%Y")
 
@@ -229,9 +229,18 @@ async def test_init_payment_tracking_detects_prepaid_bill(maker):
 
 
 @pytest.mark.anyio
-async def test_init_payment_tracking_skips_stale_due(maker):
-    """A statement whose due date is before the first of the current month is
-    stale — init_payment_tracking skips it (returns False, no status set)."""
+@pytest.mark.parametrize(
+    ("due", "tracked"),
+    [
+        (datetime.date.today().replace(day=1) - datetime.timedelta(days=1), True),
+        (datetime.date(2020, 1, 15), False),
+    ],
+    ids=["due-last-month-end", "old-backfill"],
+)
+async def test_init_payment_tracking_due_cutoff(maker, due, tracked):
+    """A bill due at the end of last month and loaded this month is in its
+    32-day window and is tracked. An old backfilled cycle counts from its due
+    date, so it stays untracked."""
     acc_id = await h.add_cc_account(maker)
     async with maker() as session:
         upload = StatementUpload(
@@ -240,15 +249,61 @@ async def test_init_payment_tracking_skips_stale_due(maker):
             filename="cc.pdf",
             file_path="/tmp/cc.pdf",
             status="imported",
-            due_date="15/01/2020",  # far in the past
+            due_date=due.strftime("%d/%m/%Y"),
             total_amount_due="1,000.00",
         )
         session.add(upload)
         await session.commit()
         upload_id = upload.id
 
-    tracked = await init_payment_tracking(upload_id)
-    assert tracked is False
+    assert await init_payment_tracking(upload_id) is tracked
     async with maker() as session:
         upload = await session.get(StatementUpload, upload_id)
-        assert upload.payment_status is None
+        assert (upload.payment_status == PaymentStatus.UNPAID) is tracked
+
+
+@pytest.mark.anyio
+async def test_reminders_skip_a_bill_with_nothing_due(maker, monkeypatch):
+    """A current bill gets its overdue reminder. A bill with no newer
+    statement for over 32 days has nothing due and gets no reminder."""
+    import financial_dashboard.services.reminders as reminders_module
+
+    sent: list[int] = []
+
+    async def _record(upload, due, amount_due, days_until_due, chat_id):
+        sent.append(upload.account_id)
+
+    monkeypatch.setattr(reminders_module, "is_telegram_configured", lambda: True)
+    monkeypatch.setattr(reminders_module, "get_setting_bool", lambda key: True)
+    monkeypatch.setattr(
+        reminders_module, "get_setting_json", lambda key, default: [7, 3, 1, 0]
+    )
+    monkeypatch.setattr(reminders_module, "get_telegram_chat_id", lambda: 1)
+    monkeypatch.setattr(reminders_module, "_send_reminder_notification", _record)
+
+    current_id = await h.add_cc_account(maker)
+    skipped_id = await h.add_cc_account(maker)
+    async with maker() as session:
+        for account_id, issued_days_ago in ((current_id, 10), (skipped_id, 40)):
+            session.add(
+                StatementUpload(
+                    account_id=account_id,
+                    bank="hdfc",
+                    filename="cc.pdf",
+                    file_path="/tmp/cc.pdf",
+                    status="imported",
+                    due_date=_days_from_today(-3).strftime("%d/%m/%Y"),
+                    total_amount_due="1,000.00",
+                    payment_status=PaymentStatus.UNPAID,
+                    created_at=datetime.datetime.combine(
+                        _days_from_today(-issued_days_ago),
+                        datetime.time(),
+                        tzinfo=datetime.UTC,
+                    ),
+                )
+            )
+        await session.commit()
+
+    await reminders_module.check_and_send_reminders()
+
+    assert sent == [current_id]

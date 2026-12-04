@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from financial_dashboard.db import (
     Account,
     Card,
+    PaymentStatus,
     StatementUpload,
 )
 import financial_dashboard.services.emails as emails_service
@@ -126,6 +127,25 @@ async def test_summary_refuses_when_required_field_missing(session_factory, miss
     )
 
     assert result is None
+    async with session_factory() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert rows == []
+
+
+@pytest.mark.anyio
+async def test_summary_with_nothing_due_is_done_without_a_row(session_factory):
+    """A statement with nothing due shows no due date. The email is done, and
+    no upload row is stored, so no cycle, snapshot or reminder comes from it."""
+    await _add_cc_account(session_factory)
+    summary = _default_summary()
+    summary.total_amount_due = Money(amount=Decimal("0.00"))
+    summary.due_date = None
+
+    result = await cc_module.process_cc_statement_email_summary(
+        "onecard", _parsed_with(summary), email_id=None
+    )
+
+    assert result == {"statement_upload_id": None, "summary_only": True}
     async with session_factory() as session:
         rows = (await session.execute(select(StatementUpload))).scalars().all()
         assert rows == []
@@ -331,6 +351,22 @@ async def test_summary_creates_one_upload_and_dedupes_on_reparse(session_factory
         assert upload.total_amount_due == "12,899.94"
         assert upload.minimum_amount_due == "371.94"
         assert upload.imported_count == 0
+        # The PDF of the cycle arrives and the bill is marked paid.
+        upload.source_kind = "pdf"
+        upload.payment_status = PaymentStatus.PAID
+        await session.commit()
+
+    # A summary of a cycle that a PDF row holds reuses that row as it is. It
+    # names no row, so its caller does not link the email to the PDF row.
+    third = await cc_module.process_cc_statement_email_summary(
+        "onecard", parsed, email_id=43
+    )
+    assert third == {"statement_upload_id": None, "summary_only": True}
+    async with session_factory() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert [(r.source_kind, r.payment_status, r.email_id) for r in rows] == [
+            ("pdf", PaymentStatus.PAID, 42)
+        ]
 
 
 # ---------------------------------------------------------------------------

@@ -68,10 +68,37 @@
                 {% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.currency|currency_symbol }}{{ "{:,.2f}".format(txn.amount) }}
                 {% if txn.counterparty %}({{ txn.counterparty }}){% endif %}
             </a>
+            <button
+                class="btn-action"
+                type="button"
+                style="margin-left: 0.75rem;"
+                title="Write the values in this email over the transaction, also over manual and statement values."
+                onclick="refreshFromEmail(this, {{ email.id }})"
+            >Refresh from email</button>
+            <span class="text-sm text-muted" data-refresh-status></span>
         </dd>
     </div>
     {% endif %}
 </dl>
+
+<script>
+window.refreshFromEmail = async function (btn, emailId) {
+    if (!confirm('Write the values in this email over the transaction? This replaces manual and statement values.')) {
+        return;
+    }
+    const status = btn.parentElement.querySelector('[data-refresh-status]');
+    btn.disabled = true;
+    try {
+        const resp = await fetch(`/emails/${emailId}/reparse?refresh_from_email=true`, { method: 'POST' });
+        const data = await resp.json().catch(() => ({}));
+        status.textContent = resp.ok ? (data.message || 'Done') : 'Refresh failed: ' + (data.detail || `HTTP ${resp.status}`);
+    } catch (e) {
+        status.textContent = 'Request failed: ' + e;
+    } finally {
+        btn.disabled = false;
+    }
+};
+</script>
 
 {% if email.source_id and email.remote_id %}
 <details style="margin-top: 1rem;">

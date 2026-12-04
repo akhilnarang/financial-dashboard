@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Bank Statement #{{ upload.id }} - Ledger{% endblock %}
 {% block content %}
+{% from "partials/held_rows.html" import held_review %}
 
 {# ── Macros ─────────────────────────────────────────────────────────── #}
 
@@ -207,6 +208,8 @@
 
 {% elif recon %}
 
+{{ held_review("/statements/bank/" ~ upload.id, recon) }}
+
 {# ── Statement Summary ─────────────────────────────────────────────── #}
 
 <div class="stmt-summary">
@@ -275,7 +278,7 @@
 {# ── Imported Transactions ──────────────────────────────────────────── #}
 
 {% set imported = recon.missing|selectattr("imported")|list %}
-{% set unimported = recon.missing|rejectattr("imported")|list %}
+{% set unimported = recon.missing|rejectattr("imported")|rejectattr("held_unreconciled")|rejectattr("ignored")|list %}
 
 {% if imported %}
 <section style="margin-bottom: 2rem;">

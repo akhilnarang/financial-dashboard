@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import status
 
-from financial_dashboard.core.dates import parse_date
+from financial_dashboard.core.dates import parse_statement_date
 from financial_dashboard.core.masks import display_mask
 from financial_dashboard.db import (
     Account,
@@ -159,7 +159,7 @@ async def _load_statement(
         kind=kind,
         statement_id=statement_id,
         account_id=upload.account_id,
-        bank=upload.bank,
+        bank=account.bank if kind == "cc" and account else upload.bank,
         path=path,
         password=password,
     )
@@ -401,11 +401,8 @@ def statement_candidate_index(
             continue
         try:
             amount = Decimal(str(entry.get("amount")).replace(",", ""))
-            txn_date = parse_date(str(entry.get("date")), dayfirst=True)
+            txn_date = parse_statement_date(str(entry.get("date")))
         except InvalidOperation, TypeError, ValueError:
-            uncertain_directions.add(direction)
-            continue
-        if txn_date is None:
             uncertain_directions.add(direction)
             continue
         identities.add((direction, amount, txn_date))

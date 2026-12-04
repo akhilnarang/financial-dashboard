@@ -27,8 +27,8 @@ Known limitation: ``payment_paid_amount`` is a stored value, recomputed only
 when triggered. When a new statement moves an old cycle's upper edge, a LATE
 payment that was applied to the old (then-latest) cycle now belongs to the new
 one, but the old cycle is not auto-recomputed, so its stored paid amount can go
-stale. This only touches a superseded statement's own display and historical
-snapshot — the latest cycle (which drives reminders and net-worth) is correct.
+stale. This only touches a superseded statement's own display. Reminders and
+the net-worth snapshot read only the active statement, so they stay correct.
 A safe auto-fix needs a "manually paid" marker to avoid reverting a manual Mark
 as Paid, so it is deferred.
 """
