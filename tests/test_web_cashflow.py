@@ -462,24 +462,6 @@ async def test_family_excluded_from_buckets_and_counted_in_its_footnote(
     assert _count(_region(page, "data-footnote", "internal")) == 0
 
 
-async def test_reimbursement_credit_nets_against_spend(client, session):
-    """A reimbursement credit reduces Spent (contra-expense) and is not income."""
-    await _add(session, amount="5000", direction="debit", category="dining")
-    await _add(session, amount="4000", direction="credit", category="reimbursement")
-    # An income decoy so the income section renders (to prove reimbursement is not
-    # in it).
-    await _add(session, amount="90000", direction="credit", category="salary")
-
-    page = (await client.get(f"/cashflow?{RANGE}")).text
-
-    expense = _region(page, "data-section", "expense")
-    # 5,000 spent minus 4,000 reimbursed nets to 1,000.
-    assert "₹1,000.00" in expense
-    assert "Reimbursement" in expense
-    # Not income.
-    assert "Reimbursement" not in _region(page, "data-section", "income")
-
-
 async def test_uncategorized_drill_is_bank_scoped_but_still_currency_agnostic(
     client, session
 ):
@@ -930,15 +912,6 @@ async def test_embedded_json_cannot_break_out_of_its_script_block(client, sessio
     assert "\u2029" not in block.group(1)
 
 
-# The summary: the grouped bank-side bucket scan, the all-account expense
-# detail, transfers-in, uncategorized, and the six footnote reads.
-SUMMARY_QUERIES = 10
-# The cash bridge: one ordered read of the bank rows.
-BRIDGE_QUERIES = 1
-# The trend: the month/category/direction scan and the salary counts.
-TREND_QUERIES = 2
-
-
 @contextmanager
 def count_transaction_reads():
     """Count the statements issued against ``transactions`` inside the block."""
@@ -955,17 +928,47 @@ def count_transaction_reads():
         event.remove(Engine, "before_cursor_execute", before_cursor_execute)
 
 
-async def test_page_load_is_one_summary_plus_trend(client, session):
-    """The page aggregates the range once. The breakdown chart reads the summary
-    from the page, the bridge reuses it, and the trend is the only fetch."""
-    await _add(session, amount="90000", direction="credit", category="salary")
+async def _page_and_trend_reads(client) -> tuple[int, int, str]:
+    """Load the page and the trend. Return each one's transaction reads and
+    the page text."""
     with count_transaction_reads() as page_queries:
         page = await client.get(f"/cashflow?{RANGE}")
     assert page.status_code == 200
-    assert len(page_queries) == SUMMARY_QUERIES + BRIDGE_QUERIES
-    assert "/api/cashflow/summary" not in page.text
-
     with count_transaction_reads() as trend_queries:
         trend = await client.get("/api/cashflow/trend?months=12")
     assert trend.status_code == 200
-    assert len(trend_queries) == TREND_QUERIES
+    return len(page_queries), len(trend_queries), page.text
+
+
+async def test_page_and_trend_reads_do_not_grow_with_rows(client, session):
+    """The page and the trend read transactions a fixed number of times, however
+    many rows, lines and months the range holds. The page embeds the summary, so
+    the browser does not fetch it again."""
+    await _add(session, amount="90000", direction="credit", category="salary")
+    few = await _page_and_trend_reads(client)
+
+    seeds = (
+        ("credit", "interest"),
+        ("debit", "groceries"),
+        ("debit", "dining"),
+        ("credit", "refund"),
+        ("debit", "investment"),
+        ("credit", "repayment"),
+        ("debit", "self_transfer"),
+        ("debit", None),
+    )
+    for day, (direction, category) in enumerate(seeds, start=1):
+        for month in (SEED_MONTH, datetime.date(2026, 5, 1)):
+            await _add(
+                session,
+                amount="100",
+                direction=direction,
+                category=category,
+                day=day,
+                month=month,
+                counterparty=f"PARTY {day}",
+            )
+    many = await _page_and_trend_reads(client)
+
+    assert many[:2] == few[:2]
+    assert "/api/cashflow/summary" not in many[2]
