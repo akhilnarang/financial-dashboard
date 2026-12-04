@@ -14,7 +14,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from financial_dashboard.db.active_statement import nothing_due_from
 from financial_dashboard.db.models import BalanceSnapshot, StatementUpload
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind, SnapshotSource
 
@@ -138,11 +137,6 @@ async def refresh_cc_snapshot(session: AsyncSession, account_id: int) -> bool:
     with a later date came from a statement that is not active, so it goes.
     An account without an active statement keeps its snapshots.
 
-    A bank that sends no newer statement within NOTHING_DUE_AFTER_DAYS of
-    the bill skipped a cycle, and the card has nothing due. Thus a bill with
-    a balance also writes a zero snapshot on the first day after that
-    window. A newer statement prunes it.
-
     Args:
         session: A session with the statement changes flushed.
         account_id: The card account to refresh.
@@ -192,14 +186,4 @@ async def refresh_cc_snapshot(session: AsyncSession, account_id: int) -> bool:
         value=value,
         source=SnapshotSource.cc_statement,
     )
-    if value > 0 and (zero_on := nothing_due_from(upload)) is not None:
-        await upsert_account_snapshot(
-            session,
-            account_id=account_id,
-            kind=SnapshotKind.liability,
-            category=SnapshotCategory.cc_outstanding,
-            as_of_date=zero_on,
-            value=Decimal("0.00"),
-            source=SnapshotSource.cc_statement,
-        )
     return True

@@ -28,7 +28,6 @@ from financial_dashboard.config import get_fernet
 from financial_dashboard.core.crypto import decrypt_credentials
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.core.templating import get_templates
-from financial_dashboard.db.active_statement import nothing_due_from
 from financial_dashboard.db import (
     Account,
     BalanceSnapshot,
@@ -540,21 +539,14 @@ async def statement_delete(
         .values(statement_upload_id=None)
     )
     file_path = upload.file_path
-    snapshot_dates = [
-        day
-        for day in (
-            upload.created_at.date() if upload.created_at else None,
-            nothing_due_from(upload),
+    if upload.created_at is not None:
+        await session.execute(
+            delete(BalanceSnapshot).where(
+                BalanceSnapshot.account_id == upload.account_id,
+                BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
+                BalanceSnapshot.as_of_date == upload.created_at.date(),
+            )
         )
-        if day is not None
-    ]
-    await session.execute(
-        delete(BalanceSnapshot).where(
-            BalanceSnapshot.account_id == upload.account_id,
-            BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
-            BalanceSnapshot.as_of_date.in_(snapshot_dates),
-        )
-    )
     await session.delete(upload)
     await session.flush()
     await refresh_cc_snapshot(session, upload.account_id)

@@ -589,10 +589,9 @@ async def test_delete_self_heal_recomputes_down(session):
 
     snapshot = (
         await session.execute(
-            select(BalanceSnapshot)
-            .where(BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value)
-            .order_by(BalanceSnapshot.as_of_date)
-            .limit(1)
+            select(BalanceSnapshot).where(
+                BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value
+            )
         )
     ).scalar_one()
     # max(total_due - recomputed_paid, 0) = 10000 - 6000.
