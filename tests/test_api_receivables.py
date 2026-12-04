@@ -122,6 +122,35 @@ async def test_payment_link_lowers_outstanding(client, session):
     ]
 
 
+async def test_status_reopens_when_its_payments_no_longer_cover_it(client, session):
+    """Unlinking a payment or raising the amount reopens an auto-settled
+    receivable. A person who settles a part-paid receivable keeps it settled."""
+    payment = await _row(session, "credit", "600.00")
+    rid = (
+        await client.post(
+            "/api/receivables",
+            json={"person": "A", "amount": "600", "payment_transaction_ids": [payment]},
+        )
+    ).json()["id"]
+    url = f"/api/receivables/{rid}"
+
+    unlinked = await client.delete(f"{url}/links/{payment}")
+    relinked = await client.post(
+        f"{url}/links", json={"transaction_id": payment, "role": "payment"}
+    )
+    raised = await client.patch(url, json={"amount": "900"})
+    await client.patch(url, json={"status": "settled"})
+    raised_again = await client.patch(url, json={"amount": "1000"})
+
+    assert (unlinked.json()["status"], unlinked.json()["closed_at"]) == ("open", None)
+    assert relinked.json()["status"] == "settled"
+    assert (raised.json()["status"], raised.json()["outstanding"]) == (
+        "open",
+        "300.00",
+    )
+    assert raised_again.json()["status"] == "settled"
+
+
 # A debit cannot pay back a receivable, a credit is not its charge, a payable
 # flips both, the ledger is INR only, and a voided row is no money.
 @pytest.mark.parametrize(
