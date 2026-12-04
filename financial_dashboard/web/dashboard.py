@@ -108,6 +108,14 @@ async def dashboard(
             return (primary_date, created, upload.id)
 
         for upload in uploads:
+            # A password-locked or unparsed upload has no total to show, so it
+            # must not hide the statement before it.
+            if not upload.total_amount_due:
+                continue
+            try:
+                parse_cc_amount(upload.total_amount_due)
+            except Exception:
+                continue
             current = latest_upload_by_account.get(upload.account_id)
             if current is None or upload_sort_key(upload) > upload_sort_key(current):
                 latest_upload_by_account[upload.account_id] = upload

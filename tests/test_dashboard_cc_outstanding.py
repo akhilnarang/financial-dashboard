@@ -1,5 +1,7 @@
 """Dashboard regression tests for credit-card outstanding grouping."""
 
+import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,9 +41,11 @@ def _captured_context(templates: CapturingTemplates) -> dict[str, Any]:
 
 
 @pytest.mark.anyio
-async def test_zero_due_statements_without_paid_status_are_grouped_as_paid(
+async def test_cc_outstanding_groups_zero_due_and_skips_locked_uploads(
     session, monkeypatch
 ):
+    """Zero-due statements read as paid. A newer password-locked upload does
+    not hide the statement before it."""
     templates = CapturingTemplates()
     monkeypatch.setattr(dashboard_module, "templates", templates)
 
@@ -57,7 +61,13 @@ async def test_zero_due_statements_without_paid_status_are_grouped_as_paid(
         type="credit_card",
         active=True,
     )
-    session.add_all([no_due_account, no_payment_required_account])
+    locked_account = Account(
+        bank="axis",
+        label="Locked Upload CC",
+        type="credit_card",
+        active=True,
+    )
+    session.add_all([no_due_account, no_payment_required_account, locked_account])
     await session.flush()
     session.add_all(
         [
@@ -81,6 +91,25 @@ async def test_zero_due_statements_without_paid_status_are_grouped_as_paid(
                 total_amount_due="0.00",
                 payment_status="unpaid",
             ),
+            StatementUpload(
+                account_id=locked_account.id,
+                bank="axis",
+                filename="",
+                file_path="",
+                status="parsed",
+                due_date="15/11/2026",
+                total_amount_due="1,000.00",
+                payment_status="unpaid",
+                created_at=datetime.datetime(2026, 10, 25),
+            ),
+            StatementUpload(
+                account_id=locked_account.id,
+                bank="axis",
+                filename="",
+                file_path="",
+                status="password_required",
+                created_at=datetime.datetime(2026, 11, 25),
+            ),
         ]
     )
     await session.commit()
@@ -88,10 +117,13 @@ async def test_zero_due_statements_without_paid_status_are_grouped_as_paid(
     await dashboard_module.dashboard(_request(), session)
 
     cc_outstanding = _captured_context(templates)["cc_outstanding"]
-    assert cc_outstanding["outstanding_rows"] == []
+    assert [
+        (row["account"].label, row["outstanding"])
+        for row in cc_outstanding["outstanding_rows"]
+    ] == [("Locked Upload CC", Decimal("1000.00"))]
     assert [row["account"].label for row in cc_outstanding["paid_rows"]] == [
         "No Due CC",
         "No Payment Required CC",
     ]
     assert cc_outstanding["summary"]["cards_paid"] == 2
-    assert cc_outstanding["summary"]["cards_with_outstanding"] == 0
+    assert cc_outstanding["summary"]["cards_with_outstanding"] == 1
