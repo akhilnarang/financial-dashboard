@@ -47,11 +47,9 @@ async def lifespan(app: FastAPI):
     await fetch_service.start_poll_loop()
 
     if removed := settings.removed_keys_set:
-        logger.warning(
-            "%s do nothing now. Remove them from .env. "
-            "Use passkeys for the web and API tokens for clients.",
-            ", ".join(removed),
-        )
+        logger.warning("%s do nothing now. Remove them from .env.", ", ".join(removed))
+        if set(removed) & {"AUTH_USERNAME", "AUTH_PASSWORD", "MCP_TOKEN"}:
+            logger.warning("Use passkeys for the web and API tokens for clients.")
 
     yield
 

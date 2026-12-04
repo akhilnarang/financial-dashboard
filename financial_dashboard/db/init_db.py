@@ -869,18 +869,7 @@ async def init_db(engine) -> None:
         # per-asset-class aggregated rows; the columns are added so a future
         # instrument-level holding can record them. The new investment_lots
         # table is created by ``create_all`` (it only creates missing tables),
-        # then upgraded/backfilled below before dirty triggers are installed.
-        # A prior boot may already have installed the lot triggers, so remove
-        # those three inside this same migration transaction. They are recreated
-        # LAST below; the upgrade's own row copies/inserts therefore do not look
-        # like user data changes, while rollback restores the prior trigger set.
-        if conn.dialect.name == "sqlite":
-            for _verb in ("insert", "update", "delete"):
-                await conn.execute(
-                    text(
-                        f"DROP TRIGGER IF EXISTS ext_sync_dirty_investment_lots_{_verb}"
-                    )
-                )
+        # then upgraded/backfilled below.
         await _ensure_investment_lot_occurrence(conn)
         for _col, _type in (
             ("instrument_id", "VARCHAR"),

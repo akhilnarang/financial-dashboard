@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     auth_username: str = ""
     auth_password: str = ""
     mcp_token: str = ""
-    paisa_enabled: bool = False
+    paisa_enabled: str = ""
 
     @property
     def removed_keys_set(self) -> list[str]:
