@@ -317,14 +317,19 @@ async def test_cc_payment_created_only_reconciles_enriched_does_not(
         card_mask=None,
     )
 
-    # First email → created → reconciliation fires once.
+    # First email → created → reconciliation fires once, even when the
+    # Telegram send fails after commit.
+    monkeypatch.setattr(
+        emails_mod,
+        "send_transaction_notification",
+        AsyncMock(side_effect=RuntimeError("telegram down")),
+    )
     await _run_handle_polled_email(
         session_maker,
         monkeypatch,
         rule_id=rule_id,
         txn_data=txn_data,
         msg_id="ccpay-1",
-        should_notify=False,
     )
     assert len(check_calls) == 1
 
@@ -411,6 +416,37 @@ async def test_email_enriched_relinks_when_mask_filled(session_maker, monkeypatc
         # Still a single row, now cross-channel.
         rows = (await s.execute(select(Transaction))).scalars().all()
         assert len(rows) == 1
+
+
+@pytest.mark.anyio
+async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeypatch):
+    """An error while one email is processed must not block the source. The
+    Email row stays, marked failed, so the next poll does not fetch it again.
+    The half-written transaction goes."""
+    rule_id = await _seed_rule(session_maker)
+    send = AsyncMock()
+    monkeypatch.setattr(emails_mod, "send_transaction_notification", send)
+    # The error comes after the row is made and counted as parsed.
+    monkeypatch.setattr(
+        emails_mod,
+        "resolve_cc_payment_account",
+        AsyncMock(side_effect=RuntimeError("synthetic failure")),
+    )
+
+    stats = await _run_handle_polled_email(
+        session_maker,
+        monkeypatch,
+        rule_id=rule_id,
+        txn_data=_txn_data(),
+        msg_id="broken-1",
+    )
+
+    assert (stats["parsed"], stats["failed"]) == (0, 1)
+    async with session_maker() as s:
+        em = (await s.execute(select(Email))).scalar_one()
+        assert (em.status, em.error) == ("failed", "Processing failed: RuntimeError")
+        assert (await s.execute(select(Transaction))).scalars().all() == []
+    send.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

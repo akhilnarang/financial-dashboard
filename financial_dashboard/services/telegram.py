@@ -27,6 +27,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from financial_dashboard.db import Transaction, async_session
@@ -1314,44 +1315,77 @@ async def send_disambiguation_prompt(payload: dict, chat_id: int) -> None:
     )
 
 
-async def _handle_cc_pay_pick_callback(update, context) -> None:
-    """User picked which CC account a maskless payment-received SMS hit."""
-    from financial_dashboard.db import Transaction, async_session
-    from financial_dashboard.services.reminders import check_payment_received
+async def _handle_cc_pay_pick_callback(update: Update, context) -> None:
+    """User picked which CC account a maskless payment-received SMS hit.
 
+    The pick must come from the configured chat. The row must still be an
+    unlinked card payment credit, and the account must be one of the cards
+    that the prompt offered. The write lock makes a second tap see the first.
+    """
     query = update.callback_query
-    await query.answer()
+    if not query or not query.data:
+        return
+    if not query.message or query.message.chat.id != get_telegram_chat_id():
+        await query.answer("Unauthorized")
+        return
     # Format: cc_pay_pick:{txn_id}:{account_id|skip}
-    parts = query.data.split(":", 2)
-    if len(parts) != 3:
-        return
-    _, txn_id_str, choice = parts
-    try:
-        txn_id = int(txn_id_str)
-    except ValueError:
-        return
+    match query.data.split(":", 2):
+        case [_, txn_id_str, "skip"] if txn_id_str.isdigit():
+            await query.answer()
+            await query.edit_message_text(
+                f"#{txn_id_str}: skipped (no statement marked paid)"
+            )
+            return
+        case [_, txn_id_str, choice] if txn_id_str.isdigit() and choice.isdigit():
+            txn_id, account_id = int(txn_id_str), int(choice)
+        case _:
+            await query.answer("Invalid callback")
+            return
 
-    if choice == "skip":
-        await query.edit_message_text(f"#{txn_id}: skipped (no statement marked paid)")
-        return
-
     try:
-        account_id = int(choice)
-    except ValueError:
+        outcome = await _apply_cc_pay_pick(txn_id, account_id)
+    except OperationalError:
+        await query.answer("Busy, try again")
         return
+    await query.answer()
+    await query.edit_message_text(f"#{txn_id}: {outcome}")
+
+
+async def _apply_cc_pay_pick(txn_id: int, account_id: int) -> str:
+    """Link a card payment credit to the picked card, under the write lock.
+
+    Args:
+        txn_id: The unlinked card payment credit.
+        account_id: The card account that the user picked.
+
+    Returns:
+        The result text for the prompt message.
+    """
+    from financial_dashboard.db import Account
+    from financial_dashboard.services.cc_disambiguation import (
+        is_cc_payment_received_email,
+    )
+    from financial_dashboard.services.transactions import relink_transaction
 
     async with async_session() as session:
-        async with session.begin():
-            txn = await session.get(Transaction, txn_id)
-            if txn is None:
-                await query.edit_message_text(f"#{txn_id}: transaction not found")
-                return
-            txn.account_id = account_id
-            amount = txn.amount
-
-    try:
-        await check_payment_received(txn_id, account_id, amount)
-    except Exception as exc:
-        logger.warning("check_payment_received failed for txn %s: %s", txn_id, exc)
-
-    await query.edit_message_text(f"#{txn_id}: applied to account #{account_id}")
+        if session.get_bind().dialect.name == "sqlite":
+            await session.execute(text("BEGIN IMMEDIATE"))
+        txn = await session.scalar(
+            select(Transaction).where(Transaction.id == txn_id).with_for_update()
+        )
+        if txn is None:
+            return "transaction not found"
+        if txn.account_id is not None:
+            return f"already linked to account #{txn.account_id}"
+        if txn.direction != "credit" or not is_cc_payment_received_email(
+            txn.email_type
+        ):
+            return "not a card payment"
+        account = await session.get(Account, account_id)
+        if account is None or (account.type, account.bank) != (
+            "credit_card",
+            txn.bank,
+        ):
+            return "that card was not offered"
+        await relink_transaction(session, txn_id, account_id=account_id, card_id=None)
+    return f"applied to account #{account_id}"

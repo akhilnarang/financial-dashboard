@@ -16,6 +16,7 @@ from financial_dashboard.db import (
     Account,
     Card,
     PaymentStatus,
+    SmsMessage,
     StatementUpload,
     Transaction,
 )
@@ -215,6 +216,18 @@ async def test_a_fold_states_what_the_statement_states(maker):
         alert.transaction_date = datetime.date(2026, 4, 6)
         recorded = await session.get(Transaction, 2)
         recorded.attachment_path = "receipt.jpg"
+        # A late SMS enriched the held row before the answer.
+        sms = SmsMessage(
+            bank="hdfc",
+            sender="AD-SAMPLE",
+            body="Synthetic card alert",
+            received_at=datetime.datetime(2026, 4, 7, 5, 0, tzinfo=datetime.UTC),
+            status="enriched",
+            transaction_id=2,
+        )
+        session.add(sms)
+        await session.flush()
+        recorded.sms_message_id = sms.id
         session.add(
             TelegramMessageContext(
                 chat_id=7,
@@ -360,14 +373,21 @@ async def test_a_fold_states_what_the_statement_states(maker):
         conversations = (await session.scalars(select(TelegramConversation))).all()
         link = await session.scalar(select(ReceivableLink.transaction_id))
         payable = await session.scalar(select(Receivable))
+        sms = await session.scalar(select(SmsMessage))
     assert (
         context.transaction_id,
         queued.transaction_id,
         link,
         row.attachment_path,
-    ) == (1, 1, 1, "receipt.jpg")
+        sms.transaction_id,
+        row.sms_message_id,
+    ) == (1, 1, 1, "receipt.jpg", 1, sms.id)
     # The folded amount pays the payable in full, so the merge settles it.
     assert payable.status == "settled"
+    # The statement links the survivor only.
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+    assert upload.imported_count == 1
     # A later "yes" must not apply an action that names the deleted id.
     assert [c.pending_confirmation_json for c in conversations] == [
         None,

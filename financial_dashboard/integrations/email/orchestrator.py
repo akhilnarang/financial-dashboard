@@ -194,17 +194,22 @@ async def poll_all(*, poll_lock: asyncio.Lock, poll_status: dict) -> dict:
                             "email": f"{email_idx}/{total_emails}",
                             "detail": f"Processing email {email_idx}/{total_emails} from {source_label}",
                         }
-                        await handle_polled_email(
-                            rule=rule,
-                            provider=source.provider,
-                            source_id=source_id,
-                            msg_id=msg_id,
-                            remote_id=remote_id,
-                            raw_bytes=raw_bytes,
-                            should_notify=should_notify,
-                            link_context=link_context,
-                            stats=stats,
-                        )
+                        try:
+                            await handle_polled_email(
+                                rule=rule,
+                                provider=source.provider,
+                                source_id=source_id,
+                                msg_id=msg_id,
+                                remote_id=remote_id,
+                                raw_bytes=raw_bytes,
+                                should_notify=should_notify,
+                                link_context=link_context,
+                                stats=stats,
+                            )
+                        except Exception:
+                            # An error fails only this email, not the poll.
+                            logger.exception("Email %s failed to process", msg_id)
+                            stats["failed"] += 1
 
                 if fetch_ok and backfill_ready_rule_ids:
                     async with async_session() as session:

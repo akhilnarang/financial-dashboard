@@ -196,35 +196,40 @@ async def test_cas_cooldown_stamped_only_on_fetch_success(
 ):
     """A transient fetch failure must not stamp cas_last_polled_at. Else one
     network blip locks CAS polling for 24h. A fetch that raises fails only
-    its source, and the poll still completes."""
+    its source, and an email that raises fails only itself. The poll still
+    completes."""
     engine, holder = new_test_engine()
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(orchestrator, "async_session", maker)
 
     async with maker() as s:
         src = await _source(s)
-        s.add(
-            FetchRule(
-                provider="gmail",
-                source_id=src.id,
-                sender=cas_emails.CAS_SENDERS[0].address,
-                bank="cas_nsdl",
-                email_kind=EmailKind.CAS_STATEMENT.value,
-                enabled=True,
-                auto_managed=True,
-            )
+        rule = FetchRule(
+            provider="gmail",
+            source_id=src.id,
+            sender=cas_emails.CAS_SENDERS[0].address,
+            bank="cas_nsdl",
+            email_kind=EmailKind.CAS_STATEMENT.value,
+            enabled=True,
+            auto_managed=True,
         )
+        s.add(rule)
         await s.commit()
         source_id = src.id
 
     _set_cas_cache(enabled=True, pan="ABCDE1234F")
     fake_provider = AsyncMock()
     # Shape: (results_by_rule, fetch_ok, backfill_ready_rule_ids).
-    fake_provider.fetch_source.return_value = ({}, fetch_ok, set())
+    emails = [("m-1", "r-1", b""), ("m-2", "r-2", b"")]
+    fake_provider.fetch_source.return_value = ({rule.id: emails}, fetch_ok, set())
     fake_provider.fetch_source.side_effect = fetch_error
+    handle = AsyncMock(side_effect=[RuntimeError("bad email"), None])
 
-    with patch.object(orchestrator, "get_provider", return_value=fake_provider):
-        await orchestrator.poll_all(
+    with (
+        patch.object(orchestrator, "get_provider", return_value=fake_provider),
+        patch.object(orchestrator, "handle_polled_email", handle),
+    ):
+        stats = await orchestrator.poll_all(
             poll_lock=asyncio.Lock(),
             poll_status={
                 "state": "idle",
@@ -241,6 +246,8 @@ async def test_cas_cooldown_stamped_only_on_fetch_success(
         assert (refreshed.cas_last_polled_at is not None) is fetch_ok
         if not fetch_ok:
             assert refreshed.last_error is not None
+    if fetch_error is None:
+        assert (handle.await_count, stats["failed"]) == (2, 1)
 
     await engine.dispose()
     holder.close()

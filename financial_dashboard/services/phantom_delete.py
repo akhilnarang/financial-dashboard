@@ -17,10 +17,8 @@ from financial_dashboard.schemas.transactions import (
     TransactionDeleteReport,
     TransactionDeleteResponse,
 )
-from financial_dashboard.services.duplicate_merge import (
-    BatchRefused,
-    move_references,
-)
+from financial_dashboard.services.duplicate_merge import BatchRefused
+from financial_dashboard.services.transaction_references import move_references
 from financial_dashboard.services.statement_previews import (
     STATEMENT_UPLOADS,
     StatementRef,

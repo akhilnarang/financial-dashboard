@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 
-from financial_dashboard.db import TelegramMessageContext
+from financial_dashboard.db import Account, Base, TelegramMessageContext, Transaction
 from financial_dashboard.services.sms_duplicate_resolution import (
     SmsDuplicateResolutionResult,
 )
@@ -230,6 +230,110 @@ async def test_send_disambiguation_prompt_builds_keyboard():
     assert any(d.startswith("cc_pay_pick:42:10") for d in cb_data)
     assert any(d.startswith("cc_pay_pick:42:20") for d in cb_data)
     assert any(d.startswith("cc_pay_pick:42:skip") for d in cb_data)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("chat_id", "pick", "linked", "email_type", "outcome"),
+    [
+        (12345, 1, None, None, "applied to account #1"),
+        (12345, 2, None, None, "that card was not offered"),
+        (12345, 4, None, None, "that card was not offered"),
+        (12345, 1, 3, None, "already linked to account #3"),
+        (12345, 1, None, "samplebank_upi_credit_alert", "not a card payment"),
+        (999, 1, None, None, None),
+    ],
+    ids=["offered", "other_bank", "not_a_card", "stale", "not_payment", "wrong_chat"],
+)
+async def test_cc_pay_pick_links_only_an_offered_card(
+    session, monkeypatch, chat_id, pick, linked, email_type, outcome
+):
+    session.add_all(
+        [
+            Account(id=1, bank="samplebank", label="Card A", type="credit_card"),
+            Account(id=2, bank="otherbank", label="Card B", type="credit_card"),
+            Account(id=3, bank="samplebank", label="Card C", type="credit_card"),
+            Account(id=4, bank="samplebank", label="Savings", type="savings"),
+            Transaction(
+                id=42,
+                bank="samplebank",
+                email_type=email_type or "samplebank_cc_payment_received_alert",
+                direction="credit",
+                amount=Decimal("2500"),
+                currency="INR",
+                account_id=linked,
+            ),
+        ]
+    )
+    await session.commit()
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+    payment_check = AsyncMock(return_value=True)
+    monkeypatch.setattr(telegram, "async_session", maker)
+    monkeypatch.setattr(telegram, "get_telegram_chat_id", lambda: 12345)
+    monkeypatch.setattr(
+        "financial_dashboard.services.reminders.check_payment_received",
+        payment_check,
+    )
+    query = MagicMock()
+    query.data = f"cc_pay_pick:42:{pick}"
+    query.message.chat.id = chat_id
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+
+    await _handle_callback(SimpleNamespace(callback_query=query), MagicMock())
+
+    session.expire_all()
+    txn = await session.get(Transaction, 42)
+    if outcome is None:
+        query.answer.assert_awaited_once_with("Unauthorized")
+        query.edit_message_text.assert_not_awaited()
+    else:
+        query.edit_message_text.assert_awaited_once_with(f"#42: {outcome}")
+    applied = outcome == "applied to account #1"
+    assert txn.account_id == (1 if applied else linked)
+    assert payment_check.await_count == applied
+
+
+@pytest.mark.anyio
+async def test_cc_pay_pick_double_tap_links_one_card(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'pick.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as seed:
+        seed.add_all(
+            [
+                Account(id=1, bank="samplebank", label="Card A", type="credit_card"),
+                Account(id=3, bank="samplebank", label="Card C", type="credit_card"),
+                Transaction(
+                    id=42,
+                    bank="samplebank",
+                    email_type="samplebank_cc_payment_received_alert",
+                    direction="credit",
+                    amount=Decimal("2500"),
+                    currency="INR",
+                ),
+            ]
+        )
+        await seed.commit()
+    payment_check = AsyncMock(return_value=True)
+    monkeypatch.setattr(telegram, "async_session", maker)
+    monkeypatch.setattr(
+        "financial_dashboard.services.reminders.check_payment_received",
+        payment_check,
+    )
+
+    outcomes = await asyncio.gather(
+        telegram._apply_cc_pay_pick(42, 1),
+        telegram._apply_cc_pay_pick(42, 3),
+        return_exceptions=True,
+    )
+
+    async with maker() as check:
+        linked = (await check.get(Transaction, 42)).account_id
+    await engine.dispose()
+    assert f"applied to account #{linked}" in outcomes
+    assert payment_check.await_count == 1
 
 
 @pytest.mark.anyio
