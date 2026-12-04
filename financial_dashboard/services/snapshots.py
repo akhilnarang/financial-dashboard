@@ -10,10 +10,11 @@ import datetime
 from decimal import Decimal
 from enum import StrEnum
 
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from financial_dashboard.db.models import BalanceSnapshot
+from financial_dashboard.db.models import BalanceSnapshot, StatementUpload
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind, SnapshotSource
 
 
@@ -112,10 +113,56 @@ async def emit_bank_snapshot(session: AsyncSession, upload) -> bool:
     return True
 
 
-async def emit_cc_snapshot(session: AsyncSession, upload) -> bool:
+async def emit_cc_snapshot(session: AsyncSession, upload: StatementUpload) -> bool:
+    """Refresh the card liability snapshot of the account of ``upload``.
+
+    Net worth reads the newest snapshot of the account. Thus only the active
+    statement writes one, whichever statement of the account changed.
+
+    Args:
+        session: The session that holds ``upload``.
+        upload: A card statement that the caller added or changed.
+
+    Returns:
+        True when the active statement wrote a snapshot.
+    """
+    await session.flush()
+    return await refresh_cc_snapshot(session, upload.account_id)
+
+
+async def refresh_cc_snapshot(session: AsyncSession, account_id: int) -> bool:
+    """Write the card liability snapshot of the active statement of the account.
+
+    The snapshot is dated by the load date of the active statement. A snapshot
+    with a later date came from a statement that is not active, so it goes.
+    An account without an active statement keeps its snapshots.
+
+    Args:
+        session: A session with the statement changes flushed.
+        account_id: The card account to refresh.
+
+    Returns:
+        True when the active statement wrote a snapshot.
+    """
     from financial_dashboard.db.enums import PaymentStatus
     from financial_dashboard.services.statements.cc import parse_cc_amount
 
+    upload = await session.scalar(
+        select(StatementUpload).where(
+            StatementUpload.account_id == account_id,
+            StatementUpload.is_active.is_(True),
+        )
+    )
+    if upload is None:
+        return False
+    created_at = upload.created_at or datetime.datetime.now(datetime.UTC)
+    await session.execute(
+        delete(BalanceSnapshot).where(
+            BalanceSnapshot.account_id == account_id,
+            BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
+            BalanceSnapshot.as_of_date > created_at.date(),
+        )
+    )
     if not upload.total_amount_due:
         return False
     try:
@@ -130,12 +177,9 @@ async def emit_cc_snapshot(session: AsyncSession, upload) -> bool:
     else:
         value = max(amount_due - paid_amount, Decimal("0.00"))
 
-    # Statement generation date, not latest txn-in-statement (which read stale).
-    created_at = upload.created_at or datetime.datetime.now(datetime.UTC)
-
     await upsert_account_snapshot(
         session,
-        account_id=upload.account_id,
+        account_id=account_id,
         kind=SnapshotKind.liability,
         category=SnapshotCategory.cc_outstanding,
         as_of_date=created_at.date(),

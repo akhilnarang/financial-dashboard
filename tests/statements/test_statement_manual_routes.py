@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.db import (
+    BalanceSnapshot,
     BankStatementUpload,
     StatementUpload,
     Transaction,
@@ -352,6 +353,70 @@ async def test_mark_unpaid_preserves_partial(maker):
         assert upload.payment_status == PaymentStatus.PARTIALLY_PAID
         assert upload.payment_paid_amount == Decimal("2000.00")
         assert upload.payment_paid_at is None
+
+
+@pytest.mark.anyio
+async def test_delete_duplicate_statement_restores_active_liability(
+    maker, statements_dir
+):
+    """A re-sent copy of a bill loads later and becomes active. Deleting it
+    drops its snapshot, and the original bill writes the card liability."""
+    acc_id = await h.add_cc_account(maker)
+    pdf_path = statements_dir / "copy.pdf"
+    pdf_path.write_bytes(b"%PDF fake")
+    async with maker() as session:
+        session.add_all(
+            [
+                StatementUpload(
+                    account_id=acc_id,
+                    bank="hdfc",
+                    filename="cc.pdf",
+                    file_path="",
+                    status="imported",
+                    due_date="15/07/2026",
+                    total_amount_due="5,000.00",
+                    payment_paid_amount=Decimal("2000.00"),
+                    created_at=datetime.datetime(2026, 7, 1, tzinfo=datetime.UTC),
+                ),
+                StatementUpload(
+                    account_id=acc_id,
+                    bank="hdfc",
+                    filename="copy.pdf",
+                    file_path=str(pdf_path),
+                    status="imported",
+                    due_date="15/07/2026",
+                    total_amount_due="5,000.00",
+                    created_at=datetime.datetime(2026, 7, 3, tzinfo=datetime.UTC),
+                ),
+            ]
+        )
+        await session.flush()
+        for day in (1, 3):
+            session.add(
+                BalanceSnapshot(
+                    account_id=acc_id,
+                    kind="liability",
+                    category="cc_outstanding",
+                    as_of_date=datetime.date(2026, 7, day),
+                    value=Decimal("5000.00"),
+                    source="cc_statement",
+                )
+            )
+        await session.commit()
+        copy_id = max((await session.scalars(select(StatementUpload.id))).all())
+
+    async with AsyncClient(
+        transport=ASGITransport(app=_build_app(maker)), base_url="http://test"
+    ) as client:
+        resp = await client.post(f"/statements/{copy_id}/delete")
+    assert resp.status_code == 303
+
+    async with maker() as session:
+        snapshots = (await session.scalars(select(BalanceSnapshot))).all()
+        assert [(s.as_of_date, s.value) for s in snapshots] == [
+            (datetime.date(2026, 7, 1), Decimal("3000.00"))
+        ]
+    assert not pdf_path.exists()
 
 
 @pytest.mark.anyio

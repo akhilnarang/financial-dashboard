@@ -21,7 +21,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
@@ -30,12 +30,14 @@ from financial_dashboard.core.deps import get_session
 from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     Account,
+    BalanceSnapshot,
     BankStatementUpload,
     Email,
     EmailSource,
     FetchRule,
     PaymentStatus,
     SmsMessage,
+    SnapshotCategory,
     StatementUpload,
     Transaction,
 )
@@ -55,7 +57,7 @@ from financial_dashboard.services.reminders import (
 )
 from financial_dashboard.services.settings import get_telegram_chat_id
 from financial_dashboard.services.statement_payments import build_payments_view
-from financial_dashboard.services.snapshots import emit_cc_snapshot
+from financial_dashboard.services.snapshots import emit_cc_snapshot, refresh_cc_snapshot
 from financial_dashboard.services.statements.bank import process_bank_statement_email
 from financial_dashboard.services.statement_settlement import (
     ask_about_held_rows,
@@ -475,9 +477,20 @@ async def statement_delete(
         .where(Transaction.statement_upload_id == upload_id)
         .values(statement_upload_id=None)
     )
-    _unlink_statement_file(upload.file_path)
+    file_path = upload.file_path
+    if upload.created_at is not None:
+        await session.execute(
+            delete(BalanceSnapshot).where(
+                BalanceSnapshot.account_id == upload.account_id,
+                BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
+                BalanceSnapshot.as_of_date == upload.created_at.date(),
+            )
+        )
     await session.delete(upload)
+    await session.flush()
+    await refresh_cc_snapshot(session, upload.account_id)
     await session.commit()
+    _unlink_statement_file(file_path)
 
     return RedirectResponse(url="/statements", status_code=303)
 

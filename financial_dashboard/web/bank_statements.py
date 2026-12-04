@@ -139,8 +139,9 @@ async def bank_statement_delete(
         .where(Transaction.bank_statement_upload_id == upload_id)
         .values(bank_statement_upload_id=None)
     )
-    _unlink_statement_file(upload.file_path)
+    file_path = upload.file_path
     await session.delete(upload)
     await session.commit()
+    _unlink_statement_file(file_path)
 
     return RedirectResponse(url="/statements", status_code=303)
