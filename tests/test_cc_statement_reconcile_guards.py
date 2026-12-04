@@ -82,6 +82,7 @@ def _stmt_txn(
     narration: str,
     direction: Literal["debit", "credit"] = "debit",
     person: str | None = None,
+    counterparty: str | None = None,
 ) -> CcTransaction:
     return CcTransaction(
         date=date,
@@ -90,6 +91,7 @@ def _stmt_txn(
         card_number=CARD_NUMBER,
         person=person,
         transaction_type=direction,
+        counterparty=counterparty,
     )
 
 
@@ -1739,6 +1741,48 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
         [alert_id, mail_id, manual_id, matched_manual_id] + [txn.id for txn in imported]
     )
     assert again["missing"] == []
+
+
+@pytest.mark.anyio
+async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
+    session_factory,
+):
+    """A statement line with a parsed counterparty names the row by it.
+
+    The matched cut alert name takes the counterparty, not the narration with
+    its rail prefix. The imported line takes the counterparty and keeps the
+    raw narration.
+    """
+    await _seed_account(session_factory)
+    alert_id = await _seed_txn(session_factory, counterparty="SAMPLE STO")
+    parsed = _parsed(
+        [
+            _stmt_txn(
+                date="07/04/2026",
+                amount="450.00",
+                narration="UPI-SAMPLE STORE",
+                counterparty="SAMPLE STORE",
+            ),
+            _stmt_txn(
+                date="07/04/2026",
+                amount="999.00",
+                narration="SAMPLESHOP 356",
+                counterparty="SAMPLESHOP",
+            ),
+        ]
+    )
+
+    recon = await _reconcile(session_factory, parsed)
+    await enrich_matched_transactions(recon)
+    imported, _rows = await _import(session_factory, parsed, recon)
+
+    async with session_factory() as session:
+        alert = await session.get(Transaction, alert_id)
+        assert alert is not None
+        assert alert.counterparty == "SAMPLE STORE"
+    assert [(t.counterparty, t.raw_description) for t in imported] == [
+        ("SAMPLESHOP", "SAMPLESHOP 356")
+    ]
 
 
 @pytest.mark.anyio

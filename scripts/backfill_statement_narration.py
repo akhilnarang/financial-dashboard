@@ -74,12 +74,12 @@ async def backfill_narrations(
                 or str(txn.transaction_date) != entry.get("db_date")
             ):
                 continue
-            narration = (entry.get("narration") or "").strip()
-            if not takes_narration(txn, narration) or txn.counterparty == narration:
+            name = (entry.get("counterparty") or entry.get("narration") or "").strip()
+            if not takes_narration(txn, name) or txn.counterparty == name:
                 continue
             old = changes[txn_id].old if txn_id in changes else txn.counterparty
-            changes[txn_id] = NarrationChange(txn_id, upload.id, old, narration)
-            txn.counterparty = narration
+            changes[txn_id] = NarrationChange(txn_id, upload.id, old, name)
+            txn.counterparty = name
             txn.counterparty_source = "bank"
             await requeue_after_enrichment(session, txn)
     if apply:

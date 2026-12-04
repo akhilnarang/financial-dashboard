@@ -1197,6 +1197,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1240,6 +1241,7 @@ def reconcile_statement(
                         "amount": txn.amount,
                         "direction": direction,
                         "narration": txn.narration,
+                        "counterparty": txn.counterparty,
                         "card_number": txn.card_number,
                         "person": txn.person,
                         "db_txn_id": db_txn.id,
@@ -1275,6 +1277,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1368,6 +1371,7 @@ def reconcile_statement(
                 "amount": entry["amount"],
                 "direction": entry["direction"],
                 "narration": entry["narration"],
+                "counterparty": entry["counterparty"],
                 "card_number": entry["card_number"],
                 "person": entry["person"],
                 "imported": False,
@@ -1618,9 +1622,9 @@ async def enrich_matched_transactions(recon: dict) -> int:
                 continue
 
             converted = _take_statement_rupees(txn, entry)
-            narration = (entry.get("narration") or "").strip()
-            if named := takes_narration(txn, narration):
-                txn.counterparty = narration
+            name = (entry.get("counterparty") or entry.get("narration") or "").strip()
+            if named := takes_narration(txn, name):
+                txn.counterparty = name
                 txn.counterparty_source = "bank"
             holder = await statement_card_holder(
                 session, txn.account_id, entry.get("person")
@@ -1864,7 +1868,7 @@ async def import_missing_cc_txns(
             amount=amount,
             currency="INR",
             transaction_date=txn_date,
-            counterparty=entry.get("narration"),
+            counterparty=entry.get("counterparty") or entry.get("narration"),
             card_mask=await resolve_cc_card_mask(
                 session, account, entry.get("card_number")
             ),
@@ -2049,7 +2053,8 @@ async def process_cc_statement_email_summary(
     Returns:
         ``{"statement_upload_id": int, "summary_only": True}`` on success, or
         ``None`` when the summary was refused. Refusal happens for any of:
-        missing ``total_amount_due``/``due_date`` on the parsed summary, no
+        missing ``total_amount_due``, a missing ``due_date`` with a non-zero
+        total, no
         active credit_card ``Account`` for ``bank``, or an ambiguous match
         across multiple accounts. Each refusal is logged at INFO or WARNING.
     """
@@ -2063,8 +2068,11 @@ async def process_cc_statement_email_summary(
     # parsers that only extract subsets), but persisting a summary row
     # without ``total_amount_due`` + ``due_date`` would create a phantom
     # entry that the dashboard/reminder pipeline can't act on and that
-    # the user can't fix via reprocess.
-    if summary.total_amount_due is None or summary.due_date is None:
+    # the user can't fix via reprocess. A zero total needs no due date:
+    # there is nothing to pay.
+    if summary.total_amount_due is None or (
+        summary.due_date is None and summary.total_amount_due.amount != 0
+    ):
         logger.info(
             "incomplete statement summary for bank=%s "
             "(has_total=%s has_due_date=%s); refusing to persist",

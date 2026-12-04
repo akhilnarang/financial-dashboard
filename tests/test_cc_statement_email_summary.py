@@ -132,6 +132,25 @@ async def test_summary_refuses_when_required_field_missing(session_factory, miss
 
 
 @pytest.mark.anyio
+async def test_summary_without_due_date_persists_when_nothing_is_due(session_factory):
+    """A statement with nothing due shows no due date. It is a real statement,
+    so the row is stored with a zero total."""
+    await _add_cc_account(session_factory)
+    summary = _default_summary()
+    summary.total_amount_due = Money(amount=Decimal("0.00"))
+    summary.due_date = None
+
+    result = await cc_module.process_cc_statement_email_summary(
+        "onecard", _parsed_with(summary), email_id=None
+    )
+
+    assert result is not None
+    async with session_factory() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert [(r.total_amount_due, r.due_date) for r in rows] == [("0.00", None)]
+
+
+@pytest.mark.anyio
 async def test_summary_refuses_to_autopick_with_multiple_accounts_no_card_mask(
     session_factory,
 ):
