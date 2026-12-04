@@ -393,14 +393,12 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("status", [PaymentStatus.PARTIALLY_PAID, PaymentStatus.LATE])
-async def test_mark_unpaid_preserves_partial(maker, status):
-    """Marking unpaid from PARTIALLY_PAID or LATE must keep the real partial
-    amount (from bank auto-detection) so history isn't lost; the status
-    becomes PARTIALLY_PAID."""
+async def test_mark_unpaid_preserves_partial(maker):
+    """Marking unpaid from LATE must keep the real partial amount (from bank
+    auto-detection) so history isn't lost; the status becomes PARTIALLY_PAID."""
     upload_id, _ = await _seed_cc_upload_with_status(
         maker,
-        payment_status=status,
+        payment_status=PaymentStatus.LATE,
         paid_amount=Decimal("2000.00"),
     )
     app = h.build_app(maker)

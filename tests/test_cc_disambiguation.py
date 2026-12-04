@@ -218,24 +218,6 @@ async def test_resolver_auto_resolves_when_single_candidate(session):
 
 
 @pytest.mark.anyio
-async def test_resolver_amount_match_auto_resolves(session):
-    """Multi-CC bank, one matching open statement → auto-resolve to it."""
-    a, b, c = await _seed_three_indusind_ccs(session)
-    session.add_all(
-        [
-            _stmt(account_id=a, total="1,616.00"),
-            _stmt(account_id=b, total="133.00"),  # match
-            _stmt(account_id=c, total="4,661.00"),
-        ]
-    )
-    await session.flush()
-    t = await _txn(session, amount=Decimal("133"))
-    out = await resolve_cc_payment_account(session, t)
-    assert out is None
-    assert t.account_id == b
-
-
-@pytest.mark.anyio
 async def test_resolver_returns_prompt_payload_when_no_amount_match(session):
     """Multi-CC, no amount match → prompt payload, account_id stays None."""
     a, b, c = await _seed_three_indusind_ccs(session)

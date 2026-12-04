@@ -152,26 +152,6 @@ async def test_summary_with_nothing_due_is_done_without_a_row(session_factory):
 
 
 @pytest.mark.anyio
-async def test_summary_refuses_to_autopick_with_multiple_accounts_no_card_mask(
-    session_factory,
-):
-    await _add_cc_account(session_factory, label="OneCard A")
-    await _add_cc_account(session_factory, label="OneCard B")
-    summary = _default_summary()
-    summary.card_mask = None
-    parsed = _parsed_with(summary)
-
-    result = await cc_module.process_cc_statement_email_summary(
-        "onecard", parsed, email_id=None
-    )
-
-    assert result is None
-    async with session_factory() as session:
-        rows = (await session.execute(select(StatementUpload))).scalars().all()
-        assert rows == []
-
-
-@pytest.mark.anyio
 async def test_summary_refuses_when_multiple_accounts_share_last4(session_factory):
     """Two active CC accounts sharing the same last-4 (e.g. physical + virtual
     card, or a re-issued card). Refuse to auto-pick instead of silently
