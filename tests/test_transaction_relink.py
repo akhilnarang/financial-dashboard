@@ -44,7 +44,7 @@ async def session_maker(monkeypatch):
 
 def _build_test_app(maker):
     app = FastAPI()
-    app.include_router(get_api_router(paisa_enabled=True))
+    app.include_router(get_api_router())
 
     async def _override():
         async with maker() as s:

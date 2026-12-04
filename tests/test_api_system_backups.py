@@ -38,7 +38,7 @@ async def _api_client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
         yield session
 
     app.dependency_overrides[get_session] = override_session
-    app.include_router(get_api_router(paisa_enabled=True))
+    app.include_router(get_api_router())
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:

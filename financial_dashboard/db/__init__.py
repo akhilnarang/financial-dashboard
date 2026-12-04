@@ -32,8 +32,6 @@ from financial_dashboard.db.models import (
     Email,
     EmailSource,
     EnrollmentCode,
-    ExtensionRun,
-    ExtensionSyncState,
     FetchRule,
     InvestmentLot,
     ManualItem,
@@ -81,24 +79,6 @@ def _set_sqlite_pragmas(dbapi_connection, connection_record) -> None:
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
-# Commit-aware wake hook for in-process coordinators (Paisa). This is a pure
-# latency optimization: a registered wake signal fires on every committed
-# session so a coordinator reacts to a committed change sooner than its 2s
-# poll. It never gates the coordinator and never fails a commit. Registered on
-# the sync ``Session`` class — the class that backs ``AsyncSession`` — so it
-# fires for both sync and async commits app-wide. The import is deferred to the
-# handler body to avoid a db <-> services.paisa import cycle at module-eval
-# time (at commit time the package graph is fully initialized). When no
-# coordinator is registered the fire iterates an empty list — a no-op.
-@event.listens_for(_Session, "after_commit")
-def _signal_commit_wake(session) -> None:  # noqa: ANN001
-    if not settings.paisa_enabled:
-        return
-    from financial_dashboard.services.paisa.wakeup import _fire_commit_wake
-
-    _fire_commit_wake()
-
-
 @event.listens_for(_Session, "after_flush")
 def _refresh_active_statements(
     session: _Session, flush_context: UOWTransaction
@@ -122,7 +102,7 @@ def _refresh_active_statements(
 
 
 async def init_db() -> None:
-    await _init_db(engine, paisa_enabled=settings.paisa_enabled)
+    await _init_db(engine)
 
 
 __all__ = [
@@ -141,8 +121,6 @@ __all__ = [
     "EmailKind",
     "EmailSource",
     "EnrollmentCode",
-    "ExtensionRun",
-    "ExtensionSyncState",
     "FetchRule",
     "InvestmentLot",
     "ManualCategory",

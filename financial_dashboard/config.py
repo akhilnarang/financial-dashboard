@@ -34,11 +34,6 @@ class Settings(BaseSettings):
     # transaction are always relative to this root.
     transaction_attachment_root: str = "./data/transaction_attachments"
 
-    # Deployment-level opt-in for the optional Paisa integration. When false,
-    # Paisa is not registered, routed, or started and its SQLite dirty-tracking
-    # triggers are absent. Changing this requires an application restart.
-    paisa_enabled: bool = False
-
     email_source_master_key: str = ""  # Fernet key for encrypting credentials
 
     # Optional .env fallback for the categorization Gemini key. The DB setting
@@ -60,13 +55,19 @@ class Settings(BaseSettings):
     auth_username: str = ""
     auth_password: str = ""
     mcp_token: str = ""
+    paisa_enabled: bool = False
 
     @property
     def removed_keys_set(self) -> list[str]:
         """Return the names of the removed settings that the .env still sets."""
         return [
             name.upper()
-            for name in ("auth_username", "auth_password", "mcp_token")
+            for name in (
+                "auth_username",
+                "auth_password",
+                "mcp_token",
+                "paisa_enabled",
+            )
             if getattr(self, name)
         ]
 

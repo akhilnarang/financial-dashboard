@@ -107,10 +107,6 @@ class SynthTransaction(NamedTuple):
     #: When two records (email + SMS) describe the same event, both carry the
     #: same ``dedup_group`` so a test can confirm the loader merged them.
     dedup_group: str | None
-    #: Ledger projection hint: the dashboard account name this row maps to.
-    ledger_account: str | None
-    #: Ledger projection hint: the income/expense counterpart account.
-    ledger_counterpart: str | None
     #: Optional manual-review status stamped on a few rows so the review queue
     #: surface has non-empty states (``reviewed`` / ``flagged``). ``None`` everywhere
     #: else so the bulk of the corpus is uncategorized-by-review.
@@ -193,17 +189,6 @@ class SynthStatementUpload(NamedTuple):
     password_hint: str | None = None
 
 
-class SynthFxRate(NamedTuple):
-    """One historical FX quote: ``rate`` INR per 1 unit of ``currency``, effective
-    as of ``date``. Mirrors ``services.paisa.config.FxRate`` so a projection
-    integration test can build a ``PaisaProjectionConfig.fx_rates`` map straight
-    from the scenario without re-deriving it. Pure data — no production import."""
-
-    date: _dt.date
-    currency: str
-    rate: Decimal
-
-
 class SynthAccountSnapshot(NamedTuple):
     """A realistic opening/current balance snapshot for an active account,
     derived from the scenario's tracked running balance (not a hardcoded patch).
@@ -263,10 +248,6 @@ class Scenario(NamedTuple):
     manual_items: tuple[SynthManualItem, ...]
     cas_uploads: tuple[SynthCasUpload, ...]
     statement_uploads: tuple[SynthStatementUpload, ...]
-    #: Historical FX rates the projection's ``priced`` non-INR policy consumes.
-    #: NOT a DB table — deliberately excluded from :meth:`counts` so the count
-    #: dict stays aligned 1:1 with the loader's per-table DB counts.
-    fx_rates: tuple[SynthFxRate, ...] = ()
     #: Expected number of ``investment_lots`` rows the loader will persist from
     #: the CAS uploads (one per complete MF acquisition fact, via the real
     #: ``ingest_cas_payload`` → ``create_investment_lots`` path). Computed by the
@@ -302,18 +283,6 @@ class Scenario(NamedTuple):
             "cas_uploads": len(self.cas_uploads),
             "statement_uploads": len(self.statement_uploads),
             "investment_lots": self.investment_lots,
-            # The loader never runs an extension operation, so no ExtensionRun
-            # rows exist after a load. Pinning zero lets manifest verify catch a
-            # regression that accidentally records extension runs at load time.
-            "extension_runs": 0,
-            # The loader seeds exactly one pristine Paisa sync-state singleton
-            # (mirrors production init_db's seed: desired_revision=1,
-            # applied_revision=0, force_reload=1, failure_count=0, every hash/
-            # retry/diagnosis/lease field NULL). Pinning one lets manifest verify
-            # catch a regression that drops the row or creates extras, and keeps
-            # the synthetic DB representative of a freshly-initialized production
-            # DB for downstream read paths.
-            "extension_sync_state": 1,
         }
 
 

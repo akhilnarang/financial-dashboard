@@ -24,16 +24,15 @@ from financial_dashboard.api import get_router as get_api_router
 from financial_dashboard.core.auth import SESSION_COOKIE, start_web_session
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.db.models import Account, Base
-from financial_dashboard.services.extensions import bootstrap_extensions
 from financial_dashboard.web import get_router
 
-collect_ignore_glob = ["test_paisa_*", "test_synth_*"]
+collect_ignore_glob = ["test_synth_*"]
 
 # Without a key, get_fernet makes an ephemeral one and warns.
 settings.email_source_master_key = Fernet.generate_key().decode()
 
 # Router trees are stateless. Build them once, not for each test.
-_API_ROUTER = get_api_router(paisa_enabled=True)
+_API_ROUTER = get_api_router()
 _WEB_ROUTER = get_router()
 
 STATIC_DIR = Path(financial_dashboard.__file__).resolve().parent / "static"
@@ -183,11 +182,6 @@ async def client(session):
     page loads would 404 here and a renamed or deleted module would still pass.
     """
     app = FastAPI()
-    app.state.extension_manager = bootstrap_extensions(
-        session_factory=async_sessionmaker(
-            session.bind, class_=AsyncSession, expire_on_commit=False
-        )
-    )
 
     async def _override_session():
         yield session

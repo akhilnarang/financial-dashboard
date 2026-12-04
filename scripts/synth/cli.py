@@ -2,14 +2,14 @@
 
 Commands
 --------
-* ``generate`` — build the deterministic scenario + offline Paisa corpus and
-  write them under ``data/synthetic/<profile>/`` with a checksummed manifest.
+* ``generate`` — build the deterministic scenario and write its manifest
+  under ``data/synthetic/<profile>/``.
   Never touches a database. Run this for stress without loading.
 * ``load`` — generate (if needed) and load the scenario into the synthetic
   SQLite DB via the two-lane loader. Default target is always under
   ``data/synthetic``.
-* ``verify`` — recompute artefact checksums and DB counts against the manifest
-  and report any tampering.
+* ``verify`` — recompute DB counts against the manifest and report any
+  tampering.
 * ``reset`` — delete the synthetic DB. Requires ``--reset`` AND
   ``--confirm-reset yes-delete-the-synthetic-db``. Never targets production.
 """
@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 
 from scripts.synth import constants as C
-from scripts.synth.backends import BACKEND_IDS, build_backend_corpora
 from scripts.synth.identity import fingerprint_brief
 from scripts.synth.loader import count_rows, drop_synthetic_db, load_scenario
 from scripts.synth.manifest import (
@@ -33,7 +32,6 @@ from scripts.synth.manifest import (
     verify_manifest,
     write_manifest,
 )
-from scripts.synth.paisa import build_corpus
 from scripts.synth.safety import (
     UnsafeTargetError,
     assert_synthetic_db_path,
@@ -74,25 +72,10 @@ async def cmd_generate(args: argparse.Namespace) -> int:
     out_dir = _profile_dir(args.root, args.profile)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    corpus = build_corpus(scenario)
-    for name, data in corpus.artefacts.items():
-        (out_dir / name).write_bytes(data)
-
-    # Backend-specific projection corpora (ledger/hledger/beancount), rendered
-    # by the production renderer. Capped so even a stress profile stays
-    # hand-reviewable; tracked in the same manifest so ``verify`` covers them.
-    backend_corpus = build_backend_corpora(scenario, backends=BACKEND_IDS)
-    for name, data in backend_corpus.artefacts.items():
-        (out_dir / name).write_bytes(data)
-
-    all_artefacts = {**corpus.artefacts, **backend_corpus.artefacts}
     invariants: dict[str, object] = {
-        "journal_balanced": True,
         "all_amounts_decimal": True,
         "stable_ids": True,
         "bulk_txn_id_base": C.BULK_TXN_ID_BASE,
-        "backend_corpora": list(BACKEND_IDS),
-        "fx_rate_count": len(scenario.fx_rates),
         # The scenario fingerprint lets the loader detect a shape change when
         # loading over an existing synthetic DB (see scripts.synth.identity).
         "scenario_fingerprint": fingerprint_brief(scenario),
@@ -100,7 +83,6 @@ async def cmd_generate(args: argparse.Namespace) -> int:
     manifest = build_manifest(
         scenario_counts=scenario.counts(),
         invariants=invariants,
-        artefacts=all_artefacts,
         seed=args.seed,
         as_of=as_of,
         profile=args.profile,
@@ -109,16 +91,12 @@ async def cmd_generate(args: argparse.Namespace) -> int:
     write_manifest(manifest, out_dir)
 
     logger.info(
-        "generated profile=%s seed=%s as_of=%s -> %s (%d txns, %d ledger entries, "
-        "%d backend corpora: %s)",
+        "generated profile=%s seed=%s as_of=%s -> %s (%d txns)",
         args.profile,
         args.seed,
         as_of,
         out_dir,
         len(scenario.transactions),
-        corpus.entries,
-        len(backend_corpus.backends),
-        ",".join(backend_corpus.backends),
     )
     return 0
 
@@ -165,7 +143,7 @@ async def cmd_verify(args: argparse.Namespace) -> int:
     if db_counts is not None:
         logger.info("db_counts=%s", json.dumps(db_counts, sort_keys=True))
     else:
-        logger.info("no synthetic DB present; verified artefact checksums only")
+        logger.info("no synthetic DB present; verified the manifest only")
     return 0
 
 
@@ -201,9 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    gen = sub.add_parser(
-        "generate", help="write the scenario + Paisa corpus + manifest"
-    )
+    gen = sub.add_parser("generate", help="write the scenario manifest")
     _add_common(gen)
     gen.set_defaults(func=cmd_generate)
 

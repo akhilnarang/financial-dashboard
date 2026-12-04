@@ -3,7 +3,6 @@
 Public surface:
 
 * :func:`build_scenario` — pure, deterministic scenario-graph generator.
-* :func:`build_corpus` — pure, offline Paisa 0.7.4 corpus generator.
 * :func:`load_scenario` — two-lane (fidelity + bulk) loader into a dedicated
   synthetic SQLite DB.
 * :func:`run_cli` — the ``uv run python -m scripts.synth`` entrypoint.
@@ -17,11 +16,10 @@ from scripts.synth.constants import (
     DEFAULT_SYNTHETIC_ROOT,
     GENERATOR_VERSION,
     INVALID_CURRENCY_TOKEN,
-    PROJECTION_CUTOVER,
+    OPENING_SNAPSHOT_DATE,
     RESET_CONFIRMATION_FLAG,
     SCHEMA_VERSION,
 )
-from scripts.synth.backends import build_backend_corpora
 from scripts.synth.identity import (
     fingerprint_brief,
     load_identity,
@@ -34,7 +32,6 @@ from scripts.synth.manifest import (
     verify_manifest,
     write_manifest,
 )
-from scripts.synth.paisa import build_corpus
 from scripts.synth.scenario import PROFILES, build_scenario
 
 __all__ = [
@@ -44,11 +41,9 @@ __all__ = [
     "GENERATOR_VERSION",
     "INVALID_CURRENCY_TOKEN",
     "PROFILES",
-    "PROJECTION_CUTOVER",
+    "OPENING_SNAPSHOT_DATE",
     "RESET_CONFIRMATION_FLAG",
     "SCHEMA_VERSION",
-    "build_backend_corpora",
-    "build_corpus",
     "build_manifest",
     "build_scenario",
     "fingerprint_brief",

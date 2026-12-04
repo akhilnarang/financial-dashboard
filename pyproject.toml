@@ -51,7 +51,6 @@ cc-parser = { git = "https://github.com/akhilnarang/cc-parser" }
 
 [dependency-groups]
 dev = [
-    "beancount>=3.2.3",
     "pytest>=9.0,<10",
     "pytest-anyio>=0.0.0",
     "pytest-xdist>=3.8,<4",

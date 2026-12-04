@@ -312,7 +312,7 @@ def build_app(maker):
     """App with the HTML and JSON routers on sessions from ``maker``."""
     app = FastAPI()
     app.include_router(get_router())
-    app.include_router(get_api_router(paisa_enabled=False))
+    app.include_router(get_api_router())
 
     async def _override():
         async with maker() as s:

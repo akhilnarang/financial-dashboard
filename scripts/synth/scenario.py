@@ -39,7 +39,6 @@ from scripts.synth.models import (
     SynthEmail,
     SynthEmailSource,
     SynthFetchRule,
-    SynthFxRate,
     SynthManualItem,
     SynthOrphanEmail,
     SynthSms,
@@ -208,7 +207,6 @@ def build_scenario(
     sources = _build_email_sources()
     rules = _build_fetch_rules(sources)
     manual = _build_manual_items(rng, as_of)
-    fx_rates = _build_fx_rates(as_of)
     cas = _build_cas_uploads(rng, as_of)
 
     # --- Transaction volume (the bulk of the graph) ---
@@ -240,7 +238,6 @@ def build_scenario(
         manual_items=tuple(manual),
         cas_uploads=tuple(cas),
         statement_uploads=tuple(statements),
-        fx_rates=tuple(fx_rates),
         investment_lots=_expected_investment_lots(cas),
         account_snapshots=tuple(snapshots),
         orphan_emails=tuple(orphan_emails),
@@ -313,7 +310,7 @@ def _build_cards(rng: random.Random, accounts: list[SynthAccount]) -> list[Synth
         )
         pk += 1
     # An add-on card on the primary credit-card account (a second mask on the
-    # same liability), so the linker + projection exercise the add-on shape.
+    # same liability), so the linker exercises the add-on shape.
     primary_cc_acct = next(a for a in accounts if a.label == "HDFC Millennia CC")
     out.append(
         SynthCard(
@@ -434,52 +431,6 @@ def _build_manual_items(
     return out
 
 
-def _build_fx_rates(as_of: datetime.date) -> list[SynthFxRate]:
-    """Deterministic historical FX rates (INR per unit), anchored to ``as_of``.
-
-    The set is deliberately shaped so the projection's ``priced`` policy has both
-    covered and uncovered cases:
-
-    * USD carries several rates spanning the scenario window, so a USD txn dated
-      inside it is covered and a backdated USD txn (before the first rate) is
-      ``missing_fx_rate``.
-    * EUR carries one early rate (covered).
-    * GBP has no rate at all, so any GBP txn is ``missing_fx_rate``.
-
-    Rates are quantized to 4 dp to mirror ``config._parse_fx_rates`` and keep the
-    rendered price directive byte-stable.
-    """
-    q4 = Decimal("0.0001")
-
-    def rate(value: str) -> Decimal:
-        return (Decimal(value)).quantize(q4)
-
-    # Dates relative to as_of so the scenario stays anchored regardless of the
-    # chosen as_of (the contract probe / tests pin --now to the scenario as_of).
-    return [
-        SynthFxRate(
-            date=as_of - datetime.timedelta(days=192),
-            currency="USD",
-            rate=rate("83.1000"),
-        ),
-        SynthFxRate(
-            date=as_of - datetime.timedelta(days=66),
-            currency="USD",
-            rate=rate("84.2000"),
-        ),
-        SynthFxRate(
-            date=as_of - datetime.timedelta(days=5),
-            currency="USD",
-            rate=rate("85.5000"),
-        ),
-        SynthFxRate(
-            date=as_of - datetime.timedelta(days=192),
-            currency="EUR",
-            rate=rate("90.0000"),
-        ),
-    ]
-
-
 def _expected_investment_lots(cas_uploads: list[SynthCasUpload]) -> int:
     """Number of ``investment_lots`` rows the loader will persist for these CAS
     uploads.
@@ -576,19 +527,15 @@ def _build_cas_uploads(
     # MF + demat transaction facts attached to the NSDL upload. Only the first
     # is a *complete* acquisition fact (units+nav+amount+date+isin, mutually
     # consistent) — the one CAS fact shape the investment service turns into an
-    # InvestmentLot. The rest are deliberately incomplete so the loader + the
-    # projection's excluded-reason diagnostic exercise every exclusion path:
+    # InvestmentLot. The rest are deliberately incomplete so the loader
+    # exercises every exclusion path:
     #
     # * demat movement → ``not_mutual_fund`` (CAS carries no cost for demat)
     # * MF redemption  → ``disposal_transaction`` (a disposal, not acquisition)
     # * MF purchase missing nav → ``missing_lot_facts``
     #
-    # The complete-lot instrument (INE000A01020) carries NO redemption: the
-    # projection conservatively suppresses every instrument whose preserved CAS
-    # facts contain a free-standing disposal, so tying a redemption to the same
-    # ISIN would suppress the lot and yield ``investment_lot_count=0``. The
-    # disposal lives on its own instrument (INE000A01045) so the complete lot
-    # is emitted while the disposal scenario is still exercised.
+    # The disposal lives on its own instrument (INE000A01045), apart from the
+    # complete lot (INE000A01020).
     #
     # Acquisition dates are anchored relative to as_of (inside the statement
     # window) so they stay deterministic and scenario-anchored.
@@ -995,15 +942,11 @@ def _balance_at_cutover(
     txns: list[SynthTransaction],
     cutover: datetime.date,
 ) -> Decimal:
-    """Replay a single account's INR-trackable transactions dated on/before the
-    cutover to derive its truthful balance at the cutover.
+    """Replay a single account's INR transactions dated on/before the cutover
+    to derive its balance at the cutover.
 
-    This is the value the projection strikes as the opening balance, so that
-    ``opening + Σ(post-cutover emitted postings)`` equals the tracked running
-    balance at every point (which the realism invariant keeps >= 0). Only INR
-    (or NULL-currency) rows are folded in: foreign-currency rows post to a
-    separate commodity and the projection skips invalid-currency rows, so
-    neither belongs in the INR opening.
+    Only INR (or NULL-currency) rows are folded in. A foreign-currency row
+    does not belong in an INR balance.
 
     * Bank (asset): start from ``bank_opening``; credits add, debits subtract.
     * Credit-card (liability): start from 0; debits (purchases) add to what is
@@ -1078,17 +1021,10 @@ def _build_account_snapshots(
                 )
             )
 
-    # Truthful opening-balance snapshots at the documented projection cutover
-    # (``PROJECTION_CUTOVER``), one per active asset/liability account. The
-    # value is replayed from the scenario's tracked balances (every INR
-    # transaction on the account dated on/before the cutover), so a projection
-    # run with ``cutover_date = PROJECTION_CUTOVER`` opens each account at its
-    # real point-in-time balance and the post-cutover running balance never
-    # goes negative. Dated one day before the cutover so the projection's
-    # ``as_of_date <= cutover`` lookup finds it and the cutover day's own
-    # transactions are folded into the opening (the projection emits only
-    # strictly-post-cutover rows).
-    cutover_open_date = C.PROJECTION_CUTOVER - datetime.timedelta(days=1)
+    # Point-in-time balance snapshots at ``OPENING_SNAPSHOT_DATE``, one per
+    # active asset/liability account. The value is replayed from the scenario's
+    # tracked balances, so each snapshot is the account's real balance then.
+    cutover_open_date = C.OPENING_SNAPSHOT_DATE - datetime.timedelta(days=1)
     for acct in accounts:
         if not acct.active:
             continue
@@ -1096,7 +1032,7 @@ def _build_account_snapshots(
         if acct.type != C.BANK_ACCOUNT and not is_cc:
             continue
         opening_value = _balance_at_cutover(
-            acct.pk, is_cc, bank_opening, txns, C.PROJECTION_CUTOVER
+            acct.pk, is_cc, bank_opening, txns, C.OPENING_SNAPSHOT_DATE
         )
         out.append(
             SynthAccountSnapshot(
@@ -1105,7 +1041,7 @@ def _build_account_snapshots(
                 opening=Decimal("0.00") if is_cc else bank_opening,
                 current=opening_value,
                 as_of=cutover_open_date,
-                note="projection_cutover_opening",
+                note="opening_snapshot",
             )
         )
 
@@ -1328,8 +1264,6 @@ def _build_transactions(
         balance: Decimal | None,
         currency: str = "INR",
         raw_description: str | None = None,
-        ledger_account: str | None,
-        ledger_counterpart: str | None,
         dedup_group: str | None = None,
         txn_time: datetime.time | None = None,
         review_status: str | None = None,
@@ -1384,8 +1318,6 @@ def _build_transactions(
                 email_pk=email_pk_for_txn,
                 sms_pk=None,
                 dedup_group=dedup_group,
-                ledger_account=ledger_account,
-                ledger_counterpart=ledger_counterpart,
                 review_status=review_status,
                 statement_upload_id=statement_upload_id,
                 bank_statement_upload_id=bank_statement_upload_id,
@@ -1417,8 +1349,6 @@ def _build_transactions(
             reference_number=txn_reference(stable_id("txn-salary", d.isoformat())),
             channel="neft",
             balance=bal,
-            ledger_account=f"Assets:Bank:{_ledger_leaf(salary_acct)}",
-            ledger_counterpart="Income:Salary",
         )
 
         # --- Interest (credit, monthly) — recurring savings interest. -------
@@ -1442,8 +1372,6 @@ def _build_transactions(
             reference_number=txn_reference(stable_id("txn-interest", d.isoformat())),
             channel="interest",
             balance=bal,
-            ledger_account=f"Assets:Bank:{_ledger_leaf(interest_acct)}",
-            ledger_counterpart="Income:Interest",
         )
 
         # --- Other / freelance income (credit, most months) ----------------
@@ -1471,8 +1399,6 @@ def _build_transactions(
                 ),
                 channel="neft",
                 balance=bal,
-                ledger_account=f"Assets:Bank:{_ledger_leaf(oinc_acct)}",
-                ledger_counterpart="Income:Other Income",
             )
 
         # --- Repayment / transfers-in (credit, monthly) --------------------
@@ -1498,8 +1424,6 @@ def _build_transactions(
             reference_number=txn_reference(stable_id("txn-repay", d.isoformat())),
             channel="neft",
             balance=bal,
-            ledger_account=f"Assets:Bank:{_ledger_leaf(rep_acct)}",
-            ledger_counterpart="Income:Repayment",
         )
 
         # --- Rent (debit, monthly, NACH → reference nullified) ---
@@ -1525,8 +1449,6 @@ def _build_transactions(
             reference_number=None,
             channel="nach",
             balance=bal,
-            ledger_account="Expenses:Rent",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(rent_acct)}",
         )
 
         # --- Utilities bill (paired email + SMS → dedup/merge case) ---
@@ -1570,8 +1492,6 @@ def _build_transactions(
                 email_pk=email_pk_util,
                 sms_pk=sms_pk_util,
                 dedup_group=group,
-                ledger_account="Expenses:Utilities",
-                ledger_counterpart=f"Assets:Bank:{_ledger_leaf(util_acct)}",
             )
         )
 
@@ -1598,15 +1518,11 @@ def _build_transactions(
             ),
             channel="pos",
             balance=None,
-            ledger_account=f"Expenses:{merch_cat.replace('_', ' ').title()}",
-            ledger_counterpart=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
         )
 
         # --- CC payment (debit from savings paying the CC) -----------------
-        # Carries an explicit ``card_id`` (the primary card's pk) so the
-        # projection's exact-match card resolution resolves it to the selected
-        # card liability (``card_payments_resolved``); the orphan CC payment
-        # edge below supplies the deliberately-unresolved counter-case.
+        # Carries an explicit ``card_id`` (the primary card's pk). The orphan
+        # CC payment edge below supplies the unresolved counter-case.
         pay = money(rng, 5_000_00, 15_000_00)
         pay_acct = salary_acct
         bal = apply_balance(pay_acct.pk, C.DIRECTION_DEBIT, pay)
@@ -1630,16 +1546,11 @@ def _build_transactions(
             reference_number=None,  # missing-ref case (resolution is by card_id)
             channel="upi",
             balance=bal,
-            ledger_account=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(pay_acct)}",
         )
 
         # --- Investment contribution (debit, monthly) ----------------------
         # A monthly SIP-style contribution sized so cumulative contributions
-        # always exceed the (smaller, later) investment-redemption edge. This
-        # keeps ``Assets:Investments:Unallocated`` non-negative chronologically
-        # in the projection — a redemption without preceding contributions
-        # would drive the Unallocated asset negative.
+        # always exceed the (smaller, later) investment-redemption edge.
         invest = money(rng, 20_00_000, 40_00_000)
         invest_acct = rng.choice(savings)
         bal = apply_balance(invest_acct.pk, C.DIRECTION_DEBIT, invest)
@@ -1662,8 +1573,6 @@ def _build_transactions(
             ),
             channel="neft",
             balance=bal,
-            ledger_account="Assets:Investments:Synthetic Fund",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(invest_acct)}",
         )
 
         # --- Self-transfer pair (debit + credit share a reference) ---
@@ -1690,8 +1599,6 @@ def _build_transactions(
             reference_number=xfer_ref,
             channel="neft",
             balance=bal_src,
-            ledger_account=f"Assets:Bank:{_ledger_leaf(dst_acct)}",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(src_acct)}",
         )
         push(
             bank=dst_acct.bank,
@@ -1709,8 +1616,6 @@ def _build_transactions(
             reference_number=xfer_ref,
             channel="neft",
             balance=bal_dst,
-            ledger_account=f"Assets:Bank:{_ledger_leaf(dst_acct)}",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(src_acct)}",
         )
 
         # --- Cash withdrawal (debit, cash_withdrawal) ---
@@ -1734,8 +1639,6 @@ def _build_transactions(
             reference_number=txn_reference(stable_id("txn-wd", d.isoformat())),
             channel="atm",
             balance=bal,
-            ledger_account="Expenses:Cash Withdrawal",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(wd_acct)}",
         )
 
         # --- Fees & a refund/reversal (small structural variety) ---
@@ -1759,8 +1662,6 @@ def _build_transactions(
             reference_number=txn_reference(stable_id("txn-fee", d.isoformat())),
             channel="charge",
             balance=bal,
-            ledger_account="Expenses:Fees Charges",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(fee_acct)}",
         )
 
         # --- Generic volume rows to reach the profile target ---------------
@@ -1784,8 +1685,6 @@ def _build_transactions(
                     email_type = "account_credit_income"
                     counterparty = "FREELANCE CLIENT"
                     direction = C.DIRECTION_CREDIT
-                    ledger_account = f"Assets:Bank:{_ledger_leaf(acct)}"
-                    ledger_counterpart = "Income:Other Income"
                     channel = "neft"
                 else:
                     cat = rng.choice(("refund", "cashback_rewards"))
@@ -1793,8 +1692,6 @@ def _build_transactions(
                     counterparty = merchant
                     direction = C.DIRECTION_CREDIT
                     # Contra-expense: posts against the merchant's expense bucket.
-                    ledger_account = f"Expenses:{merch_cat.replace('_', ' ').title()}"
-                    ledger_counterpart = f"Assets:Bank:{_ledger_leaf(acct)}"
                     channel = "upi"
                 amt = money(rng, 50, prof.expense_high_paise)
                 bal = apply_balance(acct.pk, C.DIRECTION_CREDIT, amt)
@@ -1806,8 +1703,6 @@ def _build_transactions(
                 counterparty = merchant
                 cat = merch_cat
                 direction = C.DIRECTION_DEBIT
-                ledger_account = f"Expenses:{merch_cat.replace('_', ' ').title()}"
-                ledger_counterpart = f"Assets:Bank:{_ledger_leaf(acct)}"
                 channel = "upi"
                 amt = money(rng, prof.expense_low_paise, prof.expense_high_paise)
                 bal = apply_balance(acct.pk, C.DIRECTION_DEBIT, amt)
@@ -1837,8 +1732,6 @@ def _build_transactions(
                 channel=channel,
                 balance=bal,
                 txn_time=datetime.time(rng.randint(8, 21), rng.randint(0, 59)),
-                ledger_account=ledger_account,
-                ledger_counterpart=ledger_counterpart,
             )
 
     # --- Cross-cutting edge cases (a small, fixed set) --------------------
@@ -1881,8 +1774,6 @@ def _txn(
     balance: Decimal | None,
     email_pk: int | None,
     sms_pk: int | None,
-    ledger_account: str,
-    ledger_counterpart: str,
     dedup_group: str | None = None,
     currency: str = "INR",
     review_status: str | None = None,
@@ -1915,8 +1806,6 @@ def _txn(
         email_pk=email_pk,
         sms_pk=sms_pk,
         dedup_group=dedup_group,
-        ledger_account=ledger_account,
-        ledger_counterpart=ledger_counterpart,
         review_status=review_status,
         category_method=category_method,
         category_confidence=category_confidence,
@@ -1936,17 +1825,9 @@ def _add_edge_cases(
     apply_balance,
     apply_cc,
 ) -> None:
-    # Non-INR transactions (see _build_fx_rates). The scenario's FX map covers
-    # USD and EUR but not GBP, and the earliest USD rate is ~190 days before
-    # as_of, so these four rows split cleanly into covered and missing-rate
-    # cases the projection's ``priced`` policy exercises:
-    #
-    # * USD on as_of-3   → covered (latest USD rate on/before is as_of-5)
-    # * EUR on as_of-7   → covered (EUR rate as_of-192)
-    # * GBP on as_of-4   → missing_fx_rate (no GBP rate configured)
-    # * USD on as_of-250 → missing_fx_rate (before the first USD rate as_of-192),
-    #   dated AFTER the backdated INR row (as_of-400) so it does not shift the
-    #   corpus opening-balance cutover (the earliest transaction date).
+    # Non-INR transactions in USD, EUR and GBP. The USD row on as_of-250 is
+    # dated after the backdated INR row (as_of-400), so it does not become the
+    # earliest transaction.
     acct = savings[0]
 
     def _foreign(
@@ -1983,8 +1864,6 @@ def _add_edge_cases(
             channel="international",
             balance=bal,
             currency=currency,
-            ledger_account=f"Expenses:{category.replace('_', ' ').title()}",
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
         )
 
     _foreign(
@@ -2038,15 +1917,9 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-back", d.isoformat())),
         channel="upi",
         balance=None,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
-    # Long, spaced account name (>=47 chars) — exercises the renderer's
-    # amount-separation guard: ledger needs >=2 spaces between the account
-    # name and the amount, and a name this long overruns the alignment
-    # column. The spaces in the leaf are retained verbatim (not collapsed)
-    # so the exact account name survives into the journal.
+    # An insurance premium debit by NACH.
     d = as_of - datetime.timedelta(days=6)
     push(
         bank=acct.bank,
@@ -2064,8 +1937,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-ins", d.isoformat())),
         channel="nach",
         balance=None,
-        ledger_account="Expenses:Insurance:Medical Health Insurance Premium",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # Unlinked unknown (no account/card, no mask, unknown category).
@@ -2086,8 +1957,6 @@ def _add_edge_cases(
         reference_number=None,
         channel="upi",
         balance=None,
-        ledger_account="Expenses:Unknown",
-        ledger_counterpart="Equity:Unknown",
         # An uncategorized, unlinked row is exactly what the manual-review queue
         # flags for a human — seed it as ``flagged`` so that surface is exercised.
         review_status="flagged",
@@ -2113,8 +1982,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-refund", d.isoformat())),
         channel="neft",
         balance=bal,
-        ledger_account="Income:Refund",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Reversal: a bank credit reversing a prior debit (a fee reversal). -
@@ -2138,15 +2005,11 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-reversal", d.isoformat())),
         channel="neft",
         balance=bal,
-        ledger_account="Expenses:Fees Charges",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Unmatched self-transfer: a single debit leg with a unique reference
-    # and NO matching credit. The projection's pairing logic reports this as
-    # ``unmatched_self_transfer`` (a 1-debit group), exercising that skip path.
+    # and NO matching credit.
     src_acct = savings[0]
-    dst_acct = savings[-1]
     d = as_of - datetime.timedelta(days=18)
     xfer_amt = money(rng, 3_000_00, 9_000_00)
     bal = apply_balance(src_acct.pk, C.DIRECTION_DEBIT, xfer_amt)
@@ -2166,14 +2029,11 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-xfer-unmatched", d.isoformat())),
         channel="neft",
         balance=bal,
-        ledger_account=f"Assets:Bank:{_ledger_leaf(dst_acct)}",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(src_acct)}",
     )
 
     # --- Card-payment CARD side: the credit leg of a CC bill payment landing
-    # on the credit-card (liability) account. The projection skips it as
-    # ``card_side_payment`` (the bank-side debit is the authoritative leg).
-    # The bank-side leg is already produced monthly above.
+    # on the credit-card (liability) account. The bank-side leg is already
+    # produced monthly above.
     d = as_of - datetime.timedelta(days=12)
     pay_amt = money(rng, 5_000_00, 12_000_00)
     apply_cc(primary_cc.pk, C.DIRECTION_CREDIT, pay_amt)
@@ -2193,8 +2053,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-ccpay-cardside", d.isoformat())),
         channel="neft",
         balance=None,
-        ledger_account=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # =====================================================================
@@ -2229,15 +2087,12 @@ def _add_edge_cases(
         ),
         channel="pos",
         balance=None,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
     )
 
     # --- CC refund / reversal credit (NOT a bill payment) -----------------
     # A merchant refund landing on the credit-card (liability) account — it
     # reduces outstanding, but its category is ``refund`` (never
-    # ``credit_card_payment``) so the projection treats it as a contra-expense,
-    # not a card-side bill payment. Distinct from the bank-side merchant refund.
+    # ``credit_card_payment``). Distinct from the bank-side merchant refund.
     d = as_of - datetime.timedelta(days=8)
     cc_refund = quantize(Decimal("750.00"))
     apply_cc(primary_cc.pk, C.DIRECTION_CREDIT, cc_refund)
@@ -2257,8 +2112,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-cc-refund", d.isoformat())),
         channel="refund",
         balance=None,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
     )
 
     # --- Investment redemption (credit) ---------------------------------
@@ -2287,12 +2140,10 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-redeem", d.isoformat())),
         channel="neft",
         balance=bal,
-        ledger_account="Assets:Investments:Synthetic Fund",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Invalid currency edge (XXX) + blank currency edge -----------------
-    # ``XXX`` is an unmapped currency code (non-INR, never priced) — exercises
+    # ``XXX`` is an unmapped currency code (non-INR) — exercises
     # the non-INR exclusion paths without inventing a real currency. The blank
     # (None) currency is read as INR by the report; both keep balance=None so
     # they do not perturb the tracked running-balance invariant.
@@ -2314,22 +2165,16 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-invcurrency", d.isoformat())),
         channel="international",
         balance=None,
-        # A genuinely projection-invalid currency token: the projection's
-        # sanitizer rejects a cleaned value that does not start with a letter,
-        # so ``000`` → ``invalid_currency`` (not ``missing_fx_rate`` like the
-        # ISO placeholder ``XXX``). Represents a parser emitting a numeric value
-        # into the currency field. balance=None so it does not perturb the
-        # tracked running-balance invariant (the projection skips it anyway).
+        # Represents a parser emitting a numeric value into the currency
+        # field. balance=None so it does not perturb the tracked
+        # running-balance invariant.
         currency=C.INVALID_CURRENCY_TOKEN,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
     # Blank currency (None) — a legacy row that predates the currency column's
     # default. The report treats NULL currency as INR; keep it a tiny expense so
     # it lands in the uncategorized/expense population without distorting ratio.
-    # apply_balance is called (with balance=None on the row) so the tracked
-    # running balance stays consistent with the projection's INR running
-    # balance, which emits this row as an INR posting.
+    # apply_balance is called (with balance=None on the row) because the row
+    # still moves the INR balance.
     d = as_of - datetime.timedelta(days=10)
     apply_balance(acct.pk, C.DIRECTION_DEBIT, quantize(Decimal("12.00")))
     push(
@@ -2349,8 +2194,6 @@ def _add_edge_cases(
         channel="upi",
         balance=None,
         currency=None,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Undated transaction ----------------------------------------------
@@ -2374,8 +2217,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-undated", "1")),
         channel="upi",
         balance=None,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Blank counterparty + blank category ------------------------------
@@ -2400,8 +2241,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-nocp", d.isoformat())),
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
     d = as_of - datetime.timedelta(days=19)
     bal = apply_balance(acct.pk, C.DIRECTION_DEBIT, quantize(Decimal("77.00")))
@@ -2421,8 +2260,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-nocat", d.isoformat())),
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Unknown",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- AM/PM same-day pair ----------------------------------------------
@@ -2451,8 +2288,6 @@ def _add_edge_cases(
         reference_number=f"SYN-AMPM-AM-{d.isoformat()}",
         channel="upi",
         balance=None,
-        ledger_account="Expenses:Dining",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
     push(
         bank=acct.bank,
@@ -2471,8 +2306,6 @@ def _add_edge_cases(
         reference_number=f"SYN-AMPM-PM-{d.isoformat()}",
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Dining",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Ref-mismatch shape ------------------------------------------------
@@ -2499,8 +2332,6 @@ def _add_edge_cases(
         reference_number=f"SYN-MISMATCH-{d.isoformat()}",
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Balance-conflict split -------------------------------------------
@@ -2525,8 +2356,6 @@ def _add_edge_cases(
         reference_number=f"SYN-CONFLICT-A-{d.isoformat()}",
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
     push(
         bank=acct.bank,
@@ -2546,8 +2375,6 @@ def _add_edge_cases(
         # Deliberately the same balance as the A leg → the conflict the
         # diagnostic surfaces (two same-day debits claiming the same balance).
         balance=bal,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Orphan CC payment (no card-side credit) --------------------------
@@ -2573,8 +2400,6 @@ def _add_edge_cases(
         reference_number=f"SYN-ORPHAN-CCPAY-{d.isoformat()}",
         channel="upi",
         balance=bal,
-        ledger_account=f"Liabilities:Card:{_ledger_leaf(primary_cc)}",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
     )
 
     # --- Rich categorization metadata (method + review axis) --------------
@@ -2601,8 +2426,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-manual", d.isoformat())),
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Shopping",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
         category_method="manual",
         review_status="resolved",
         review_reason="confirmed grocery purchase",
@@ -2625,8 +2448,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-llm", d.isoformat())),
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Travel",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
         category_method="llm",
         category_confidence=0.92,
         category_model="synth-llm-v1",
@@ -2650,8 +2471,6 @@ def _add_edge_cases(
         reference_number=txn_reference(stable_id("txn-pendingllm", d.isoformat())),
         channel="upi",
         balance=bal,
-        ledger_account="Expenses:Misc",
-        ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
         category_method="pending_llm",
         review_status="pending",
     )
@@ -2678,15 +2497,6 @@ _CREDIT_CATEGORIES = frozenset(
         "tax_refund",
     }
 )
-
-# Categories whose ledger root is not a plain ``Expenses:<Title>`` /
-# ``Income:<Title>`` derivation. Investment contributions/redemptions move the
-# dedicated investment asset; a repayment pays down a liability.
-_CATEGORY_LEDGER_ROOT: dict[str, str] = {
-    "investment": "Assets:Investments:Synthetic Fund",
-    "investment_redemption": "Assets:Investments:Synthetic Fund",
-    "repayment": "Liabilities:Loan:Synthetic",
-}
 
 # A realistic counterparty per category so the seeded rows are distinguishable.
 _CATEGORY_COUNTERPARTY: dict[str, str] = {
@@ -2723,8 +2533,8 @@ def _add_category_coverage(
     volume + edge cases did not already produce.
 
     Guarantees the full :data:`constants.SEED_CATEGORY_SLUGS` vocabulary is
-    exercised at every profile scale (so the cashflow buckets, the projection
-    contra-accounts, and the category coverage matrix all see every slug). The
+    exercised at every profile scale (so the cashflow buckets and the category
+    coverage matrix see every slug). The
     pass is deterministic, small (one row per missing slug), and independent of
     the volume loop's RNG stream. Each row carries a unique reference (folded
     with ``len(txns)``) so it cannot collide on the dashboard's natural-key
@@ -2744,10 +2554,6 @@ def _add_category_coverage(
         amt = money(rng, 100_00, 6_000_00)
         bal = apply_balance(acct.pk, direction, amt)
         d = as_of - datetime.timedelta(days=rng.randint(5, 60))
-        root = _CATEGORY_LEDGER_ROOT.get(slug)
-        if root is None:
-            prefix = "Income" if credit else "Expenses"
-            root = f"{prefix}:{slug.replace('_', ' ').title()}"
         push(
             bank=acct.bank,
             email_type=f"account_{'credit' if credit else 'debit'}_{slug}",
@@ -2768,8 +2574,6 @@ def _add_category_coverage(
             ),
             channel="upi",
             balance=bal,
-            ledger_account=root,
-            ledger_counterpart=f"Assets:Bank:{_ledger_leaf(acct)}",
         )
 
 
@@ -2804,8 +2608,3 @@ def _card_for(cards: list[SynthCard], account_pk: int) -> int | None:
         if c.account_pk == account_pk:
             return c.pk
     return None
-
-
-def _ledger_leaf(account: SynthAccount) -> str:
-    """A stable leaf name for a ledger account, derived from the account label."""
-    return account.label.split("(")[0].strip().replace(" ", "")

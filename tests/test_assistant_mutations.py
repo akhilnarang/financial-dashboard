@@ -2,13 +2,11 @@ from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import (
     Account,
     Category,
-    ExtensionSyncState,
     Transaction,
 )
 from financial_dashboard.services.assistant.assistant_writes import (
@@ -231,21 +229,10 @@ async def test_supported_instruction_applies_only_named_fields(
 
 
 @pytest.mark.anyio
-async def test_rejected_multi_field_patch_rolls_back_without_dirtying_paisa(session):
+async def test_rejected_multi_field_patch_rolls_back(session):
     txn = _txn()
     txn.note = "original"
-    state = ExtensionSyncState(
-        extension_id="paisa", desired_revision=7, applied_revision=7
-    )
-    session.add_all([txn, state])
-    await session.commit()
-    await session.execute(
-        text(
-            "CREATE TRIGGER test_assistant_paisa_dirty AFTER UPDATE ON transactions "
-            "BEGIN UPDATE extension_sync_state SET desired_revision = "
-            "desired_revision + 1 WHERE extension_id = 'paisa'; END"
-        )
-    )
+    session.add(txn)
     await session.commit()
     request = _request(
         txn.id, {"note": _set("lunch"), "category": _set("missing-category")}
@@ -259,11 +246,9 @@ async def test_rejected_multi_field_patch_rolls_back_without_dirtying_paisa(sess
         )
     await session.commit()
     await session.refresh(txn)
-    await session.refresh(state)
 
     assert txn.note == "original"
     assert txn.category is None
-    assert state.desired_revision == 7
 
 
 @pytest.mark.anyio
