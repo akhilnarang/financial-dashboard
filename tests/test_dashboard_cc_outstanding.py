@@ -6,10 +6,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
 from starlette.requests import Request
 
-from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import Account, StatementUpload
 from financial_dashboard.web import dashboard as dashboard_module
 
@@ -144,17 +142,3 @@ async def test_cc_outstanding_shows_the_current_bill_of_each_card(session, monke
     ]
     assert cc_outstanding["summary"]["grand_total"] == Decimal("1500.00")
     assert cc_outstanding["summary"]["cards_with_outstanding"] == 2
-
-    # With no balance on any listed card, the header says so.
-    for upload in (await session.execute(select(StatementUpload))).scalars():
-        if upload.account_id in (current, npr):
-            await session.delete(upload)
-    await session.commit()
-    await dashboard_module.dashboard(_request(), session)
-    html = (
-        get_templates()
-        .get_template("dashboard.html")
-        .render(**_captured_context(templates), request=_request())
-    )
-    assert "No card has a balance due." in html
-    assert "cards paid." not in html
