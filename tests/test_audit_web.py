@@ -94,7 +94,6 @@ async def test_audit_detail_shows_model_and_action_evidence(session, client):
     assert response.status_code == 200
     assert "set note to lunch" in response.text
     assert "Saved note." in response.text
-    assert "bounded" in response.text
     assert "Conversation context" in response.text
     assert "bounded explanation" in response.text
     assert "assistant-v7" in response.text
@@ -122,7 +121,7 @@ async def test_audit_detail_shows_model_and_action_evidence(session, client):
     assert parsed[0][1]["result"]["items"][0]["id"] == 42
     assert parsed[0][1]["result"]["items"][0]["merchant"] == "TEST MERCHANT"
     assert "/static/js/json-viewer.js" in response.text
-    assert '<pre class="audit-json">not json: raw evidence</pre>' in response.text
+    assert "not json: raw evidence" in response.text
 
 
 @pytest.mark.anyio

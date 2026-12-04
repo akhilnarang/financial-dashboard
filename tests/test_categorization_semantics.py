@@ -60,10 +60,16 @@ def test_polarity_guard():
         ), slug
         assert resolve_direction(slug, "debit", "bank_account") == (slug, False)
     # A card cannot receive income, so the unexplained credit is a bill payment.
-    assert resolve_direction("fees_charges", "credit", CREDIT_CARD_ACCOUNT_TYPE) == (
-        CREDIT_CARD_PAYMENT_SLUG,
-        True,
-    )
+    for slug in ("fees_charges", REPAYMENT_SLUG, "unknown"):
+        assert resolve_direction(slug, "credit", CREDIT_CARD_ACCOUNT_TYPE) == (
+            CREDIT_CARD_PAYMENT_SLUG,
+            True,
+        ), slug
+    for slug in ("refund", "cashback_rewards"):
+        assert resolve_direction(slug, "credit", CREDIT_CARD_ACCOUNT_TYPE) == (
+            slug,
+            False,
+        )
     assert resolve_direction("fees_charges", "credit", None) == (REPAYMENT_SLUG, True)
     # Interest on a debit is interest PAID.
     assert resolve_direction("interest", "debit", "bank_account") == ("expense", True)

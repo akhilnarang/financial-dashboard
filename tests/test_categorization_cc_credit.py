@@ -16,7 +16,6 @@ from financial_dashboard.db.models import Account, Card, Transaction
 from financial_dashboard.services import settings as settings_mod
 from financial_dashboard.services.categorization import engine as eng
 from financial_dashboard.services.categorization import llm
-from financial_dashboard.services.categorization.polarity import resolve_direction
 from financial_dashboard.services.categorization.rules import (
     default_rule_config,
     match_rules,
@@ -60,20 +59,6 @@ def test_card_credit_refund_narration():
 def test_card_credit_unexplained_is_card_payment_never_repayment():
     r = match_rules(_f(cp="SOMETHING ODD", raw="SOMETHING ODD REF 12"), CFG)
     assert r is not None and r.slug == "credit_card_payment"
-
-
-@pytest.mark.parametrize("slug", ["repayment", "unknown", "shopping"])
-def test_polarity_guard_card_credit_never_repayment(slug):
-    resolved, changed = resolve_direction(slug, "credit", "credit_card")
-    assert resolved != "repayment"
-    assert resolved == "credit_card_payment"
-    assert changed is True
-
-
-def test_polarity_guard_keeps_valid_card_credits():
-    for slug in ("refund", "cashback_rewards", "credit_card_payment"):
-        resolved, changed = resolve_direction(slug, "credit", "credit_card")
-        assert (resolved, changed) == (slug, False)
 
 
 pytestmark = pytest.mark.anyio

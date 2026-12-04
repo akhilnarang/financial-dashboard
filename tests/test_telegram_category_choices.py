@@ -290,6 +290,7 @@ async def test_callback_repairs_delivery_and_physical_message_context(
     async with maker() as verification:
         saved_delivery = await verification.get(TelegramOutboundDelivery, delivery.id)
         saved_callback = await verification.get(AuditInteraction, callback.id)
+        saved_source = await verification.get(AuditInteraction, source.id)
         result_delivery = await verification.scalar(
             select(TelegramOutboundDelivery).where(
                 TelegramOutboundDelivery.interaction_id == callback.id
@@ -303,6 +304,7 @@ async def test_callback_repairs_delivery_and_physical_message_context(
         )
     assert saved_delivery.status == "delivered"
     assert saved_delivery.worker_token is None
+    assert saved_source.status == "delivered"
     assert saved_callback.conversation_id == conversation.id
     assert result_delivery.transaction_id == transaction.id
     assert physical.transaction_id == transaction.id

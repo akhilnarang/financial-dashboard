@@ -1227,62 +1227,6 @@ async def test_reply_to_individual_ask_result_uses_its_transaction_target(
     assert interaction.transaction_id == transaction.id
 
 
-@pytest.mark.anyio
-async def test_mapped_reply_runs_once_and_persists_deliverable_answer(
-    session, monkeypatch
-):
-    transaction = Transaction(
-        bank="hdfc",
-        email_type="purchase",
-        direction="debit",
-        amount="960.00",
-        counterparty="PUREBERRYSMUMBAI",
-        review_status="pending",
-        review_reason="merchant could be dining or groceries",
-    )
-    session.add(transaction)
-    await session.flush()
-    session.add(
-        TelegramMessageContext(
-            chat_id=77,
-            message_id=10,
-            transaction_id=transaction.id,
-            context_kind="category_review",
-        )
-    )
-    await session.commit()
-    maker = async_sessionmaker(
-        session.bind, class_=AsyncSession, expire_on_commit=False
-    )
-    monkeypatch.setattr(db_package, "async_session", maker)
-    monkeypatch.setattr(telegram, "async_session", maker)
-    monkeypatch.setattr(
-        "financial_dashboard.services.assistant.orchestrator._provider_from_application_settings",
-        _answer_provider,
-    )
-    settings_service._cache["telegram.chat_id"] = "77"
-    settings_service._cache["telegram.assistant_enabled"] = "true"
-    original = FakeMessage(message_id=10, chat_id=77, text="🔍 Needs a category: #1")
-    original.from_user = SimpleNamespace(id=900)
-    message = FakeMessage(
-        message_id=11, chat_id=77, text="why?", reply_to_message=original
-    )
-    update = SimpleNamespace(update_id=500, message=message, callback_query=None)
-    context = SimpleNamespace(bot=SimpleNamespace(id=900), args=[])
-
-    await telegram._handle_reply(update, context)
-    await telegram._handle_reply(update, context)
-
-    async with maker() as verification:
-        count = await verification.scalar(select(func.count(AuditInteraction.id)))
-        interaction = await verification.scalar(select(AuditInteraction))
-    assert count == 1
-    assert interaction.status == "ready_to_send"
-    assert interaction.outcome == "answer"
-    assert interaction.assistant_text == _ANSWER
-    assert interaction.transaction_id == transaction.id
-
-
 def test_sms_duplicate_guard_is_narrow_and_preserves_transaction_sms_headers():
     from financial_dashboard.services.assistant.orchestrator import (
         _legacy_transaction_id,

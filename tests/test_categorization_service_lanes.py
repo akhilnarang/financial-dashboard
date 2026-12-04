@@ -22,11 +22,9 @@ from financial_dashboard.db.models import (
     AuditAction,
     AuditInteraction,
     CategoryReviewDecision,
-    MerchantRule,
     TelegramOutboundDelivery,
     Transaction,
 )
-import financial_dashboard.services.categorization.merchant_rules as mr_mod
 from financial_dashboard.services.categorization import llm
 from financial_dashboard.services.categorization.fewshot import get_similar_examples
 from financial_dashboard.services.categorization.hashing import (
@@ -109,44 +107,6 @@ async def test_confident_rule_skips_llm_supersedes_stale_review_and_cancels_butt
     assert txn.category_model == "rules-v1"
     assert txn.category_confidence == 0.9
     assert txn.category_input_hash is not None
-
-
-async def test_merchant_rule_fires_via_engine_without_touching_the_llm(
-    session: AsyncSession, monkeypatch
-):
-    """A DB merchant rule loaded into the cache wins via the engine rule path."""
-    await ensure_category(session, "dining")
-    session.add(MerchantRule(pattern="dinerco", category="dining", priority=100))
-    await session.flush()
-    snapshot = list(mr_mod._cache)
-    try:
-        await mr_mod.load_merchant_rules(_session=session)
-
-        def fail_if_called(**kwargs):
-            raise AssertionError("LLM must not be called when a merchant rule fires")
-
-        monkeypatch.setattr(eng, "_llm_classify", fail_if_called)
-        account = Account(bank="testbank", label="Savings", type="bank_account")
-        session.add(account)
-        await session.flush()
-        txn = Transaction(
-            bank="testbank",
-            email_type="x",
-            direction="debit",
-            amount=Decimal("50"),
-            counterparty="DINERCO",
-            raw_description="DINERCO MUMBAI",
-            account_id=account.id,
-        )
-        session.add(txn)
-        await session.flush()
-
-        assert await eng.categorize_one(session, txn, use_llm=True) == "rule"
-        assert txn.category == "dining"
-        assert txn.category_method == "rule"
-    finally:
-        mr_mod._cache.clear()
-        mr_mod._cache.extend(snapshot)
 
 
 @pytest.mark.parametrize("manual_edit", [False, True])

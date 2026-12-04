@@ -14,7 +14,6 @@ from financial_dashboard.services.assistant.delivery import (
     make_delivery,
     recover_assistant_work,
     refresh_interaction_delivery_status,
-    settle_delivery_from_callback,
     validate_delivery_proof,
 )
 from financial_dashboard.services.assistant.evals import iter_audit_eval_rows
@@ -48,33 +47,6 @@ async def test_processing_lease_is_fenced_to_owning_worker(session):
     await session.flush()
     await session.refresh(claimed)
     assert claimed.status == "failed"
-
-
-@pytest.mark.anyio
-async def test_callback_settlement_finishes_source_interaction_audit(session):
-    source = AuditInteraction(
-        inbound_chat_id=1,
-        trigger="reply",
-        status="ready_to_send",
-    )
-    session.add(source)
-    await session.flush()
-    delivery = make_delivery(
-        recipient_chat_id=1,
-        text="choose",
-        ordinal=0,
-        interaction_id=source.id,
-    )
-    delivery.status = "delivering"
-    delivery.worker_token = "sender-worker"
-    session.add(delivery)
-    await session.flush()
-
-    assert await settle_delivery_from_callback(session, delivery.id)
-
-    await session.refresh(source)
-    assert delivery.status == "delivered"
-    assert source.status == "delivered"
 
 
 @pytest.mark.anyio
