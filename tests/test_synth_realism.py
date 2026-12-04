@@ -512,6 +512,19 @@ async def test_balance_snapshots_are_balance_derived(tmp_path):
                     .all()
                 )
                 assert snaps, f"expected a snapshot for active account {a.id}"
+            # The bank statement uploads emit their own snapshots too.
+            statement_snaps = (
+                (
+                    await session.execute(
+                        select(BalanceSnapshot).where(
+                            BalanceSnapshot.source == "bank_statement"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert statement_snaps
     finally:
         await engine.dispose()
 

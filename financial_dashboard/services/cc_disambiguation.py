@@ -57,7 +57,6 @@ _CC_PAYMENT_RECEIVED_SUFFIXES = (
     "_cc_upi_payment_alert",
     "_cc_credit_alert",
     "_cc_payment",
-    "_cc_bill_paid",
     "_cc_payment_received_alert",
     "_cc_bill_paid_alert",
     # Slice sends the manual-repayment SMS under the shape

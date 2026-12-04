@@ -189,8 +189,15 @@ async def test_reingesting_same_portfolio_date_replaces_existing_rows(
 
 
 async def test_ingest_cas_payload_requires_grand_total(session, cas_statement_payload):
+    """A CAS without a grand total, or with a period end that is not ISO, is
+    refused."""
     cas_statement_payload["summary"]["grand_total"] = None
 
+    with pytest.raises(CasIngestError):
+        await ingest_cas_payload(session, cas_statement_payload)
+
+    cas_statement_payload["summary"]["grand_total"] = "190000.00"
+    cas_statement_payload["meta"]["statement_period_end"] = "02/05/2026"
     with pytest.raises(CasIngestError):
         await ingest_cas_payload(session, cas_statement_payload)
 

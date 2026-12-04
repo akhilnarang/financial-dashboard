@@ -75,7 +75,8 @@ async def retry_cc_statement_upload(
             return False
         account_id = upload.account_id
         file_path = upload.file_path
-        bank = upload.bank
+        account = await session.get(Account, account_id)
+        bank = account.bank if account else upload.bank
         source_kind = upload.source_kind
 
     if source_kind == "email_summary":
@@ -92,12 +93,7 @@ async def retry_cc_statement_upload(
         )
         return False
 
-    async with async_session() as session:
-        password = (
-            password
-            or decrypt_statement_password(await session.get(Account, account_id))
-            or ""
-        )
+    password = password or decrypt_statement_password(account) or ""
 
     try:
         parsed = await asyncio.to_thread(

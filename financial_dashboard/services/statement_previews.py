@@ -159,7 +159,7 @@ async def _load_statement(
         kind=kind,
         statement_id=statement_id,
         account_id=upload.account_id,
-        bank=upload.bank,
+        bank=account.bank if kind == "cc" and account else upload.bank,
         path=path,
         password=password,
     )

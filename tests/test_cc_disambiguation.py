@@ -76,6 +76,7 @@ NOT_CARD_BILL_PAYMENT_TYPES = frozenset(
         "hdfc_cc_smartpay_bbps_alert",
         "hdfc_rupay_upi_debit",
         "icici_account_credit_from_payer_alert",
+        "kotak_cc_bill_paid",
         "kotak_upi_payment",
         "sbi_cc_payment_provisional_alert",
     }
@@ -138,7 +139,6 @@ def test_payment_gates_accept_linked_bill_payment_credits_only():
         "icici_cc_upi_payment_alert",
         "hsbc_cc_credit_alert",
         "kotak_cc_payment",
-        "kotak_cc_bill_paid",
         "axis_cc_payment_received_alert",
         "slice_cc_bill_paid_alert",
         "slice_cc_repayment_received_alert",
@@ -148,6 +148,7 @@ def test_payment_gates_accept_linked_bill_payment_credits_only():
     for email_type in (
         "icici_cc_reversal",
         "hdfc_cc_refund_alert",
+        "kotak_cc_bill_paid",
         "icici_cc_transaction_alert",
         None,
         "",

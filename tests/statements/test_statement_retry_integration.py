@@ -28,11 +28,13 @@ from financial_dashboard.services.statements.shared import (
 from . import _helpers as h
 
 
-async def _seed_cc_upload(maker, acc_id, *, file_path, status="password_required"):
+async def _seed_cc_upload(
+    maker, acc_id, *, file_path, status="password_required", bank="hdfc"
+):
     async with maker() as session:
         upload = StatementUpload(
             account_id=acc_id,
-            bank="hdfc",
+            bank=bank,
             filename="cc.pdf",
             file_path=file_path,
             status=status,
@@ -69,13 +71,15 @@ async def test_retry_cc_wrong_password_then_import_is_idempotent(
     )
     pdf = tmp_path / "cc.pdf"
     pdf.write_bytes(b"%PDF fake")
-    upload_id = await _seed_cc_upload(maker, acc_id, file_path=str(pdf))
+    # An old upload can carry the "generic" stamp. The account bank wins.
+    upload_id = await _seed_cc_upload(maker, acc_id, file_path=str(pdf), bank="generic")
 
     parsed = h.cc_parsed(
         transactions=[h.cc_txn(date="01/07/2026", amount="1,000.00", narration="X")]
     )
 
     def _parse(path, password, bank):
+        assert bank == "hdfc"
         if password != "secret":
             raise ValueError("The PDF is encrypted and needs a password")
         return parsed

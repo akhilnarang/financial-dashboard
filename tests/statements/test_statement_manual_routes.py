@@ -54,12 +54,14 @@ def _file_bytes(name="statement.pdf"):
 
 @pytest.mark.anyio
 async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_dir):
-    """The account bank reaches cc-parser in lower case. A bank without its
-    own cc-parser profile is refused, not parsed with the generic profile."""
+    """The account bank reaches both statement parsers in lower case. A bank
+    without its own cc-parser profile is refused, not parsed with the generic
+    profile."""
     import financial_dashboard.integrations.parsers as parser_adapters
 
     acc_id = await h.add_cc_account(maker, bank="HDFC")
     kotak_id = await h.add_cc_account(maker, bank="Kotak", label="Kotak CC")
+    savings_id = await h.add_bank_account(maker, bank="HDFC")
     parsed = h.cc_parsed(
         transactions=[
             h.cc_txn(date="01/07/2026", amount="1,000.00", narration="AMAZON")
@@ -71,8 +73,14 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
         choices.append(choice)
         return SimpleNamespace(parse=lambda raw: parsed)
 
+    def _get_bank_parser(bank):
+        choices.append(bank)
+        return SimpleNamespace(parse=lambda raw: h.bank_parsed())
+
     monkeypatch.setattr(parser_adapters, "_extract_cc_pdf", lambda *a, **kw: {})
     monkeypatch.setattr(parser_adapters, "_get_cc_parser", _get_parser)
+    monkeypatch.setattr(parser_adapters, "_extract_bank_pdf", lambda *a, **kw: {})
+    monkeypatch.setattr(parser_adapters, "_get_bank_statement_parser", _get_bank_parser)
 
     app = _build_app(maker)
     async with AsyncClient(
@@ -88,10 +96,15 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
             data={"account_id": kotak_id, "password": ""},
             files={"file": _file_bytes()},
         )
+        await client.post(
+            "/statements/upload-bank",
+            data={"account_id": savings_id, "password": ""},
+            files={"file": _file_bytes()},
+        )
     assert resp.status_code == 303
     assert resp.headers["location"].startswith("/statements/")
     assert refused.status_code == 303
-    assert choices == ["hdfc"]
+    assert choices == ["hdfc", "hdfc"]
 
     async with maker() as session:
         uploads = {
