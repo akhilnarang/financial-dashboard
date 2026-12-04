@@ -404,6 +404,34 @@ async def test_only_the_row_the_prompt_showed_is_folded_once(maker):
     assert [row.amount for row in await _rows(maker)] == [Decimal("2529.00")]
 
 
+async def test_a_fold_that_lowers_a_payment_reopens_its_payable(maker):
+    """Verifies that a fold to a lower statement amount reopens a settled payable.
+
+    Without this check, the payable stays settled with money outstanding.
+    """
+    upload_id = await _seed(maker, stored=("2600.00",))
+    async with maker() as session:
+        session.add(
+            Receivable(
+                kind="payable",
+                person="Friend A",
+                amount=Decimal("2600.00"),
+                status="settled",
+                closed_at=datetime.datetime(2026, 4, 8, tzinfo=datetime.UTC),
+                links=[ReceivableLink(transaction_id=1, role="payment")],
+            )
+        )
+        await session.commit()
+
+    async with maker() as session:
+        result = await answer(session, upload_id, 0, row_digest(_row()), 1)
+    async with maker() as session:
+        payable = await session.scalar(select(Receivable))
+
+    assert result.outcome == "merged"
+    assert (payable.status, payable.closed_at) == ("open", None)
+
+
 async def test_folding_a_held_payment_credit_recomputes_the_paid_amount(maker):
     """Verifies that a fold into a payment alert recomputes the paid amount.
 

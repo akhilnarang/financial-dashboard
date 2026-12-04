@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from financial_dashboard.db import Account, Card, Transaction
 from financial_dashboard.db.models import ReceivableLink
 from financial_dashboard.schemas import transactions as transaction_schemas
+from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
@@ -312,8 +313,10 @@ async def _apply_change_no_commit(
         amount = txn.amount if change.amount is None else change.amount
         currency = txn.currency if change.currency is None else change.currency
         if (amount, currency) != (txn.amount, txn.currency):
+            was_paid_in_full = await payment_state(session, [txn.id])
             txn.amount, txn.currency = amount, currency
             txn.amount_source = "manual"
+            await sync_statuses(session, was_paid_in_full)
 
 
 async def apply_transaction_changes(

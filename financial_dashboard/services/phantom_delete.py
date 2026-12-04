@@ -30,6 +30,9 @@ from financial_dashboard.services.statement_previews import (
     statement_candidate_index,
     statement_of,
 )
+from financial_dashboard.services.statements.upload_counts import (
+    refresh_linked_upload_counts,
+)
 from financial_dashboard.services.transaction_reads import transaction_read
 
 _COLUMNS = tuple(attr.key for attr in inspect(Transaction).column_attrs)
@@ -198,6 +201,9 @@ async def _delete_row(
     )
     await session.delete(row)
     await session.flush()
+    await refresh_linked_upload_counts(
+        session, row.statement_upload_id, row.bank_statement_upload_id
+    )
     return TransactionDeleteReport(transaction=before, cleaned_references=cleaned)
 
 

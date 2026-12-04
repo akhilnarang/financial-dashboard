@@ -50,6 +50,10 @@ from financial_dashboard.services.statement_previews import (
     statement_candidate_index,
     statement_of,
 )
+from financial_dashboard.services.statements.upload_counts import (
+    refresh_linked_upload_counts,
+    refresh_upload_counts,
+)
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import (
     _normalized_currency,
@@ -304,6 +308,7 @@ async def move_references(
             recon = json.loads(upload.reconciliation_data)
             if _repoint_reconciliation(recon, old_id, new_id):
                 upload.reconciliation_data = json.dumps(recon)
+                await refresh_upload_counts(session, upload)
                 key = f"{model.__tablename__}.reconciliation_data"
                 moved[key] = moved.get(key, 0) + 1
     return moved
@@ -553,6 +558,9 @@ async def _merge_pair(
     keep.source = source
 
     await session.flush()
+    await refresh_linked_upload_counts(
+        session, data["statement_upload_id"], data["bank_statement_upload_id"]
+    )
 
     cc_state = None
     if cycle is not None and not await resync_tracked_cc_payment_state(session, cycle):

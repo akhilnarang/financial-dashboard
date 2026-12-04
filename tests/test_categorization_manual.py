@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import (
@@ -337,6 +338,34 @@ async def test_apply_previews_rejects_and_applies_like_single_endpoints(
     )
     assert again.json()["changed"] == []
     assert again.json()["unchanged"] == [first_id, second_id, credit_id]
+
+    # A payment edit below the receivable reopens it. Back to full settles it.
+    paid_back = await _txn(session, amount="100.00", currency="INR")
+    paid_back.direction = "credit"
+    session.add(
+        Receivable(
+            person="B",
+            amount=Decimal("100.00"),
+            status="settled",
+            links=[ReceivableLink(transaction_id=paid_back.id, role="payment")],
+        )
+    )
+    await session.commit()
+    statuses = []
+    for amount in ("60.00", "100.00"):
+        await client.post(
+            "/api/transactions/apply",
+            json={
+                "dry_run": False,
+                "changes": [{"id": paid_back.id, "amount": amount}],
+            },
+        )
+        statuses.append(
+            await session.scalar(
+                select(Receivable.status).where(Receivable.person == "B")
+            )
+        )
+    assert statuses == ["open", "settled"]
 
     categories = await client.get("/api/categories")
     buckets = {item["slug"]: item["bucket"] for item in categories.json()["items"]}

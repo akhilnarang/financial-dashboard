@@ -72,6 +72,35 @@ async def test_emit_cc_snapshot_matches_dashboard_outstanding_logic(session):
     assert snapshot.as_of_date == dt.date(2026, 5, 10)
     assert snapshot.value == Decimal("7500.00")
 
+    # A backfilled older bill loads later but is not active. It writes no
+    # liability, and a stale later snapshot of the account goes.
+    session.add(
+        BalanceSnapshot(
+            account_id=account.id,
+            kind="liability",
+            category=SnapshotCategory.cc_outstanding.value,
+            as_of_date=dt.date(2026, 5, 20),
+            value=Decimal("99999.00"),
+            source="cc_statement",
+        )
+    )
+    backfill = StatementUpload(
+        account_id=account.id,
+        bank=account.bank,
+        filename="old.pdf",
+        file_path="/tmp/old.pdf",
+        status="parsed",
+        due_date="25/05/2026",
+        total_amount_due="40,000.00",
+        created_at=dt.datetime(2026, 6, 1, tzinfo=dt.UTC),
+    )
+    session.add(backfill)
+    assert await emit_cc_snapshot(session, backfill) is True
+    snapshots = (await session.execute(select(BalanceSnapshot))).scalars().all()
+    assert [(s.as_of_date, s.value) for s in snapshots] == [
+        (dt.date(2026, 5, 10), Decimal("7500.00"))
+    ]
+
 
 async def test_emit_cc_snapshot_paid_or_non_positive_is_zero(session):
     account = await _account(session, "credit_card")
@@ -81,6 +110,7 @@ async def test_emit_cc_snapshot_paid_or_non_positive_is_zero(session):
         filename="cc.pdf",
         file_path="/tmp/cc.pdf",
         status="parsed",
+        due_date="25/06/2026",
         total_amount_due="100.00",
         payment_paid_amount=None,
         payment_status=PaymentStatus.PAID,
@@ -110,6 +140,7 @@ async def test_emit_skips_null_or_unparseable_values(session):
         bank=cc_account.bank,
         filename="cc.pdf",
         file_path="/tmp/cc.pdf",
+        due_date="25/06/2026",
         total_amount_due="not money",
     )
     session.add_all([bank_upload, cc_upload])

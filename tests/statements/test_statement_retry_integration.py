@@ -108,6 +108,7 @@ async def test_retry_cc_wrong_password_then_import_is_idempotent(
         assert len(txns) == 1
         upload = await session.get(StatementUpload, upload_id)
         assert upload.status == "imported"
+        assert (upload.imported_count, upload.matched_count) == (1, 0)
 
 
 @pytest.mark.anyio

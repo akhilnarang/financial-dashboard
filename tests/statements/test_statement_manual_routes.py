@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from financial_dashboard.core.deps import get_session
 from financial_dashboard.db import (
+    BalanceSnapshot,
     BankStatementUpload,
     StatementUpload,
     Transaction,
@@ -391,6 +392,74 @@ async def test_mark_unpaid_preserves_partial(maker):
 
 
 @pytest.mark.anyio
+async def test_delete_duplicate_statement_restores_active_liability(
+    maker, statements_dir
+):
+    """A re-sent copy of a bill loads later and becomes active. Deleting it
+    drops its snapshot, and the original bill writes the card liability."""
+    acc_id = await h.add_cc_account(maker)
+    pdf_path = statements_dir / "copy.pdf"
+    pdf_path.write_bytes(b"%PDF fake")
+    async with maker() as session:
+        session.add_all(
+            [
+                StatementUpload(
+                    account_id=acc_id,
+                    bank="hdfc",
+                    filename="cc.pdf",
+                    file_path="",
+                    status="imported",
+                    due_date="15/07/2026",
+                    total_amount_due="5,000.00",
+                    payment_paid_amount=Decimal("2000.00"),
+                    created_at=datetime.datetime(2026, 7, 1, tzinfo=datetime.UTC),
+                ),
+                StatementUpload(
+                    account_id=acc_id,
+                    bank="hdfc",
+                    filename="copy.pdf",
+                    file_path=str(pdf_path),
+                    status="imported",
+                    due_date="15/07/2026",
+                    total_amount_due="5,000.00",
+                    created_at=datetime.datetime(2026, 7, 3, tzinfo=datetime.UTC),
+                ),
+            ]
+        )
+        await session.flush()
+        for day in (1, 3):
+            session.add(
+                BalanceSnapshot(
+                    account_id=acc_id,
+                    kind="liability",
+                    category="cc_outstanding",
+                    as_of_date=datetime.date(2026, 7, day),
+                    value=Decimal("5000.00"),
+                    source="cc_statement",
+                )
+            )
+        await session.commit()
+        original_id, copy_id = (await session.scalars(select(StatementUpload.id))).all()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=_build_app(maker)), base_url="http://test"
+    ) as client:
+        resp = await client.post(f"/statements/{copy_id}/delete")
+        assert resp.status_code == 303
+        async with maker() as session:
+            snapshots = (await session.scalars(select(BalanceSnapshot))).all()
+            assert [(s.as_of_date, s.value) for s in snapshots] == [
+                (datetime.date(2026, 7, 1), Decimal("3000.00"))
+            ]
+        assert not pdf_path.exists()
+
+        # The last statement goes, so its liability goes too.
+        await client.post(f"/statements/{original_id}/delete")
+    async with maker() as session:
+        assert (await session.scalars(select(BalanceSnapshot))).all() == []
+
+
+@pytest.mark.anyio
 async def test_reprocess_resets_tracking_when_due_changes(
     maker, monkeypatch, tmp_path, statements_dir
 ):
@@ -437,13 +506,20 @@ async def test_reprocess_resets_tracking_when_due_changes(
     ) as client:
         resp = await client.post(f"/statements/{upload_id}/reprocess")
         assert resp.status_code == 303
-        # The second run matches the imported row and imports nothing.
+        # The second run matches the imported row and imports nothing. Its
+        # unreadable new line stays missing, so the upload is not "imported".
+        parsed.transactions.append(
+            h.cc_txn(date="99/99/2026", amount="700.00", narration="UNREADABLE")
+        )
         await client.post(f"/statements/{upload_id}/reprocess")
 
     async with maker() as session:
         txns = (await session.execute(select(Transaction))).scalars().all()
         assert [t.counterparty for t in txns] == ["NEW"]
         upload = await session.get(StatementUpload, upload_id)
+        assert upload.status == "partial_import"
+        assert (upload.imported_count, upload.matched_count) == (1, 0)
+        assert upload.missing_count == 1
         assert upload.payment_status is None
         assert upload.payment_paid_amount == Decimal("0")
         assert upload.payment_paid_at is None

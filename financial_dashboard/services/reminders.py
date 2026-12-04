@@ -523,28 +523,6 @@ async def resync_tracked_cc_payment_state(session, upload: StatementUpload) -> b
     return True
 
 
-async def recompute_cc_payment_for_account(session, account_id: int) -> Decimal | None:
-    """Self-heal an account's latest active CC cycle in the caller's session.
-
-    Intended for the CC-payment transaction DELETE path: after the row is
-    gone (and flushed, so it no longer counts in the SUM), call this to
-    recompute ``payment_paid_amount`` / status / snapshot for the affected
-    account's latest cycle. Returns the recomputed paid sum, or None if the
-    account isn't a CC or has no active cycle. Caller owns the commit.
-    """
-    account = await session.get(Account, account_id)
-    if not account or account.type != "credit_card":
-        return None
-    upload = await _latest_active_cycle(session, account_id, include_paid=True)
-    if upload is None or upload.total_amount_due is None:
-        return None
-    try:
-        parse_cc_amount(upload.total_amount_due)
-    except ValueError, InvalidOperation:
-        return None
-    return await recompute_cc_payment_state(session, upload)
-
-
 async def check_payment_received(txn_id: int, account_id: int, amount) -> bool:
     """Check if a credit transaction satisfies a pending statement payment.
 

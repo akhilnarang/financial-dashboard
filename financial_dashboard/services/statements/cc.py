@@ -81,6 +81,7 @@ from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
 )
 from financial_dashboard.services.linker import build_link_context, link_transaction
+from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
 from financial_dashboard.services.statements.contention import (
@@ -89,6 +90,7 @@ from financial_dashboard.services.statements.contention import (
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.settings import (
     get_setting_int,
     get_telegram_chat_id,
@@ -1614,7 +1616,9 @@ async def enrich_matched_transactions(recon: dict) -> int:
             if not db_txn_id or not (txn := await session.get(Transaction, db_txn_id)):
                 continue
 
-            converted = _take_statement_rupees(txn, entry)
+            was_paid_in_full = await payment_state(session, [txn.id])
+            if converted := _take_statement_rupees(txn, entry):
+                await sync_statuses(session, was_paid_in_full)
             narration = (entry.get("narration") or "").strip()
             if named := takes_narration(txn, narration):
                 txn.counterparty = narration
@@ -2742,13 +2746,8 @@ async def process_statement_email(
                 )
             )
 
-        upload.imported_count = len(imported_rows)
-        upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
         upload.reconciliation_data = reconciliation_to_json(recon)
-        if upload.missing_count == 0:
-            upload.status = "imported"  # all matched or all imported
-        elif imported_rows:
-            upload.status = "partial_import"
+        await refresh_upload_counts(session, upload)
         _dupes, _errs, skip_error = import_skip_summary(recon)
         if skip_error:
             upload.error = skip_error

@@ -29,6 +29,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from financial_dashboard.db import (
     Account,
     Card,
+    Receivable,
+    ReceivableLink,
     StatementUpload,
     Transaction,
 )
@@ -1669,10 +1671,22 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
     # billed amount is outside the settlement band.
     manual_id = await _seed_txn(
         session_factory,
-        amount=Decimal("900.00"),
+        amount=Decimal("950.00"),
         counterparty="SAMPLEHOST",
         amount_source="manual",
     )
+    # The lower billed amount no longer pays the payable it settled.
+    async with session_factory() as session:
+        session.add(
+            Receivable(
+                kind="payable",
+                person="Friend A",
+                amount=Decimal("950.00"),
+                status="settled",
+                links=[ReceivableLink(transaction_id=manual_id, role="payment")],
+            )
+        )
+        await session.commit()
     # A manual row that a line matched by amount cannot pair with a second
     # line too. The second line is a new charge and imports.
     matched_manual_id = await _seed_txn(
@@ -1721,6 +1735,7 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
             row.id: row.counterparty
             for row in (await session.scalars(select(Transaction))).all()
         }
+        status = await session.scalar(select(Receivable.status))
     assert rows[alert_id] == (Decimal("2529.00"), "INR")
     assert rows[other_id] == (Decimal("12.00"), "USD")
     assert rows[mail_id] == (Decimal("1650.00"), "INR")
@@ -1728,6 +1743,7 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
     assert rows[manual_id] == (Decimal("914.00"), "INR")
     assert rows[matched_manual_id] == (Decimal("700.00"), "INR")
     assert sources[manual_id] == sources[matched_manual_id] == "bank"
+    assert status == "open"
     # A cut alert name takes the full narration. Any other name stays.
     assert names[alert_id] == NARRATION.strip()
     assert names[manual_id] == "SAMPLEHOST US"
