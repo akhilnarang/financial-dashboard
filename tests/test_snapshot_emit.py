@@ -118,6 +118,46 @@ async def test_emit_cc_snapshot_matches_dashboard_outstanding_logic(session):
     ]
 
 
+async def test_a_statement_without_a_due_date_sets_no_window(session):
+    """A locked upload of the same load day must not move the window of an
+    older bill. The bill was due before it was loaded, so it ends earlier."""
+    account = await _account(session, "credit_card")
+    loaded = dt.datetime(2026, 5, 10, tzinfo=dt.UTC)
+    session.add_all(
+        [
+            StatementUpload(
+                account_id=account.id,
+                bank=account.bank,
+                filename=name,
+                file_path=f"/tmp/{name}",
+                status=status,
+                due_date=due_date,
+                total_amount_due="10,000.00" if due_date else None,
+                created_at=created,
+            )
+            for name, status, due_date, created in (
+                ("late.pdf", "parsed", "08/05/2026", loaded),
+                ("locked.pdf", "password_required", None, loaded),
+                ("next.pdf", "parsed", "08/07/2026", loaded + dt.timedelta(days=60)),
+            )
+        ]
+    )
+    session.add(
+        BalanceSnapshot(
+            account_id=account.id,
+            kind="liability",
+            category=SnapshotCategory.cc_outstanding.value,
+            as_of_date=loaded.date(),
+            value=Decimal("10000.00"),
+            source="cc_statement",
+        )
+    )
+    await session.flush()
+
+    summary = await current_networth(session, today=dt.date(2026, 6, 10))
+    assert summary.total_liabilities == Decimal("0.00")
+
+
 async def test_emit_cc_snapshot_paid_or_non_positive_is_zero(session):
     account = await _account(session, "credit_card")
     upload = StatementUpload(

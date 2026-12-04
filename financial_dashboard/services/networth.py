@@ -8,7 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import month_end
-from financial_dashboard.db.active_statement import nothing_due_from
+from financial_dashboard.db.active_statement import nothing_due_from, parse_due_date
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind
 from financial_dashboard.db.models import (
     Account,
@@ -91,7 +91,12 @@ async def _card_nothing_due_from(
         .where(StatementUpload.account_id.in_({s.account_id for s in cards}))
         .order_by(StatementUpload.is_active, StatementUpload.id)
     ):
-        if upload.created_at is not None and (zero_on := nothing_due_from(upload)):
+        # A statement without a due date wrote no snapshot.
+        if (
+            upload.created_at is not None
+            and parse_due_date(upload.due_date) is not None
+            and (zero_on := nothing_due_from(upload))
+        ):
             by_load_date[(upload.account_id, upload.created_at.date())] = zero_on
     return {
         s.id: zero_on
