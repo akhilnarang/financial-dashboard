@@ -59,8 +59,4 @@ dev = [
 
 [tool.pytest.ini_options]
 addopts = ["-n", "auto"]
-filterwarnings = [
-    "error",
-    # pymupdf 1.28 reads typing.ByteString at import. pymupdf-lite 2.2 does not.
-    "ignore:'typing.ByteString' and 'collections.abc.ByteString' are deprecated:DeprecationWarning:pymupdf",
-]
+filterwarnings = ["error"]
