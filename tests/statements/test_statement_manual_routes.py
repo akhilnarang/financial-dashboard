@@ -469,7 +469,8 @@ async def test_delete_duplicate_statement_restores_active_liability(
         async with maker() as session:
             snapshots = (await session.scalars(select(BalanceSnapshot))).all()
             assert [(s.as_of_date, s.value) for s in snapshots] == [
-                (datetime.date(2026, 7, 1), Decimal("3000.00"))
+                (datetime.date(2026, 7, 1), Decimal("3000.00")),
+                (datetime.date(2026, 8, 3), Decimal("0.00")),
             ]
         assert not pdf_path.exists()
 

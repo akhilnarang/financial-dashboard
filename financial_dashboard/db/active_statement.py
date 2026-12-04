@@ -53,6 +53,21 @@ def statement_issued_on(upload: StatementUpload) -> date | None:
     return min((d for d in (due, created) if d is not None), default=None)
 
 
+def nothing_due_from(upload: StatementUpload) -> date | None:
+    """Return the first day on which a statement leaves the card nothing due.
+
+    Args:
+        upload: The CC statement.
+
+    Returns:
+        The day after the NOTHING_DUE_AFTER_DAYS window of the bill, or None
+        when the statement has neither date.
+    """
+    if (issued := statement_issued_on(upload)) is None:
+        return None
+    return issued + timedelta(days=NOTHING_DUE_AFTER_DAYS + 1)
+
+
 def no_statement_since(upload: StatementUpload, today: date) -> date | None:
     """Tell whether the bank skipped a cycle after the current bill.
 
