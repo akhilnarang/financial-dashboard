@@ -117,11 +117,13 @@ async def test_ingest_emits_a_holding_row_per_asset_class_and_folio(
         },
     ]
     cas_statement_payload["summary"]["grand_total"] = "190000.00"
+    cas_statement_payload["meta"]["statement_period_end"] = "2026-05-02"
 
     upload = await ingest_cas_payload(session, cas_statement_payload)
     await session.flush()
     snapshot, rows = await _holdings(session, upload)
 
+    assert upload.statement_date == datetime.date(2026, 5, 2)
     assert upload.portfolio_key == "ABCDE1234F"
     assert upload.portfolio_ok is True
     assert upload.grand_total == Decimal("190000.00")

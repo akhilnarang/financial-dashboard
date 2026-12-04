@@ -19,6 +19,8 @@ IST = ZoneInfo("Asia/Kolkata")
 # windows and disagree about how much history is on screen.
 DEFAULT_TREND_MONTHS = 12
 
+STATEMENT_DATE_FORMAT = "%d/%m/%Y"
+
 
 def month_start(day: date, back: int = 0) -> date:
     """The first of the month ``back`` months before ``day``'s month.
@@ -88,6 +90,27 @@ def parse_date(
         return value
     parsed = parse_datetime(value, dayfirst=dayfirst)
     return parsed.date() if parsed else None
+
+
+def parse_statement_date(text: str) -> date:
+    """Parse a statement parser date in the strict ``DD/MM/YYYY`` shape.
+
+    The statement parsers emit only this shape. Any other shape is an
+    error, because a guess can swap the day and the month.
+
+    Args:
+        text: The date string from a parsed statement.
+
+    Returns:
+        The date.
+
+    Raises:
+        ValueError: The text is not a ``DD/MM/YYYY`` date.
+    """
+    try:
+        return datetime.strptime(text.strip(), STATEMENT_DATE_FORMAT).date()
+    except ValueError as exc:
+        raise ValueError(f"Statement date is not DD/MM/YYYY: {text!r}") from exc
 
 
 def email_received_at_ist(received_at: datetime) -> datetime:

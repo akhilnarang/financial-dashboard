@@ -4,7 +4,8 @@ The active statement is the latest by due date. A due-date tie goes to the
 newer upload. A statement without a parseable due date is never active.
 """
 
-from dateutil import parser
+from datetime import datetime
+
 from sqlalchemy import Connection, select, update
 
 from financial_dashboard.db.models import StatementUpload
@@ -29,10 +30,10 @@ def set_active_statement(conn: Connection, account_id: int) -> int | None:
     ):
         if not row.due_date:
             continue
-        # dateutil directly: core.dates would import the db package (a cycle).
+        # Not core.dates.parse_statement_date: core imports the db package.
         try:
-            due = parser.parse(row.due_date, dayfirst=True).date()
-        except ValueError, OverflowError:
+            due = datetime.strptime(row.due_date.strip(), "%d/%m/%Y").date()
+        except ValueError:
             continue
         ranked.append((due, row.id))
     active_id = max(ranked)[1] if ranked else None
