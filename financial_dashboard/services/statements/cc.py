@@ -47,7 +47,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import NamedTuple
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2153,6 +2153,13 @@ async def process_cc_statement_email_summary(
         # One row per (account, statement cycle). Reparse hits this path
         # repeatedly with the same payload; we update the existing row
         # instead of accumulating duplicates.
+        # A zero-due summary has no due date, so the due date cannot tell
+        # one cycle from the next. The email then names the cycle.
+        same_cycle = (
+            StatementUpload.email_id == email_id
+            if due_date_str is None and email_id is not None
+            else true()
+        )
         existing = (
             await session.execute(
                 select(StatementUpload).where(
@@ -2160,6 +2167,7 @@ async def process_cc_statement_email_summary(
                     StatementUpload.account_id == account.id,
                     StatementUpload.due_date == due_date_str,
                     StatementUpload.total_amount_due == total_str,
+                    same_cycle,
                 )
             )
         ).scalar_one_or_none()
