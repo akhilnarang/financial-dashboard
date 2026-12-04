@@ -58,13 +58,23 @@ ACTIVE_STATUSES = (
     PaymentStatus.LATE,
 )
 STALE_DAYS = 7  # stop reminding after this many days past due
+TRACKING_LOOKBACK_DAYS = 31  # one billing cycle
 
 
 async def init_payment_tracking(statement_upload_id: int) -> bool:
     """Set payment_status on a StatementUpload if it has a valid due date.
 
-    Skips if: no due_date, unparseable, more than 1 day past, already tracked, or not the active statement for its account.
+    Skips if: no due_date, unparseable, already tracked, not the active
+    statement for its account, or due more than one billing cycle ago. The
+    last rule keeps an old backfilled cycle untracked. A bill that is due at
+    the end of a month and arrives after the month ends is still tracked.
     Never raises — logs errors internally.
+
+    Args:
+        statement_upload_id: The CC statement upload to track.
+
+    Returns:
+        True when tracking started, else False.
     """
     try:
         async with async_session() as session:
@@ -83,8 +93,7 @@ async def init_payment_tracking(statement_upload_id: int) -> bool:
             except ValueError, InvalidOperation:
                 return False
 
-            today = date.today()
-            if due < today.replace(day=1):
+            if due < date.today() - timedelta(days=TRACKING_LOOKBACK_DAYS):
                 return False
             if not upload.is_active:
                 return False
