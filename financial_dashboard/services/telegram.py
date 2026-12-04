@@ -1304,12 +1304,21 @@ async def send_disambiguation_prompt(payload: dict, chat_id: int) -> None:
     )
 
 
-async def _handle_cc_pay_pick_callback(update, context) -> None:
-    """User picked which CC account a maskless payment-received SMS hit."""
-    from financial_dashboard.db import Transaction, async_session
-    from financial_dashboard.services.reminders import check_payment_received
+async def _handle_cc_pay_pick_callback(update: Update, context) -> None:
+    """User picked which CC account a maskless payment-received SMS hit.
+
+    The pick must come from the configured chat. The row must still have no
+    account, and the account must be one of the cards that the prompt offered.
+    """
+    from financial_dashboard.db import Account
+    from financial_dashboard.services.transactions import relink_transaction
 
     query = update.callback_query
+    if not query or not query.data:
+        return
+    if not query.message or query.message.chat.id != get_telegram_chat_id():
+        await query.answer("Unauthorized")
+        return
     await query.answer()
     # Format: cc_pay_pick:{txn_id}:{account_id|skip}
     parts = query.data.split(":", 2)
@@ -1331,17 +1340,22 @@ async def _handle_cc_pay_pick_callback(update, context) -> None:
         return
 
     async with async_session() as session:
-        async with session.begin():
-            txn = await session.get(Transaction, txn_id)
-            if txn is None:
-                await query.edit_message_text(f"#{txn_id}: transaction not found")
-                return
-            txn.account_id = account_id
-            amount = txn.amount
-
-    try:
-        await check_payment_received(txn_id, account_id, amount)
-    except Exception as exc:
-        logger.warning("check_payment_received failed for txn %s: %s", txn_id, exc)
+        txn = await session.get(Transaction, txn_id)
+        if txn is None:
+            await query.edit_message_text(f"#{txn_id}: transaction not found")
+            return
+        if txn.account_id is not None:
+            await query.edit_message_text(
+                f"#{txn_id}: already linked to account #{txn.account_id}"
+            )
+            return
+        account = await session.get(Account, account_id)
+        if account is None or (account.type, account.bank) != (
+            "credit_card",
+            txn.bank,
+        ):
+            await query.edit_message_text(f"#{txn_id}: that card was not offered")
+            return
+        await relink_transaction(session, txn_id, account_id=account_id, card_id=None)
 
     await query.edit_message_text(f"#{txn_id}: applied to account #{account_id}")
