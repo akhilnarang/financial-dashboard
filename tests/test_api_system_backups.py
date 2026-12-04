@@ -8,7 +8,7 @@ import stat
 import threading
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -149,7 +149,7 @@ async def test_post_creates_verified_online_backup_with_committed_wal_rows(backu
         "size_bytes": metadata["size_bytes"],
         "version": 1,
     }
-    with sqlite3.connect(backup_path) as backup_connection:
+    with closing(sqlite3.connect(backup_path)) as backup_connection:
         assert backup_connection.execute(
             "SELECT value FROM synthetic_rows"
         ).fetchall() == [("committed-row",)]
@@ -182,7 +182,7 @@ async def test_relative_sqlite_path_resolves_without_tilde_expansion(
     backup_path, _manifest_path = _backup_paths(
         literal_directory / "literal-ledger.db", body["backup"]["backup_id"]
     )
-    with sqlite3.connect(backup_path) as backup_connection:
+    with closing(sqlite3.connect(backup_path)) as backup_connection:
         assert backup_connection.execute(
             "SELECT value FROM synthetic_rows"
         ).fetchall() == [("literal-tilde-row",)]
