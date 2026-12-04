@@ -20,6 +20,7 @@ from financial_dashboard.db import (
 from financial_dashboard.exceptions import ConflictException, NotFoundException
 from financial_dashboard.services.linker import LinkContext, build_link_context
 from financial_dashboard.services.reminders import track_or_resync_payment
+from financial_dashboard.services.statement_settlement import ask_about_held_rows
 from financial_dashboard.services.snapshots import emit_bank_snapshot, emit_cc_snapshot
 from financial_dashboard.services.statements.bank import import_bank_row
 from financial_dashboard.services.statements.cc import (
@@ -36,6 +37,7 @@ from financial_dashboard.services.statements.held_rows import (
     row_digest,
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 
 type StatementKind = Literal["cc", "bank"]
 type HeldRowState = Literal["held", "ignored", "imported"]
@@ -154,18 +156,12 @@ async def _record_review(
     upload: StatementUpload | BankStatementUpload,
     recon: dict,
     ignored: IgnoredRows,
-    imported: int,
 ) -> None:
     """Store the decisions and update counts, status, error and snapshot."""
     upload.ignored_rows = ignored.model_dump_json()
-    upload.imported_count = (upload.imported_count or 0) + imported
-    upload.missing_count = sum(1 for e in recon["missing"] if not e.get("imported"))
-    if upload.missing_count == 0:
-        upload.status = "imported"
-    elif imported:
-        upload.status = "partial_import"
     upload.error = import_skip_summary(recon).error_message
     upload.reconciliation_data = json.dumps(recon)
+    await refresh_upload_counts(session, upload)
     match upload:
         case StatementUpload():
             await emit_cc_snapshot(session, upload)
@@ -184,7 +180,8 @@ async def review_held_rows(
     The decisions apply together or not at all. A decision that is already
     in effect does nothing, so a repeated import does not create a second
     row. The upload counts, status, error and snapshot are updated as after
-    an import. A card statement then updates its payment tracking.
+    an import. A card statement then updates its payment tracking, and asks
+    about each imported row that may repeat a stored row.
 
     Args:
         session: A request session with no open transaction work yet.
@@ -202,6 +199,7 @@ async def review_held_rows(
     """
     model = StatementUpload if kind == "cc" else BankStatementUpload
     imported_ids: list[int] = []
+    to_settle: set[int] = set()
     async with session.begin():
         upload = await lock_statement_upload(session, model, upload_id)
         if upload is None or not upload.reconciliation_data:
@@ -218,9 +216,13 @@ async def review_held_rows(
             )
             if txn is not None:
                 imported_ids.append(txn.id)
-        await _record_review(session, upload, recon, ignored, len(imported_ids))
+                if by_key[choice.key].get("ambiguous"):
+                    to_settle.add(by_key[choice.key]["stmt_idx"])
+        await _record_review(session, upload, recon, ignored)
     if kind == "cc" and imported_ids:
         await track_or_resync_payment(upload_id)
+    if to_settle:
+        await ask_about_held_rows(upload_id, to_settle)
     return HeldRowReview(recon, imported_ids)
 
 

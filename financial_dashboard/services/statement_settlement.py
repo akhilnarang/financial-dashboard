@@ -212,13 +212,20 @@ async def answer(
         return SettlementResult("merged", target.id)
 
 
-async def ask_about_held_rows(upload_id: int) -> None:
+async def ask_about_held_rows(
+    upload_id: int, only_rows: set[int] | None = None
+) -> None:
     """Sends one Telegram prompt for each held statement row in an upload.
 
     Rows held because the statement does not reconcile get one note instead.
     The import is already committed, so a failed prompt is not raised. It is
     logged and written to the upload's ``error``, where the statement page
     shows it.
+
+    Args:
+        upload_id: The CC statement upload.
+        only_rows: The ``stmt_idx`` of each row to ask about. None asks about
+            every held row and sends the note.
     """
     from financial_dashboard.db import Account, async_session
     from financial_dashboard.services.settings import get_telegram_chat_id
@@ -241,6 +248,8 @@ async def ask_about_held_rows(upload_id: int) -> None:
                 Reconciliation, reconciliation_from_json(upload.reconciliation_data)
             )
             for entry in held_rows(recon):
+                if only_rows is not None and entry["stmt_idx"] not in only_rows:
+                    continue
                 rows = (
                     await session.scalars(
                         select(Transaction).where(
@@ -276,8 +285,10 @@ async def ask_about_held_rows(upload_id: int) -> None:
                     },
                     chat_id,
                 )
-            if unreconciled := sum(
-                1 for entry in recon["missing"] if entry.get("held_unreconciled")
+            if only_rows is None and (
+                unreconciled := sum(
+                    1 for entry in recon["missing"] if entry.get("held_unreconciled")
+                )
             ):
                 account = await session.get(Account, upload.account_id)
                 await send_statement_balance_note(

@@ -502,6 +502,10 @@ async def test_retry_cc_holds_new_rows_when_statement_does_not_reconcile(
         e["narration"]: e["row_key"]
         for e in json.loads(upload.reconciliation_data)["missing"]
     }
+    async with maker() as session:
+        # A stale count from before counts came from the linked rows.
+        (await session.get(StatementUpload, upload_id)).imported_count = 5
+        await session.commit()
 
     async with AsyncClient(
         transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
@@ -514,6 +518,7 @@ async def test_retry_cc_holds_new_rows_when_statement_does_not_reconcile(
             assert upload.error.startswith(
                 "Statement does not reconcile. 1 new row(s) held."
             )
+            assert upload.imported_count == 1
         assert await _amounts(maker) == [Decimal("500.00"), Decimal("1000.00")]
 
         await web.post(url, data={"key": key["PHANTOM"], "action": "ignore"})

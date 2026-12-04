@@ -35,6 +35,10 @@ from financial_dashboard.db import (
     Transaction,
 )
 from financial_dashboard.services.statements import cc as cc_module
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
 from financial_dashboard.services.statement_settlement import (
     Reconciliation,
     answer,
@@ -1453,7 +1457,8 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
     as its candidate. The row is recorded, and Telegram offers the stored row. A
     prompt that fails is written to the upload's error, so a person sees it.
     An exact line keeps the stored row, but a second alert in the group is
-    free, so the surcharged line is still held and asked about.
+    free, so the surcharged line is still held and asked about. A statement
+    that does not reconcile holds the row, and the owner's import asks too.
     """
     await _seed_account(session_factory)
     stored_id, _free_id = [
@@ -1472,6 +1477,7 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
             for day, amount in (("08/04/2026", "2,500.00"), ("06/04/2026", "2,529.00"))
         ]
     )
+    parsed.reconciliation.reconciled = False
 
     recon = await _reconcile(session_factory, parsed)
 
@@ -1480,8 +1486,7 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
     assert recon["missing"][0]["candidate_transaction_ids"] == [stored_id]
 
     imported, rows = await _import(session_factory, parsed, recon)
-    assert [txn.amount for txn in imported] == [Decimal("2529.00")]
-    assert len(rows) == 3
+    assert (imported, len(rows)) == ([], 2)
     async with session_factory() as session:
         upload = await session.scalar(select(StatementUpload))
         upload.reconciliation_data = reconciliation_to_json(recon)
@@ -1498,15 +1503,28 @@ async def test_a_fuel_surcharge_is_held_for_a_person(session_factory, monkeypatc
 
     monkeypatch.setattr("financial_dashboard.db.async_session", session_factory)
     monkeypatch.setattr(
+        "financial_dashboard.services.reminders.async_session", session_factory
+    )
+    monkeypatch.setattr(
         "financial_dashboard.services.settings.get_telegram_chat_id", lambda: 1
     )
-    for sender in (send, fail):
-        monkeypatch.setattr(
-            "financial_dashboard.services.telegram.send_settlement_prompt", sender
+    monkeypatch.setattr(
+        "financial_dashboard.services.telegram.send_settlement_prompt", send
+    )
+    async with session_factory() as session:
+        review = await review_held_rows(
+            session,
+            "cc",
+            upload_id,
+            [HeldRowChoice(recon["missing"][0]["row_key"], "import")],
         )
-        await ask_about_held_rows(upload_id)
-
+    assert len(review.imported_ids) == 1
     assert prompts == [[stored_id]]
+
+    monkeypatch.setattr(
+        "financial_dashboard.services.telegram.send_settlement_prompt", fail
+    )
+    await ask_about_held_rows(upload_id)
     async with session_factory() as session:
         upload = await session.get(StatementUpload, upload_id)
         assert "prompt for held rows failed" in upload.error
