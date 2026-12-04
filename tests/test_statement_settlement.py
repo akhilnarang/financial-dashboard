@@ -404,9 +404,11 @@ async def test_only_the_row_the_prompt_showed_is_folded_once(maker):
     """Verifies that a fold applies only to the row the prompt showed, and only once.
 
     Without this check, a tap can fold a changed row, or fold one row twice. A
-    row of another holder is a changed row.
+    row of another holder is a changed row. Another held row stops offering
+    the folded row.
     """
-    upload_id = await _seed(maker)
+    other = _row(stmt_idx=1, recorded=3, candidates=(1, 2))
+    upload_id = await _seed(maker, recon=_recon([_row(), other]))
 
     async with maker() as session:
         changed = await answer(
@@ -427,7 +429,11 @@ async def test_only_the_row_the_prompt_showed_is_folded_once(maker):
         first.outcome,
         second.outcome,
     ) == ("stale", "stale", "merged", "stale")
-    assert [row.amount for row in await _rows(maker)] == [Decimal("2529.00")]
+    assert [row.id for row in await _rows(maker)] == [1, 3]
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+    recon = json.loads(upload.reconciliation_data)
+    assert recon["missing"][1]["candidate_transaction_ids"] == [1]
 
 
 async def test_a_fold_that_lowers_a_payment_reopens_its_payable(maker):

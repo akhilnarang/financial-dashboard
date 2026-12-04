@@ -196,8 +196,11 @@ async def answer(
         await requeue_after_enrichment(session, target)
 
         await session.delete(recorded)
-        entry["imported_txn_id"] = target.id
-        entry["ambiguous"] = False
+        # move_references rewrote the stored reconciliation. Read it again.
+        recon = cast(
+            Reconciliation, reconciliation_from_json(upload.reconciliation_data)
+        )
+        _find_row(recon, stmt_idx, digest)["ambiguous"] = False
         upload.reconciliation_data = reconciliation_to_json(recon)
         await refresh_upload_counts(session, upload)
         if (
