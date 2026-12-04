@@ -4,7 +4,8 @@
 These cover the branches ``handle_polled_email`` owns that no other test
 exercises directly:
 
-- SBI declined transaction alerts are notify-only (no Transaction row).
+- Declined and provisional-credit alerts are notify-only (no Transaction
+  row), live and on reparse.
 - The ``telegram.bulk_threshold`` boundary swaps per-row notifications for a
   single bulk summary.
 - A created CC-payment credit reconciles its statement exactly once; a second
@@ -189,15 +190,25 @@ async def _run_handle_polled_email(
 
 
 @pytest.mark.anyio
-async def test_sbi_declined_is_notify_only(session_maker, monkeypatch):
-    """An ``sbi_cc_transaction_declined`` txn is notify-only: the email is
-    marked parsed, NO transaction row is created, and the primary notification
-    carries the ``_declined`` flag."""
+@pytest.mark.parametrize(
+    ("direction", "ledger_role", "flag"),
+    [
+        ("declined", "primary", ("_declined", True)),
+        ("credit", "provisional", ("_ledger_role", "provisional")),
+    ],
+    ids=["declined", "provisional_credit"],
+)
+async def test_notify_only_email_opens_no_row_live_or_on_reparse(
+    session_maker, monkeypatch, direction, ledger_role, flag
+):
+    """A declined charge or a provisional credit moves no money. The live poll
+    sends a notice and opens no row. A single reparse and a bulk reparse of
+    the same email open no row either."""
     rule_id = await _seed_rule(session_maker, bank="sbi")
     txn_data = _txn_data(
         bank="sbi",
-        email_type="sbi_cc_transaction_declined",
-        direction="debit",
+        email_type="sbi_synthetic_alert",
+        direction=direction,
         reference_number=None,
     )
 
@@ -218,22 +229,33 @@ async def test_sbi_declined_is_notify_only(session_maker, monkeypatch):
         monkeypatch,
         rule_id=rule_id,
         txn_data=txn_data,
-        msg_id="sbi-declined-1",
-        raw_bytes=_raw_email(subject="Transaction declined"),
+        msg_id="sbi-notify-only-1",
+        raw_bytes=_raw_email(subject="Synthetic notice"),
+        ledger_role=ledger_role,
     )
 
     assert stats["parsed"] == 1
-    # No transaction row created.
-    async with session_maker() as s:
-        rows = (await s.execute(select(Transaction))).scalars().all()
-        assert rows == []
-        em = (await s.execute(select(Email))).scalar_one()
-        assert em.status == "parsed"
-        assert em.error is None
-    # Declined notification fired with the _declined marker.
     assert len(captured) == 1
-    _, info = captured[0]
-    assert info.get("_declined") is True
+    assert captured[0][1].get(flag[0]) == flag[1]
+
+    async def _assert_no_row_and_parsed() -> int:
+        async with session_maker() as s:
+            assert (await s.execute(select(Transaction))).scalars().all() == []
+            em = (await s.execute(select(Email))).scalar_one()
+            assert em.status == "parsed"
+            assert em.error is None
+            em.status = "failed"
+            await s.commit()
+            return em.id
+
+    email_id = await _assert_no_row_and_parsed()
+    r = await _post_reparse(session_maker, email_id)
+    assert r.status_code == 200, r.text
+    assert r.json()["txn_id"] is None
+    await _assert_no_row_and_parsed()
+    r = await _post_reparse(session_maker, None)
+    assert r.json() == {"succeeded": 1, "skipped": 0, "failed": 0}
+    await _assert_no_row_and_parsed()
 
 
 # ---------------------------------------------------------------------------
@@ -640,7 +662,10 @@ async def test_rtgs_completion_email_stamps_the_reference_and_makes_no_row(
 
 
 async def _post_reparse(session_maker, email_id):
-    """POST /emails/{id}/reparse with the raw loader stubbed."""
+    """POST /emails/{id}/reparse with the raw loader stubbed.
+
+    With ``email_id=None``, POST the bulk reparse of failed emails instead.
+    """
     with (
         patch(
             "financial_dashboard.web.emails.load_or_fetch_raw_email",
@@ -655,6 +680,8 @@ async def _post_reparse(session_maker, email_id):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
+            if email_id is None:
+                return await client.post("/emails/reparse-all-failed")
             return await client.post(f"/emails/{email_id}/reparse")
 
 

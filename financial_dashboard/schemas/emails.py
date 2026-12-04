@@ -215,6 +215,8 @@ class EmailMergePreview(BaseModel):
         "conflict",
         "multiple_linked",
         "completion",
+        "notify_only",
+        "declined",
     ]
     target_transaction_id: int | None
     match_kind: Annotated[str | None, Field(max_length=32)]
@@ -222,6 +224,11 @@ class EmailMergePreview(BaseModel):
     identity_conflicts: Annotated[list[str], Field(max_length=4)]
     linked_attribution_refresh: bool
     match_evidence: MatchEvidencePreview | None
+    protection_reasons: Annotated[list[str], Field(max_length=4)] = []
+    """Why a reparse only fills the linked row's empty fields. Empty when the
+    reparse overwrites the row with the email's parse."""
+    refresh_changed_fields: Annotated[list[str], Field(max_length=32)] = []
+    """Stored fields that "Refresh from email" would change on the linked row."""
 
 
 class EmailParsePreviewResponse(BaseModel):

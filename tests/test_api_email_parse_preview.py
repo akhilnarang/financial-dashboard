@@ -148,21 +148,29 @@ async def test_email_parse_preview_projects_insert_without_writes(
         "identity_conflicts": [],
         "linked_attribution_refresh": False,
         "match_evidence": None,
+        "protection_reasons": [],
+        "refresh_changed_fields": [],
     }
+
+    # A declined charge opens no row on a reparse, so the preview says so.
+    _patch_raw_and_parse(monkeypatch, _transaction_parse(direction="declined"))
+    response = await client.post(f"/api/emails/{email.id}/parse-preview")
+    assert response.json()["merge"]["action"] == "declined"
 
 
 async def test_email_parse_preview_projects_linked_refresh(
     client, session, monkeypatch
 ):
     """A reparse refuses a saved label over a stored bank name, so the preview
-    must not offer that change either."""
+    must not offer that change either. For a row that a manual edit touched,
+    the preview names the reason and what "Refresh from email" would change."""
     email = await _email(session)
     transaction = Transaction(
         email_id=email.id,
         bank="synthetic-bank",
         email_type="synthetic_transaction_alert",
         direction="debit",
-        amount=Decimal("12.34"),
+        amount=Decimal("99.00"),
         currency="INR",
         transaction_date=datetime.date(2030, 1, 2),
         transaction_time=datetime.time(10, 30),
@@ -182,14 +190,31 @@ async def test_email_parse_preview_projects_linked_refresh(
     merge = response.json()["merge"]
     assert merge["action"] == "refresh_linked"
     assert merge["target_transaction_id"] == transaction.id
-    assert merge["identity_conflicts"] == []
+    assert merge["identity_conflicts"] == ["amount"]
     assert merge["linked_attribution_refresh"] is True
-    assert set(merge["changed_fields"]) == {"card_mask", "channel", "raw_description"}
+    assert set(merge["changed_fields"]) == {
+        "amount",
+        "card_mask",
+        "channel",
+        "raw_description",
+    }
+    assert merge["protection_reasons"] == []
+
+    stored = await session.get(Transaction, transaction.id)
+    stored.amount_source = "manual"
+    await session.commit()
+
+    merge = (await client.post(f"/api/emails/{email.id}/parse-preview")).json()["merge"]
+    assert merge["protection_reasons"] == ["manual_amount"]
+    assert "amount" not in merge["changed_fields"]
+    assert "amount" in merge["refresh_changed_fields"]
 
 
-async def test_email_parse_preview_reports_claimed_reference_conflict(
+async def test_email_parse_preview_projects_match_on_claimed_reference(
     client, session, monkeypatch
 ):
+    """A reparse joins a reference hit that another email owns, as the live
+    poll does. The preview must report that match, not an insert."""
     incoming = await _email(session)
     claimed_source = await _email(session)
     transaction = Transaction(
@@ -212,9 +237,8 @@ async def test_email_parse_preview_reports_claimed_reference_conflict(
     response = await client.post(f"/api/emails/{incoming.id}/parse-preview")
 
     assert response.status_code == 200
-    assert response.json()["merge"]["action"] == "conflict"
+    assert response.json()["merge"]["action"] == "match"
     assert response.json()["merge"]["target_transaction_id"] == transaction.id
-    assert response.json()["merge"]["match_kind"] == "claimed_reference"
 
 
 async def test_email_parse_preview_flags_truncated_linked_transactions(

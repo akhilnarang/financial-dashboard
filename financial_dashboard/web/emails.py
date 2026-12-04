@@ -52,27 +52,25 @@ from financial_dashboard.services.cc_disambiguation import (
     resolve_cc_payment_account,
     should_auto_reconcile_statement,
 )
-from financial_dashboard.services.categorization.self_transfer import (
-    apply_reference_self_transfer_rule,
-)
 from financial_dashboard.services.email_attachments import (
     lock_email_for_attachment,
+)
+from financial_dashboard.services.email_refresh import (
+    protection_reasons,
+    refresh_from_email as refresh_from_email_parse,
 )
 from financial_dashboard.services.emails import (
     _COMPLETION_ROLE,
     complete_email_reference,
     parse_email_by_kind,
 )
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.txn_merge import (
     DUP_DEFER_NOTE,
-    _alias_must_not_replace,
     DUP_DEFER_PREFIX,
-    EnrichmentDiff,
-    find_match,
     merge_transaction,
-    sync_counterparty_source,
 )
 from financial_dashboard.services.settings import (
     get_telegram_chat_id,
@@ -95,6 +93,18 @@ logger = logging.getLogger(__name__)
 
 templates = get_templates()
 router = APIRouter()
+
+_NOTIFIED_ROW_FIELDS = (
+    "bank",
+    "direction",
+    "amount",
+    "currency",
+    "counterparty",
+    "transaction_date",
+    "transaction_time",
+    "card_mask",
+    "channel",
+)
 
 
 @router.get("/emails", response_class=HTMLResponse)
@@ -393,15 +403,35 @@ async def _apply_reparsed_transaction(
     *,
     was_dup_deferred: bool,
     force_new: bool,
+    refresh_from_email: bool = False,
 ) -> _ReparseTxnResult:
-    """Shared upsert/merge for a reparsed email's transaction, used by both
-    the single-email reparse and the bulk reparse-all-failed path so they
-    dedup identically.
+    """Apply a reparsed email's transaction through the live merge rules.
+
+    The single reparse and the bulk reparse both call this, so they dedup the
+    same way as the live poll. The email's parse overwrites a row that the
+    email owns while the email is the row's only source of truth. A row that a
+    statement, a manual edit or another source touched gets only its empty
+    fields filled. ``refresh_from_email`` overwrites such a row anyway. The
+    source and the account link are kept. Any other email
+    goes through ``merge_transaction``. A deferred match stays deferred. Only
+    ``force_new`` inserts past the matcher.
 
     Caller owns the surrounding ``session.begin()`` block and the
     ``IntegrityError`` / ``MultipleResultsFound`` handling; this opens a
-    ``begin_nested()`` savepoint for the upsert. May mutate ``em.status`` /
-    ``em.error`` (re-defer) and ``txn_data`` (account_label / channel).
+    ``begin_nested()`` savepoint. May mutate ``em.status`` / ``em.error``
+    (re-defer) and ``txn_data`` (the stored row's fields for the message).
+
+    Args:
+        session: Open session inside the caller's transaction.
+        em: The locked ``Email`` row that is reparsed.
+        txn_data: Normalized transaction fields from the parser.
+        was_dup_deferred: True when the email was ``[dup-defer]`` skipped.
+        force_new: True when the user confirms a separate transaction.
+        refresh_from_email: True when the user asks to overwrite a touched
+            row with the email's parse.
+
+    Returns:
+        The side effects for the caller to fire after commit.
     """
     txn_id = None
     deferred_noop = False
@@ -415,169 +445,43 @@ async def _apply_reparsed_transaction(
     pending_disambiguation: dict | None = None
 
     async with session.begin_nested():
-        # Upsert: if a transaction is already attached to this email (the
-        # common case when reparse is invoked to pick up a downstream fix
-        # like the new CC disambiguation), update it in place rather than
-        # inserting a duplicate. Account/card FKs are cleared so the linker
-        # re-runs from scratch on the refreshed parser fields.
         existing = (
             await session.execute(
                 select(Transaction).where(Transaction.email_id == em.id)
             )
         ).scalar_one_or_none()
-        cross_channel = None
-        match_deferred = False
-        if existing is None and was_dup_deferred and not force_new:
-            # A [dup-defer] email reparsed without explicit confirmation must
-            # stay skipped — the dup-defer gate takes precedence over any
-            # cross-channel match the matcher might now find. Otherwise a
-            # deferred row silently flips to enriched/parsed on reparse,
-            # robbing the user of the deliberate manual decision.
-            em.status = "skipped"
-            em.error = DUP_DEFER_NOTE
-            txn_row = None
-            deferred_noop = True
-        elif existing is None:
-            # No row attached to this email yet. The same event may already
-            # exist from another channel (e.g. an SMS), so consult the
-            # cross-channel matcher before inserting — otherwise a reparse
-            # double-counts it. The live ingest path dedups via
-            # merge_transaction; route the match through it so the email
-            # enriches the existing row (fill-don't-clobber, guarded
-            # email_id, source='sms+email') instead of a blind overwrite.
-            # Only adopt rows not already claimed by another email, so we
-            # never steal a link.
-            decision = await find_match(session, txn_data, "email")
-            if (
-                decision.action == "match"
-                and decision.transaction is not None
-                and decision.transaction.email_id is None
-            ):
-                cross_channel = decision.transaction
-            elif decision.action == "defer" and decision.kind == "ref_amount_mismatch":
-                # A ref hit whose amount disagrees — the symptom of a
-                # non-unique parsed reference_number. A blind insert here
-                # would violate the (bank, reference_number, direction)
-                # unique index; park the email for manual review instead.
-                # Clicking Parse (force_new) overrides and inserts (below).
-                # Other defers (fuzzy duplicate multiplicity) keep the
-                # historical reparse contract: insert own row.
-                match_deferred = True
-        # `was_orphaned` distinguishes "fix a historical unlinked row"
-        # (account_id was None → the original parse never fired
-        # check_payment_received, so firing now is correct) from "re-apply an
-        # already-processed payment" (account_id was set → the statement was
-        # already credited, so firing again would double-count).
-        was_orphaned = (
-            (existing is None and cross_channel is None)
-            or (existing is not None and existing.account_id is None)
-            or (cross_channel is not None and cross_channel.account_id is None)
-        )
-        if cross_channel is not None:
-            # Enrich the matched cross-channel row via the canonical merger:
-            # it attaches the email (guarded email_id), sets source='sms+email',
-            # and applies downgrade-safe field merges (so a richer SMS value
-            # like an in-body time is not clobbered by the email's null). It
-            # does NOT clear FKs, so an already-linked row keeps its account.
-            merge_outcome, txn_row, merge_diff = await merge_transaction(
-                session, "email", txn_data, email_id=em.id
+        txn_row: Transaction | None = None
+        if existing is not None:
+            diff = await refresh_from_email_parse(
+                session,
+                existing,
+                txn_data,
+                overwrite=refresh_from_email
+                or not await protection_reasons(session, existing),
             )
-            if merge_outcome == "enriched":
-                joined_existing_row = True
-                if merge_diff.changed_fields:
-                    enrichment_diff = merge_diff
-            if merge_outcome == "deferred":
-                # The destination email slot may have been claimed after the
-                # initial match. Preserve the source for later review instead
-                # of reporting success or enriching a row this email does not
-                # own.
-                em.status = "skipped"
-                em.error = DUP_DEFER_NOTE
-                deferred_noop = True
-        elif existing is not None:
-            # This email already owns a row. It refreshes that row, so it
-            # makes nothing new.
-            joined_existing_row = True
-            # In-place refresh to pick up parser fixes. Skip None values so a
-            # field already enriched from another source (e.g. an SMS-only
-            # balance or a richer counterparty) is not clobbered by an email
-            # whose txn_data carries that field as None — the email txn_data
-            # always contains every key, including ones the email couldn't
-            # provide. Non-None parser values still overwrite as before.
-            # These two columns describe the stored transaction_time and the
-            # parser that made the row. This loop must not write them. It
-            # would set them from the email while the row keeps a time that
-            # the SMS supplied, and the row would then claim a time source
-            # that it does not have.
-            _describes_the_stored_row = (
-                "transaction_time_is_received_time",
-                "identifies_by",
-                "counterparty_source",
-            )
-            previous_transaction_time = existing.transaction_time
-            refresh_diff = EnrichmentDiff()
-            for key, value in txn_data.items():
-                if value is not None and key not in _describes_the_stored_row:
-                    previous_value = getattr(existing, key)
-                    if (
-                        key == "counterparty"
-                        and previous_value is not None
-                        and _alias_must_not_replace(existing, txn_data)
-                    ):
-                        # Same rule as the matcher, on a reparse too.
-                        continue
-                    if previous_value is None:
-                        refresh_diff.filled[key] = value
-                    elif previous_value != value:
-                        refresh_diff.overwritten[key] = (previous_value, value)
-                    setattr(existing, key, value)
-            if {"amount", "currency"} & (
-                refresh_diff.filled.keys() | refresh_diff.overwritten.keys()
-            ):
-                existing.amount_source = "bank"
-            if existing.transaction_time != previous_transaction_time:
-                # This column describes the stored time. If a refresh changes
-                # the time, it must also change the time source. If it does
-                # not, the matcher can use the unsafe 10-minute window for a
-                # time that came from message arrival.
-                existing.transaction_time_is_received_time = bool(
-                    txn_data["transaction_time_is_received_time"]
-                )
-            # This column describes the stored name, so it must follow it. An
-            # equal name changes no field, and still settles the source.
-            sync_counterparty_source(existing, txn_data)
-            if refresh_diff.changed_fields:
-                enrichment_diff = refresh_diff
-            existing.account_id = None
-            existing.card_id = None
             txn_row = existing
-        elif (was_dup_deferred or match_deferred) and not force_new:
-            # Withheld duplicate, no manual confirmation: re-defer rather than
-            # insert. Restore the skipped state and bail out of the txn block
-            # without creating a row. Covers both a previously [dup-defer]'d
-            # email and a fresh amount-mismatch ref defer raised by find_match
-            # above.
+            joined_existing_row = True
+            if diff.changed_fields:
+                enrichment_diff = diff
+        elif not was_dup_deferred or force_new:
+            outcome, txn_row, diff = await merge_transaction(
+                session, "email", txn_data, email_id=em.id, force_new=force_new
+            )
+            if outcome == "enriched":
+                joined_existing_row = True
+                if diff.changed_fields:
+                    enrichment_diff = diff
+        if txn_row is None:
             em.status = "skipped"
             em.error = DUP_DEFER_NOTE
-            txn_row = None
             deferred_noop = True
         else:
-            txn_row = Transaction(email_id=em.id, **txn_data)
-            session.add(txn_row)
-        if txn_row is None:
-            # Deferred no-op (withheld duplicate, no force_new): skip all
-            # post-insert linking / notification / payment-check plumbing. The
-            # skipped status set above stands.
-            pass
-        else:
-            await session.flush()
-            await apply_reference_self_transfer_rule(session, txn_row)
-            if txn_row.account_id is None:
-                # Run the linker for fresh inserts, own-orphan upserts (FKs
-                # just cleared), and cross-channel rows that arrived unlinked.
-                # An already-linked cross-channel row is left untouched.
-                _link_ctx = await build_link_context(session)
-                link_transaction(_link_ctx, txn_row)
+            # An unlinked row never fired check_payment_received. A linked
+            # row already credited its statement, so a second check would
+            # double-count.
+            was_orphaned = txn_row.account_id is None
+            if was_orphaned:
+                link_transaction(await build_link_context(session), txn_row)
                 await session.flush()
             # Maskless CC bill-payment: try amount-match against open
             # statements; else queue a Telegram prompt.
@@ -591,20 +495,12 @@ async def _apply_reparsed_transaction(
             card_obj = (
                 await session.get(Card, txn_row.card_id) if txn_row.card_id else None
             )
-            txn_data["account_label"] = build_account_label(account_obj, card_obj)
-            txn_data["channel"] = txn_row.channel
-            # Only auto-reconcile when the original parse did NOT already
-            # credit the statement. Two cases qualify:
-            #   - Fresh insert (no prior txn for this email).
-            #   - Upsert of a previously-orphaned txn (prior account_id was
-            #     None, so check_payment_received never fired the first time
-            #     round — this is the "fix a historical orphan via reparse"
-            #     workflow).
-            # If the prior row was already linked, the statement was already
-            # credited; re-firing would double-count payment_paid_amount on a
-            # PARTIALLY_PAID statement. The redundant `account_id is not None`
-            # is for ty — should_auto_reconcile_statement already guarantees
-            # it at runtime but ty can't narrow helper calls.
+            # The message shows the stored row, not the parse it may refuse.
+            txn_data.update(
+                {field: getattr(txn_row, field) for field in _NOTIFIED_ROW_FIELDS},
+                account_label=build_account_label(account_obj, card_obj),
+            )
+            # The redundant `account_id is not None` is for ty.
             if (
                 was_orphaned
                 and should_auto_reconcile_statement(txn_row)
@@ -631,6 +527,7 @@ async def reparse_email(
     email_id: int,
     force_new: Annotated[bool, Query()] = False,
     session: AsyncSession = Depends(get_session),
+    refresh_from_email: Annotated[bool, Query()] = False,
 ) -> ReparseEmailResponse:
     """Re-parse a failed email, loading raw bytes from the spool or re-fetching
     from the provider if the spool has aged out.
@@ -638,8 +535,10 @@ async def reparse_email(
     ``force_new=true`` is the manual confirmation that a ``[dup-defer]`` email
     is a genuine separate transaction: without it, reparsing a deferred email
     does NOT insert a row (it would re-create the duplicate the matcher
-    deliberately withheld). Returns JSON so the caller can update the UI
-    without a full-page redirect.
+    deliberately withheld). ``refresh_from_email=true`` writes the email's
+    parse over the row that the email owns, even when a statement or a manual
+    edit touched it. Returns JSON so the caller can update the UI without a
+    full-page redirect.
     """
     email_row = await session.get(Email, email_id)
     if not email_row:
@@ -777,7 +676,12 @@ async def reparse_email(
         pending_disambiguation: dict | None = None
         enrichment_diff = None
         joined_existing_row = False
-        if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+        if txn_data and non_ledger_kind(
+            dispatch_result.ledger_role, txn_data["direction"]
+        ):
+            # A declined or notify-only alert opens no row, on a reparse too.
+            pass
+        elif txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
             # A completion leg opens no row of its own, on a reparse too.
             completion_unpaired = not await complete_email_reference(
                 session, em, txn_data
@@ -797,6 +701,7 @@ async def reparse_email(
                     txn_data,
                     was_dup_deferred=was_dup_deferred,
                     force_new=force_new,
+                    refresh_from_email=refresh_from_email,
                 )
             except IntegrityError:
                 em.status = "skipped"
@@ -952,8 +857,16 @@ async def reparse_all_failed(
         )
         txn_data = dispatch_result.txn_data
         stmt_result = dispatch_result.stmt_result
+        opens_no_row = bool(txn_data) and (
+            non_ledger_kind(dispatch_result.ledger_role, txn_data["direction"])
+            is not None
+        )
 
-        if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+        if (
+            txn_data
+            and not opens_no_row
+            and dispatch_result.ledger_role == _COMPLETION_ROLE
+        ):
             # A completion leg opens no row of its own, on a reparse too.
             async with session.begin():
                 email = await lock_email_for_attachment(session, email_row.id)
@@ -1021,7 +934,7 @@ async def reparse_all_failed(
                         email_row.id,
                     )
 
-            if txn_data:
+            if txn_data and not opens_no_row:
                 try:
                     # Route through the SAME upsert/merge the single-email
                     # reparse uses so the bulk path dedups identically (a

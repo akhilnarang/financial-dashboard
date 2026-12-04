@@ -18,17 +18,20 @@ from financial_dashboard.integrations.email.body import load_or_fetch_raw_email
 from financial_dashboard.schemas import emails as email_schemas
 from financial_dashboard.schemas import sms as sms_schemas
 from financial_dashboard.schemas.parse_previews import MatchEvidencePreview
+from financial_dashboard.services.email_refresh import (
+    email_fill_diff,
+    email_overwrite_diff,
+    protection_reasons,
+)
 from financial_dashboard.services.emails import _process_email_full
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.sms_pipeline import (
     COMPLETION_ROLE,
-    DECLINED_DIRECTION,
-    NOTIFY_ONLY_ROLES,
     _find_completion_primary,
     parsed_sms_to_txn_data,
 )
 from financial_dashboard.services.txn_merge import (
     DUP_DEFER_PREFIX,
-    _alias_must_not_replace,
     _bank_name_replaces_alias,
     MatchEvidence,
     compute_applied_enrichment_diff,
@@ -241,10 +244,8 @@ async def preview_sms_parse(
     )
     if txn_data is None:
         merge = _empty_merge()
-    elif parsed.ledger_role in NOTIFY_ONLY_ROLES and txn_data["direction"] == "credit":
-        merge = _empty_merge("notify_only")
-    elif txn_data["direction"] == DECLINED_DIRECTION:
-        merge = _empty_merge("declined")
+    elif gate := non_ledger_kind(parsed.ledger_role, txn_data["direction"]):
+        merge = _empty_merge(gate)
     elif parsed.ledger_role == COMPLETION_ROLE:
         # A completion leg does not enter the matcher. It stamps its reference
         # onto the one matching primary row, or skips. Project that, so the
@@ -378,38 +379,6 @@ def _statement_summary_preview(
     )
 
 
-def _email_refresh_fields(existing: Transaction, txn_data: dict[str, Any]) -> list[str]:
-    """Project direct parser-field changes for a linked email transaction.
-
-    Args:
-        existing: Transaction currently linked to the email.
-        txn_data: Non-null fields produced by the current parser.
-
-    Returns:
-        Field names whose proposed non-null values differ from storage. Derived
-        attribution changes are excluded because attribution reruns separately.
-    """
-    changed = [
-        field
-        for field, value in txn_data.items()
-        if value is not None and getattr(existing, field) != value
-    ]
-    # The reparse refuses a user label over a stored name, so the preview must
-    # not offer it. counterparty_source rides along with the name it describes.
-    if existing.counterparty is not None and _alias_must_not_replace(
-        existing, txn_data
-    ):
-        # The reparse refuses a label over a stored name. It still fills an
-        # empty one.
-        changed = [
-            f for f in changed if f not in ("counterparty", "counterparty_source")
-        ]
-    elif "counterparty" not in changed:
-        # The column follows the name it describes.
-        changed = [f for f in changed if f != "counterparty_source"]
-    return changed
-
-
 def _email_merge(
     action: Literal[
         "none",
@@ -419,9 +388,10 @@ def _email_merge(
         "match",
         "insert",
         "defer",
-        "conflict",
         "multiple_linked",
         "completion",
+        "notify_only",
+        "declined",
     ],
     *,
     target_id: int | None = None,
@@ -430,6 +400,8 @@ def _email_merge(
     identity_conflicts: list[str] | None = None,
     linked_attribution_refresh: bool = False,
     match_evidence: MatchEvidence | None = None,
+    protection_reasons: list[str] | None = None,
+    refresh_changed_fields: list[str] | None = None,
 ) -> email_schemas.EmailMergePreview:
     """Build a bounded projection of the email reparse decision.
 
@@ -441,6 +413,10 @@ def _email_merge(
         identity_conflicts: Immutable identity fields that disagree with parsing.
         linked_attribution_refresh: Whether linked-source attribution would rerun.
         match_evidence: Internal candidate and gate diagnostics, when matching ran.
+        protection_reasons: Why a reparse only fills the linked row's empty
+            fields. Empty when the reparse overwrites the row.
+        refresh_changed_fields: Stored fields that "Refresh from email" would
+            change on the linked row.
 
     Returns:
         Serializable merge projection with empty collections substituted for
@@ -453,6 +429,8 @@ def _email_merge(
         changed_fields=changed_fields or [],
         identity_conflicts=identity_conflicts or [],
         linked_attribution_refresh=linked_attribution_refresh,
+        protection_reasons=protection_reasons or [],
+        refresh_changed_fields=refresh_changed_fields or [],
         match_evidence=(
             _match_evidence_preview(match_evidence)
             if match_evidence is not None
@@ -615,17 +593,28 @@ async def preview_email_parse(
             )
         elif txn_data is None:
             merge = _email_merge("none")
+        elif gate := non_ledger_kind(parsed.ledger_role, txn_data["direction"]):
+            merge = _email_merge(gate)
         elif len(linked) > 1:
             merge = _email_merge("multiple_linked")
         elif linked:
             existing = linked[0]
+            with session.no_autoflush:
+                reasons = await protection_reasons(session, existing)
+            overwrite = email_overwrite_diff(existing, txn_data).changed_fields
             merge = _email_merge(
                 "refresh_linked",
                 target_id=existing.id,
                 match_kind="linked_source",
-                changed_fields=_email_refresh_fields(existing, txn_data),
+                changed_fields=(
+                    email_fill_diff(existing, txn_data).changed_fields
+                    if reasons
+                    else overwrite
+                ),
                 identity_conflicts=_identity_conflicts(existing, txn_data),
-                linked_attribution_refresh=True,
+                linked_attribution_refresh=existing.account_id is None,
+                protection_reasons=reasons,
+                refresh_changed_fields=overwrite,
             )
         elif parsed.ledger_role == COMPLETION_ROLE:
             # A completion leg does not enter the matcher. It stamps its
@@ -661,11 +650,7 @@ async def preview_email_parse(
                 decision = await find_match(
                     session, txn_data, "email", evidence=evidence
                 )
-            if (
-                decision.action == "match"
-                and decision.transaction is not None
-                and decision.transaction.email_id is None
-            ):
+            if decision.action == "match" and decision.transaction is not None:
                 diff = compute_applied_enrichment_diff(
                     decision.transaction, txn_data, "email", decision.kind
                 )
@@ -676,23 +661,11 @@ async def preview_email_parse(
                     changed_fields=diff.changed_fields,
                     match_evidence=evidence,
                 )
-            elif (
-                decision.action == "match"
-                and decision.transaction is not None
-                and decision.transaction.email_id is not None
-                and (txn_data.get("reference_number") or "").strip()
-                and decision.transaction.reference_number
-                == (txn_data.get("reference_number") or "").strip()
-            ):
+            elif decision.action == "defer":
                 merge = _email_merge(
-                    "conflict",
-                    target_id=decision.transaction.id,
-                    match_kind="claimed_reference",
+                    "defer",
+                    match_kind=decision.kind or decision.deferral_reason,
                     match_evidence=evidence,
-                )
-            elif decision.action == "defer" and decision.kind == "ref_amount_mismatch":
-                merge = _email_merge(
-                    "defer", match_kind=decision.kind, match_evidence=evidence
                 )
             else:
                 merge = _email_merge("insert", match_evidence=evidence)

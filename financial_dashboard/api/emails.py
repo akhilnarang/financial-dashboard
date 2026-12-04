@@ -136,9 +136,16 @@ async def email_reparse(
     email_id: Annotated[DatabaseId, Path()],
     session: AsyncSessionDep,
     force_new: Annotated[bool, Query()] = False,
+    refresh_from_email: Annotated[bool, Query()] = False,
 ) -> email_schemas.ReparseEmailResponse:
-    """Run the canonical email reparse behavior through the JSON API."""
-    return await reparse_email_service(email_id, force_new, session)
+    """Run the canonical email reparse behavior through the JSON API.
+
+    ``refresh_from_email=true`` writes the email's parse over the row that
+    the email owns, even when a statement or a manual edit touched it.
+    """
+    return await reparse_email_service(
+        email_id, force_new, session, refresh_from_email=refresh_from_email
+    )
 
 
 @router.post("/emails/{email_id}/resolve-duplicate")
