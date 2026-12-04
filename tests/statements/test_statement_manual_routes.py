@@ -384,16 +384,20 @@ async def test_mark_unpaid_preserves_partial(maker, status):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("total_due", "kept"),
-    [("6,000.00", False), ("5000.00", True)],
-    ids=["total-changed", "format-only"],
+    ("due_date", "total_due", "kept", "offsets"),
+    [
+        ("15/08/2026", "6,000.00", False, "[]"),
+        ("15/8/2026", "5000.00", True, '["7"]'),
+        ("20/08/2026", "5,000.00", True, "[]"),
+    ],
+    ids=["total-changed", "format-only", "due-changed"],
 )
 async def test_reprocess_resets_tracking_only_when_total_changes(
-    maker, monkeypatch, tmp_path, statements_dir, total_due, kept
+    maker, monkeypatch, tmp_path, statements_dir, due_date, total_due, kept, offsets
 ):
     """Reprocess clears a manual PAID when the parsed total changes. A change
-    of format only keeps it. A second reprocess must not import the same rows
-    again."""
+    of format only keeps it. A new due date keeps it but clears the sent
+    reminders. A second reprocess must not import the same rows again."""
     import financial_dashboard.web.statements as cc_routes
 
     acc_id = await h.add_cc_account(maker)
@@ -419,7 +423,7 @@ async def test_reprocess_resets_tracking_only_when_total_changes(
 
     parsed = h.cc_parsed(
         card_number="XXXX XXXX XXXX 1234",
-        due_date="15/08/2026",
+        due_date=due_date,
         total_due=total_due,
         transactions=[
             h.cc_txn(date="01/08/2026", amount="500.00", narration="NEW"),
@@ -441,10 +445,10 @@ async def test_reprocess_resets_tracking_only_when_total_changes(
         assert [t.counterparty for t in txns] == ["NEW"]
         upload = await session.get(StatementUpload, upload_id)
         assert upload.total_amount_due == total_due
+        assert upload.payment_sent_offsets == offsets
         if kept:
             assert upload.payment_status == PaymentStatus.PAID
             assert upload.payment_paid_amount == Decimal("5000.00")
         else:
             assert upload.payment_status is None
             assert upload.payment_paid_amount == Decimal("0")
-            assert upload.payment_sent_offsets == "[]"

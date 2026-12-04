@@ -31,6 +31,16 @@ def parse_cc_date(date_str: str) -> date:
     return parsed
 
 
+def _due_value(text: str | None) -> date | str | None:
+    """Return a due date as a date, or as text when it does not parse."""
+    if not text:
+        return None
+    try:
+        return parse_cc_date(text)
+    except ValueError, OverflowError:
+        return text
+
+
 def _total_value(text: str | None) -> Decimal | str | None:
     """Return a total due as an amount, or as text when it does not parse."""
     if not text:
@@ -49,18 +59,24 @@ def apply_statement_facts(
     The totals are compared as amounts, not as text, so a change of format
     only keeps the payment state. A real change of the total clears the
     payment state, so a "Mark as Paid" for the old total does not hide the
-    new one. The caller must then start tracking again.
+    new one. The caller must then start tracking again. A real change of
+    the due date keeps the payment state but clears the sent reminders, so
+    the reminders for the new date are sent.
 
     Args:
         upload: The statement to update.
         due_date: The parsed due date text.
         total_amount_due: The parsed total due text.
     """
+    due_changed = _due_value(upload.due_date) != _due_value(due_date)
     total_changed = _total_value(upload.total_amount_due) != _total_value(
         total_amount_due
     )
     upload.due_date = due_date
     upload.total_amount_due = total_amount_due
+    if due_changed:
+        upload.payment_sent_offsets = "[]"
+        upload.payment_last_reminded_at = None
     if total_changed:
         upload.payment_status = None
         upload.payment_paid_amount = Decimal(0)
