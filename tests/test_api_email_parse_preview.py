@@ -170,7 +170,7 @@ async def test_email_parse_preview_projects_linked_refresh(
         bank="synthetic-bank",
         email_type="synthetic_transaction_alert",
         direction="debit",
-        amount=Decimal("12.34"),
+        amount=Decimal("99.00"),
         currency="INR",
         transaction_date=datetime.date(2030, 1, 2),
         transaction_time=datetime.time(10, 30),
@@ -190,13 +190,17 @@ async def test_email_parse_preview_projects_linked_refresh(
     merge = response.json()["merge"]
     assert merge["action"] == "refresh_linked"
     assert merge["target_transaction_id"] == transaction.id
-    assert merge["identity_conflicts"] == []
+    assert merge["identity_conflicts"] == ["amount"]
     assert merge["linked_attribution_refresh"] is True
-    assert set(merge["changed_fields"]) == {"card_mask", "channel", "raw_description"}
+    assert set(merge["changed_fields"]) == {
+        "amount",
+        "card_mask",
+        "channel",
+        "raw_description",
+    }
     assert merge["protection_reasons"] == []
 
     stored = await session.get(Transaction, transaction.id)
-    stored.amount = Decimal("99.00")
     stored.amount_source = "manual"
     await session.commit()
 

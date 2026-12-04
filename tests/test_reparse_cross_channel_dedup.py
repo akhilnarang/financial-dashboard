@@ -33,6 +33,8 @@ from financial_dashboard.db import (
     BankStatementUpload,
     Email,
     FetchRule,
+    Receivable,
+    ReceivableLink,
     Transaction,
 )
 from financial_dashboard.integrations.email.body import RawEmailResult
@@ -570,14 +572,25 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("touch", ["manual_amount", "statement_match"])
+@pytest.mark.parametrize(
+    "touch",
+    [
+        "manual_amount",
+        "statement_link",
+        "statement_match",
+        "other_source",
+        "attachment",
+        "receivable_link",
+    ],
+)
 async def test_reparse_protects_touched_row_until_refresh_from_email(
     session_maker, touch
 ):
-    """A reparse must not undo what the user or a statement set. It keeps
-    the amount, the earlier date and the account link, and fills only the
-    empty fields. The explicit refresh writes the email's parse over the row
-    and still keeps the account link."""
+    """A reparse must not undo what the user, a statement or another source
+    set. It keeps the amount, the later statement date, the name, the source
+    and the account link, and fills only the empty fields. The explicit
+    refresh writes the email's parse over the row and still keeps the source
+    and the account link."""
     async with session_maker() as session:
         rule = _hdfc_rule()
         session.add(rule)
@@ -590,9 +603,16 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
         )
         session.add(account)
         await session.flush()
+        upload = BankStatementUpload(
+            account_id=account.id,
+            bank="hdfc",
+            filename="statement.pdf",
+            file_path="statement.pdf",
+        )
+        session.add(upload)
         email_row = _hdfc_email(
             rule.id,
-            "test-hdfc-neft-manual",
+            "test-hdfc-neft-touched",
             received_at=datetime.datetime(2026, 7, 26, 19, 33, 51, tzinfo=datetime.UTC),
         )
         session.add(email_row)
@@ -605,40 +625,50 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
             amount=Decimal("1500.00"),
             amount_source="manual" if touch == "manual_amount" else "bank",
             currency="INR",
-            transaction_date=datetime.date(2026, 7, 26),
+            transaction_date=datetime.date(2026, 7, 28),
+            counterparty="SAMPLE STORE",
             account_id=account.id,
-            source="email",
+            bank_statement_upload_id=upload.id if touch == "statement_link" else None,
+            source="sms" if touch == "other_source" else "email",
+            attachment_path="sample.png" if touch == "attachment" else None,
         )
         session.add(transaction)
         await session.flush()
-        if touch == "statement_match":
+        if touch == "receivable_link":
+            receivable = Receivable(kind="receivable", person="Sample", amount=1500)
+            session.add(receivable)
+            await session.flush()
             session.add(
-                BankStatementUpload(
-                    account_id=account.id,
-                    bank="hdfc",
-                    filename="statement.pdf",
-                    file_path="statement.pdf",
-                    reconciliation_data=json.dumps(
-                        {"matched": [{"db_txn_id": transaction.id}], "missing": []}
-                    ),
+                ReceivableLink(
+                    receivable_id=receivable.id,
+                    transaction_id=transaction.id,
+                    role="charge",
                 )
+            )
+        if touch == "statement_match":
+            upload.reconciliation_data = json.dumps(
+                {"matched": [{"db_txn_id": transaction.id}], "missing": []}
             )
         await session.commit()
         email_id, txn_id, account_id = email_row.id, transaction.id, account.id
-        amount_source = transaction.amount_source
+        amount_source, source = transaction.amount_source, transaction.source
 
-    with _reparse_patches(_hdfc_neft_eml()):
+    with _reparse_patches(_hdfc_neft_eml(), notify=True) as (enrich_msg, _txn_msg):
         await _post(session_maker, f"/emails/{email_id}/reparse")
 
+    # The message shows the stored amount, not the parse the reparse refused.
+    assert enrich_msg.await_args.kwargs["txn_info"]["amount"] == Decimal("1500.00")
     async with session_maker() as session:
         stored = await session.get(Transaction, txn_id)
         assert (stored.amount, stored.amount_source) == (
             Decimal("1500.00"),
             amount_source,
         )
-        assert stored.transaction_date == datetime.date(2026, 7, 26)
+        assert stored.transaction_date == datetime.date(2026, 7, 28)
+        assert stored.counterparty == "SAMPLE STORE"
+        assert stored.source == source
         assert stored.account_id == account_id
-        assert stored.counterparty == "Sample Payee"
+        assert stored.raw_description is not None
 
     with _reparse_patches(_hdfc_neft_eml()):
         await _post(
@@ -649,5 +679,6 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
         stored = await session.get(Transaction, txn_id)
         assert (stored.amount, stored.amount_source) == (Decimal("1234.56"), "bank")
         assert stored.transaction_date == datetime.date(2026, 7, 27)
+        assert stored.source == source
         assert stored.account_id == account_id
         assert len((await session.execute(select(Transaction))).scalars().all()) == 1

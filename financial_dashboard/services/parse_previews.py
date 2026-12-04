@@ -19,6 +19,7 @@ from financial_dashboard.schemas import emails as email_schemas
 from financial_dashboard.schemas import sms as sms_schemas
 from financial_dashboard.schemas.parse_previews import MatchEvidencePreview
 from financial_dashboard.services.email_refresh import (
+    email_fill_diff,
     email_overwrite_diff,
     protection_reasons,
 )
@@ -606,9 +607,7 @@ async def preview_email_parse(
                 target_id=existing.id,
                 match_kind="linked_source",
                 changed_fields=(
-                    compute_applied_enrichment_diff(
-                        existing, txn_data, "email"
-                    ).changed_fields
+                    email_fill_diff(existing, txn_data).changed_fields
                     if reasons
                     else overwrite
                 ),

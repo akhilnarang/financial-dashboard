@@ -56,8 +56,8 @@ from financial_dashboard.services.email_attachments import (
     lock_email_for_attachment,
 )
 from financial_dashboard.services.email_refresh import (
-    overwrite_from_email,
     protection_reasons,
+    refresh_from_email as refresh_from_email_parse,
 )
 from financial_dashboard.services.emails import (
     _COMPLETION_ROLE,
@@ -70,7 +70,6 @@ from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.txn_merge import (
     DUP_DEFER_NOTE,
     DUP_DEFER_PREFIX,
-    apply_transaction_enrichment,
     merge_transaction,
 )
 from financial_dashboard.services.settings import (
@@ -94,6 +93,18 @@ logger = logging.getLogger(__name__)
 
 templates = get_templates()
 router = APIRouter()
+
+_NOTIFIED_ROW_FIELDS = (
+    "bank",
+    "direction",
+    "amount",
+    "currency",
+    "counterparty",
+    "transaction_date",
+    "transaction_time",
+    "card_mask",
+    "channel",
+)
 
 
 @router.get("/emails", response_class=HTMLResponse)
@@ -399,16 +410,16 @@ async def _apply_reparsed_transaction(
     The single reparse and the bulk reparse both call this, so they dedup the
     same way as the live poll. The email's parse overwrites a row that the
     email owns while the email is the row's only source of truth. A row that a
-    statement, a manual edit or another source touched gets the canonical
-    email enrichment, which fills empty fields only. ``refresh_from_email``
-    overwrites such a row anyway. The account link is kept. Any other email
+    statement, a manual edit or another source touched gets only its empty
+    fields filled. ``refresh_from_email`` overwrites such a row anyway. The
+    source and the account link are kept. Any other email
     goes through ``merge_transaction``. A deferred match stays deferred. Only
     ``force_new`` inserts past the matcher.
 
     Caller owns the surrounding ``session.begin()`` block and the
     ``IntegrityError`` / ``MultipleResultsFound`` handling; this opens a
     ``begin_nested()`` savepoint. May mutate ``em.status`` / ``em.error``
-    (re-defer) and ``txn_data`` (account_label / channel).
+    (re-defer) and ``txn_data`` (the stored row's fields for the message).
 
     Args:
         session: Open session inside the caller's transaction.
@@ -441,12 +452,13 @@ async def _apply_reparsed_transaction(
         ).scalar_one_or_none()
         txn_row: Transaction | None = None
         if existing is not None:
-            if refresh_from_email or not await protection_reasons(session, existing):
-                diff = await overwrite_from_email(session, existing, txn_data)
-            else:
-                diff = await apply_transaction_enrichment(
-                    session, existing, txn_data, "email", email_id=em.id
-                )
+            diff = await refresh_from_email_parse(
+                session,
+                existing,
+                txn_data,
+                overwrite=refresh_from_email
+                or not await protection_reasons(session, existing),
+            )
             txn_row = existing
             joined_existing_row = True
             if diff.changed_fields:
@@ -483,8 +495,11 @@ async def _apply_reparsed_transaction(
             card_obj = (
                 await session.get(Card, txn_row.card_id) if txn_row.card_id else None
             )
-            txn_data["account_label"] = build_account_label(account_obj, card_obj)
-            txn_data["channel"] = txn_row.channel
+            # The message shows the stored row, not the parse it may refuse.
+            txn_data.update(
+                {field: getattr(txn_row, field) for field in _NOTIFIED_ROW_FIELDS},
+                account_label=build_account_label(account_obj, card_obj),
+            )
             # The redundant `account_id is not None` is for ty.
             if (
                 was_orphaned

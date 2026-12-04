@@ -191,6 +191,28 @@ class TestReparseEmailInvokesPaymentCheck:
             assert upload.payment_status == PaymentStatus.PAID
             assert upload.payment_paid_at is not None
 
+    async def test_corrected_linked_payment_resyncs_the_statement(self, session_maker):
+        """A reparse that corrects the amount of a linked card payment must
+        re-derive the statement's paid sum. The row was already linked, so the
+        new-row payment check does not run."""
+        [email_id] = await _seed(session_maker, due_amount="100,000.00")
+        await _post(session_maker, f"/emails/{email_id}/reparse")
+        async with session_maker() as s:
+            txn = (await s.execute(select(Transaction))).scalars().one()
+            txn.amount = Decimal("1234.00")
+            upload = (await s.execute(select(StatementUpload))).scalars().one()
+            upload.payment_paid_amount = Decimal("1234.00")
+            await s.commit()
+
+        r = await _post(session_maker, f"/emails/{email_id}/reparse")
+        assert r.status_code == 200, r.text
+
+        async with session_maker() as s:
+            txn = (await s.execute(select(Transaction))).scalars().one()
+            assert txn.amount == Decimal("12345.00")
+            upload = (await s.execute(select(StatementUpload))).scalars().one()
+            assert upload.payment_paid_amount == Decimal("12345.00")
+
 
 async def _seed_dup_defer(session_maker, *, candidates: int) -> int:
     """A [dup-defer] email plus balance-less rows of the same event."""

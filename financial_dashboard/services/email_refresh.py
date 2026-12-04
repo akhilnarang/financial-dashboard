@@ -5,16 +5,27 @@ import json
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.db import BankStatementUpload, StatementUpload, Transaction
+from financial_dashboard.db import (
+    BankStatementUpload,
+    ReceivableLink,
+    StatementUpload,
+    Transaction,
+)
+from financial_dashboard.exceptions import ConflictException
 from financial_dashboard.services.categorization.engine import (
     requeue_after_enrichment,
 )
 from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
 )
+from financial_dashboard.services.cc_disambiguation import (
+    should_auto_reconcile_statement,
+)
+from financial_dashboard.services.reminders import resync_tracked_cc_payment_state
 from financial_dashboard.services.txn_merge import (
     EnrichmentDiff,
     _alias_must_not_replace,
+    compute_enrichment_diff,
     sync_counterparty_source,
 )
 
@@ -26,6 +37,10 @@ _ROW_DESCRIPTION_FIELDS = (
     "counterparty_source",
 )
 _EMAIL_ONLY_SOURCES = (None, "email")
+# A change to one of these fields changes what a card payment pays.
+_CARD_PAYMENT_FIELDS = frozenset(
+    {"amount", "currency", "direction", "email_type", "transaction_date"}
+)
 
 
 async def _named_by_statement(session: AsyncSession, txn_id: int) -> bool:
@@ -60,7 +75,9 @@ async def protection_reasons(session: AsyncSession, txn: Transaction) -> list[st
 
     Returns:
         Each reason that protects the row: ``manual_amount``,
-        ``statement_link``, ``statement_match`` or ``other_source``.
+        ``statement_link``, ``statement_match``, ``other_source``,
+        ``attachment`` or ``receivable_link``. At most four reasons are
+        returned.
     """
     reasons = []
     if txn.amount_source == "manual":
@@ -69,9 +86,33 @@ async def protection_reasons(session: AsyncSession, txn: Transaction) -> list[st
         reasons.append("statement_link")
     elif await _named_by_statement(session, txn.id):
         reasons.append("statement_match")
-    if txn.source not in _EMAIL_ONLY_SOURCES:
+    if txn.source not in _EMAIL_ONLY_SOURCES or txn.sms_message_id is not None:
         reasons.append("other_source")
-    return reasons
+    # A screenshot attach writes its time, reference and name, and keeps the
+    # source.
+    if txn.attachment_path is not None:
+        reasons.append("attachment")
+    if await session.scalar(
+        select(ReceivableLink.id).where(ReceivableLink.transaction_id == txn.id)
+    ):
+        reasons.append("receivable_link")
+    return reasons[:4]
+
+
+def email_fill_diff(existing: Transaction, txn_data: dict) -> EnrichmentDiff:
+    """Project the changes when the email's parse only fills the row.
+
+    The parse fills empty fields. A name that a bank states also replaces a
+    user label. No other stored value changes.
+
+    Args:
+        existing: The row that the email owns.
+        txn_data: Normalized transaction fields from the parser.
+
+    Returns:
+        The filled and overwritten fields.
+    """
+    return compute_enrichment_diff(existing, txn_data, "sms")
 
 
 def email_overwrite_diff(existing: Transaction, txn_data: dict) -> EnrichmentDiff:
@@ -106,20 +147,43 @@ def email_overwrite_diff(existing: Transaction, txn_data: dict) -> EnrichmentDif
     return EnrichmentDiff(filled=filled, overwritten=overwritten)
 
 
-async def overwrite_from_email(
-    session: AsyncSession, existing: Transaction, txn_data: dict
+async def refresh_from_email(
+    session: AsyncSession, existing: Transaction, txn_data: dict, *, overwrite: bool
 ) -> EnrichmentDiff:
-    """Write the email's parse over the row that the email owns.
+    """Apply the email's parse to the row that the email owns.
+
+    The source and the links of the row stay. A changed card payment
+    re-derives the paid sum of its open statement.
 
     Args:
         session: Open session. The caller owns the transaction.
         existing: The row that the email owns.
         txn_data: Normalized transaction fields from the parser.
+        overwrite: True to write every parser value over the row. False to
+            fill only the empty fields.
 
     Returns:
         The fields that changed.
+
+    Raises:
+        ConflictException: The parse moves a receivable row out of INR.
     """
-    diff = email_overwrite_diff(existing, txn_data)
+    was_card_payment = should_auto_reconcile_statement(existing)
+    diff = (
+        email_overwrite_diff(existing, txn_data)
+        if overwrite
+        else email_fill_diff(existing, txn_data)
+    )
+    if (
+        "currency" in diff.changed_fields
+        and txn_data["currency"] != "INR"
+        and await session.scalar(
+            select(ReceivableLink.id).where(
+                ReceivableLink.transaction_id == existing.id
+            )
+        )
+    ):
+        raise ConflictException(detail="A row linked to a receivable stays in INR")
     for key, value in diff.filled.items():
         setattr(existing, key, value)
     for key, (_old, value) in diff.overwritten.items():
@@ -135,4 +199,22 @@ async def overwrite_from_email(
     await session.flush()
     await apply_reference_self_transfer_rule(session, existing)
     await requeue_after_enrichment(session, existing)
+    if (
+        existing.account_id is not None
+        and (was_card_payment or should_auto_reconcile_statement(existing))
+        and _CARD_PAYMENT_FIELDS & changed
+        and (
+            upload := await session.scalar(
+                select(StatementUpload)
+                .where(
+                    StatementUpload.account_id == existing.account_id,
+                    StatementUpload.is_active.is_(True),
+                )
+                .order_by(StatementUpload.id.desc())
+                .limit(1)
+            )
+        )
+        is not None
+    ):
+        await resync_tracked_cc_payment_state(session, upload)
     return diff
