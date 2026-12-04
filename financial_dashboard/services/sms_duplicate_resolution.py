@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import SmsMessage, Transaction
+from financial_dashboard.services.email_attachments import TransactionSlotConflict
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.sms_pipeline import (
     ProcessSmsOutcome,
@@ -115,7 +116,14 @@ async def _resolve_merge(
         )
 
     prior_account_id = target.account_id
-    diff = await apply_transaction_enrichment(session, target, txn_data, "sms")
+    try:
+        diff = await apply_transaction_enrichment(
+            session, target, txn_data, "sms", sms_message_id=sms.id
+        )
+    except TransactionSlotConflict:
+        raise SmsDuplicateResolutionError(
+            "Selected transaction already has an SMS attached"
+        ) from None
     sms.transaction_id = target.id
     sms.status = "enriched"
     sms.parse_error = None

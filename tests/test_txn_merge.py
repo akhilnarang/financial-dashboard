@@ -182,7 +182,7 @@ async def test_find_match_reparse_changed_reference_keeps_own_row(
 ):
     """A reparse can change a message's reference. The split must not drop the
     row the message already owns and insert a duplicate. Passing the message's
-    own source_id keeps that row and lets the slot logic defer instead."""
+    own source_id keeps that row and matches it."""
     existing = Transaction(
         bank="hdfc",
         email_type="hdfc_cc_payment_received_alert",
@@ -212,8 +212,9 @@ async def test_find_match_reparse_changed_reference_keeps_own_row(
     }
     # Without the guard, the split drops the message's own row and inserts.
     assert (await find_match(session, incoming, "sms")).action == "insert"
-    # With the guard, sms_message_id 7 is the message's own row, so no insert.
-    assert (await find_match(session, incoming, "sms", source_id=7)).action != "insert"
+    # With the guard, sms_message_id 7 is the message's own row.
+    decision = await find_match(session, incoming, "sms", source_id=7)
+    assert (decision.action, decision.transaction) == ("match", existing)
 
 
 @pytest.mark.anyio
@@ -1173,6 +1174,24 @@ async def test_force_new_bypasses_find_match(session: AsyncSession):
     )
     assert outcome == "created"
     assert txn is not None
+    rows = (await session.execute(select(Transaction))).scalars().all()
+    assert len(rows) == 2
+
+    # A row that holds the reference blocks the insert. The matcher decides.
+    txn.reference_number = "REF-HELD"
+    await session.flush()
+    outcome, txn, diff = await merge_transaction(
+        session,
+        "sms",
+        {
+            **_icici_spend_sms(amount="7000", balance=None, transaction_time=time(9)),
+            "reference_number": "REF-HELD",
+        },
+        sms_message_id=401,
+        force_new=True,
+    )
+    assert (outcome, txn) == ("deferred", None)
+    assert diff.deferral_reason == "reference_amount_mismatch"
     rows = (await session.execute(select(Transaction))).scalars().all()
     assert len(rows) == 2
 
