@@ -20,6 +20,7 @@ from financial_dashboard.db import (
     StatementUpload,
 )
 from financial_dashboard.services.statements import cc as cc_module
+from tests.test_cc_statement_email_summary import _default_summary, _parsed_with
 
 
 @pytest.fixture
@@ -153,8 +154,9 @@ async def test_pdf_dedups_against_prior_upload_for_same_due_date(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("source", ["pdf", "summary"])
 async def test_concurrent_ingests_of_one_statement_add_one_row(
-    session_factory, monkeypatch, tmp_path
+    session_factory, monkeypatch, tmp_path, source
 ):
     """The cycle check runs in the insert transaction, so parallel ingests of
     one statement cannot each pass it."""
@@ -168,20 +170,23 @@ async def test_concurrent_ingests_of_one_statement_add_one_row(
         return []
 
     monkeypatch.setattr(cc_module, "import_missing_cc_txns", _slow_import)
-    results = await asyncio.gather(
-        *(
-            cc_module.process_statement_email(
+
+    def _ingest():
+        if source == "pdf":
+            return cc_module.process_statement_email(
                 "jupiter", b"raw", "Your Jupiter Card Statement"
             )
-            for _ in range(3)
+        return cc_module.process_cc_statement_email_summary(
+            "jupiter", _parsed_with(_default_summary()), email_id=None
         )
-    )
+
+    results = await asyncio.gather(*(_ingest() for _ in range(3)))
 
     async with session_factory() as session:
         rows = (await session.execute(select(StatementUpload))).scalars().all()
     assert len(rows) == 1
     assert {r["statement_upload_id"] for r in results} == {rows[0].id}
-    assert import_calls == [rows[0].id]
+    assert import_calls == ([rows[0].id] if source == "pdf" else [])
 
 
 @pytest.mark.anyio
