@@ -108,7 +108,7 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
 
     # A re-upload of the same cycle reuses the row and keeps a manual PAID.
     parsed = h.cc_parsed(
-        due_date="15/8/2026",
+        due_date="15/08/2026",
         transactions=[
             h.cc_txn(date="01/07/2026", amount="1,000.00", narration="AMAZON")
         ],
@@ -124,10 +124,14 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
     assert resp.headers["location"] == f"/statements/{first_id}"
     async with maker() as session:
         upload = (
-            await session.execute(
-                select(StatementUpload).where(StatementUpload.account_id == acc_id)
+            (
+                await session.execute(
+                    select(StatementUpload).where(StatementUpload.account_id == acc_id)
+                )
             )
-        ).scalars().one()
+            .scalars()
+            .one()
+        )
         assert upload.payment_status == PaymentStatus.PAID
         assert len((await session.execute(select(Transaction))).scalars().all()) == 1
 
@@ -480,7 +484,7 @@ async def test_delete_duplicate_statement_restores_active_liability(
     ("due_date", "total_due", "kept", "offsets"),
     [
         ("15/08/2026", "6,000.00", False, "[]"),
-        ("15/8/2026", "5000.00", True, '["7"]'),
+        ("15/08/2026", "5000.00", True, '["7"]'),
         ("20/08/2026", "5,000.00", True, "[]"),
     ],
     ids=["total-changed", "format-only", "due-changed"],
@@ -533,7 +537,9 @@ async def test_reprocess_resets_tracking_only_when_total_changes(
         # The second run matches the imported row and imports nothing. Its
         # unreadable new line stays missing, so the upload is not "imported".
         parsed.transactions.append(
-            h.cc_txn(date="99/99/2026", amount="700.00", narration="UNREADABLE")
+            h.cc_txn(amount="700.00", narration="UNREADABLE").model_copy(
+                update={"date": "99/99/2026"}
+            )
         )
         await client.post(f"/statements/{upload_id}/reprocess")
 

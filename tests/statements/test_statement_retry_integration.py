@@ -171,7 +171,7 @@ async def test_retry_locked_upload_of_a_held_cycle_reuses_the_row(
         await session.commit()
         linked_id = linked.id
 
-    parsed = h.cc_parsed(due_date="15/8/2026")
+    parsed = h.cc_parsed(due_date="15/08/2026")
     monkeypatch.setattr(shared_module, "parse_statement", lambda *a, **kw: parsed)
 
     assert await retry_cc_statement_upload(locked_id, "pw") == holder_id

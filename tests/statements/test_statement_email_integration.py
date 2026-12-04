@@ -537,7 +537,9 @@ async def test_bank_malformed_rows_stay_missing_and_unbalanced(
         debit_total="100.00",
         credit_total="0.00",
         transactions=[
-            h.bank_txn(date="not-a-date", amount="100.00", narration="BADDATE"),
+            h.bank_txn(amount="100.00", narration="BADDATE").model_copy(
+                update={"date": "not-a-date"}
+            ),
             h.bank_txn(date="05/07/2026", amount="100.00", narration="OK"),
         ],
     )

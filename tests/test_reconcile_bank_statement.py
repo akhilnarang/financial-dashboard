@@ -365,7 +365,9 @@ def test_unparseable_amount_lands_in_missing():
     )
     parsed = _stmt(
         [
-            _txn(date="2026-05-04", amount="100.00", direction="debit", ref=None),
+            _txn(
+                date="05/04/2026", amount="100.00", direction="debit", ref=None
+            ).model_copy(update={"date": "2026-05-04"}),
             _txn(date="05/04/2026", amount="100.00", direction="debit", ref=None),
         ]
     )
