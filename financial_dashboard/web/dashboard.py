@@ -34,6 +34,16 @@ templates = get_templates()
 router = APIRouter()
 
 
+def _amount_due(upload: StatementUpload) -> Decimal | None:
+    """Return a statement's parsed total due, or None when it has none."""
+    if not upload.total_amount_due:
+        return None
+    try:
+        return parse_cc_amount(upload.total_amount_due)
+    except Exception:
+        return None
+
+
 @router.get("/", response_class=HTMLResponse)
 async def dashboard(
     request: FastAPIRequest,
@@ -110,11 +120,7 @@ async def dashboard(
         for upload in uploads:
             # A password-locked or unparsed upload has no total to show, so it
             # must not hide the statement before it.
-            if not upload.total_amount_due:
-                continue
-            try:
-                parse_cc_amount(upload.total_amount_due)
-            except Exception:
+            if _amount_due(upload) is None:
                 continue
             current = latest_upload_by_account.get(upload.account_id)
             if current is None or upload_sort_key(upload) > upload_sort_key(current):
@@ -133,16 +139,7 @@ async def dashboard(
         payment_status = upload.payment_status
         paid_amount = upload.payment_paid_amount or Decimal(0)
 
-        try:
-            amount_due = (
-                parse_cc_amount(total_amount_due)
-                if (total_amount_due := upload.total_amount_due)
-                else None
-            )
-        except Exception:
-            amount_due = None
-
-        if amount_due is None:
+        if (amount_due := _amount_due(upload)) is None:
             continue
 
         row: dict = {
