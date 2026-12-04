@@ -43,7 +43,7 @@ _CARD_PAYMENT_FIELDS = frozenset(
     {"amount", "currency", "direction", "email_type", "transaction_date"}
 )
 # A change to one of these fields changes what a receivable payment pays.
-_RECEIVABLE_FIELDS = frozenset({"amount", "currency", "direction"})
+_RECEIVABLE_FIELDS = frozenset({"amount", "currency"})
 
 
 async def _named_by_statement(session: AsyncSession, txn_id: int) -> bool:
@@ -170,7 +170,8 @@ async def refresh_from_email(
         The fields that changed.
 
     Raises:
-        ConflictException: The parse moves a receivable row out of INR.
+        ConflictException: The parse changes the direction of a receivable
+            row, or moves it out of INR.
     """
     was_card_payment = should_auto_reconcile_statement(existing)
     diff = (
@@ -178,16 +179,15 @@ async def refresh_from_email(
         if overwrite
         else email_fill_diff(existing, txn_data)
     )
-    if (
-        "currency" in diff.changed_fields
-        and txn_data["currency"] != "INR"
-        and await session.scalar(
-            select(ReceivableLink.id).where(
-                ReceivableLink.transaction_id == existing.id
-            )
-        )
+    changes_payment_kind = "direction" in diff.changed_fields or (
+        "currency" in diff.changed_fields and txn_data["currency"] != "INR"
+    )
+    if changes_payment_kind and await session.scalar(
+        select(ReceivableLink.id).where(ReceivableLink.transaction_id == existing.id)
     ):
-        raise ConflictException(detail="A row linked to a receivable stays in INR")
+        raise ConflictException(
+            detail="A row linked to a receivable keeps its direction and stays in INR"
+        )
     was_paid_in_full = await payment_state(session, [existing.id])
     for key, value in diff.filled.items():
         setattr(existing, key, value)

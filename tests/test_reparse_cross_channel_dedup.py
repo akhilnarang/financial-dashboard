@@ -79,7 +79,7 @@ def _reparse_patches(raw: bytes, *, notify: bool = False):
         yield enrich_msg, txn_msg
 
 
-async def _post(maker, url: str) -> None:
+async def _post(maker, url: str, status: int = 200) -> None:
     app = FastAPI()
     app.include_router(get_web_router())
 
@@ -92,7 +92,7 @@ async def _post(maker, url: str) -> None:
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         r = await client.post(url)
-        assert r.status_code == 200, r.text
+        assert r.status_code == status, r.text
 
 
 def _hdfc_ppf_transfer_eml() -> bytes:
@@ -687,3 +687,17 @@ async def test_reparse_protects_touched_row_until_refresh_from_email(
         if touch == "receivable_link":
             # The smaller amount no longer pays the payable, so it reopens.
             assert await session.scalar(select(Receivable.status)) == "open"
+            stored.direction = "credit"
+            await session.commit()
+
+    if touch == "receivable_link":
+        # A refresh must not flip the direction of a receivable payment.
+        with _reparse_patches(_hdfc_neft_eml()):
+            await _post(
+                session_maker,
+                f"/emails/{email_id}/reparse?refresh_from_email=true",
+                status=409,
+            )
+        async with session_maker() as session:
+            stored = await session.get(Transaction, txn_id)
+            assert stored.direction == "credit"
