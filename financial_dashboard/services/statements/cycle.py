@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import NamedTuple
 
 from sqlalchemy import select, update
@@ -138,9 +139,10 @@ async def hand_to_cycle_holder(
     """Give a first parse of an upload to the row that already holds its cycle.
 
     An upload with no due date yet, such as a password-locked one, can be a
-    re-send of a cycle that another row holds. That row takes this PDF and
-    the transactions linked to this upload, and this upload is deleted, so
-    one cycle keeps one row.
+    re-send of a cycle that another row holds. That row takes the
+    transactions linked to this upload, and this upload is deleted, so one
+    cycle keeps one row. The holder keeps its own PDF when that file exists,
+    else it takes this upload's PDF.
 
     Args:
         session: The session that writes the parse.
@@ -148,7 +150,7 @@ async def hand_to_cycle_holder(
         due_date: The parsed due date text.
 
     Returns:
-        The row to write the parse to, and the PDF path it no longer uses.
+        The row to write the parse to, and the PDF path that no row uses now.
     """
     if (
         upload.due_date is not None
@@ -165,9 +167,11 @@ async def hand_to_cycle_holder(
         .where(Transaction.statement_upload_id == upload.id)
         .values(statement_upload_id=holder.id)
     )
+    await session.delete(upload)
+    if holder.file_path and Path(holder.file_path).is_file():
+        return CycleRow(holder, upload.file_path)
     replaced_path = holder.file_path
     holder.filename = upload.filename
     holder.file_path = upload.file_path
     holder.source_kind = "pdf"
-    await session.delete(upload)
     return CycleRow(holder, replaced_path)

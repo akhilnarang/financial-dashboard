@@ -452,3 +452,56 @@ async def test_reprocess_resets_tracking_only_when_total_changes(
         else:
             assert upload.payment_status is None
             assert upload.payment_paid_amount == Decimal("0")
+
+
+@pytest.mark.anyio
+async def test_reprocess_of_a_locked_upload_reuses_the_cycle_row(
+    maker, monkeypatch, statements_dir
+):
+    """Reprocess of a locked re-send of a held cycle must not add a second
+    row. The holder keeps its own PDF and its manual PAID."""
+    import financial_dashboard.web.statements as cc_routes
+
+    acc_id = await h.add_cc_account(maker)
+    holder_pdf = statements_dir / "holder.pdf"
+    locked_pdf = statements_dir / "locked.pdf"
+    holder_pdf.write_bytes(b"%PDF fake")
+    locked_pdf.write_bytes(b"%PDF fake")
+    async with maker() as session:
+        holder = StatementUpload(
+            account_id=acc_id,
+            bank="hdfc",
+            filename="holder.pdf",
+            file_path=str(holder_pdf),
+            status="imported",
+            due_date="15/08/2026",
+            total_amount_due="5,000.00",
+            payment_status=PaymentStatus.PAID,
+            payment_paid_amount=Decimal("5000.00"),
+        )
+        locked = StatementUpload(
+            account_id=acc_id,
+            bank="hdfc",
+            filename="locked.pdf",
+            file_path=str(locked_pdf),
+            status="password_required",
+        )
+        session.add_all([holder, locked])
+        await session.commit()
+        holder_id, locked_id = holder.id, locked.id
+
+    parsed = h.cc_parsed(due_date="15/08/2026")
+    monkeypatch.setattr(cc_routes, "parse_statement", lambda *a, **kw: parsed)
+    app = _build_app(maker)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(f"/statements/{locked_id}/reprocess")
+    assert resp.headers["location"] == f"/statements/{holder_id}"
+
+    async with maker() as session:
+        rows = (await session.execute(select(StatementUpload))).scalars().all()
+        assert [(r.id, r.file_path) for r in rows] == [(holder_id, str(holder_pdf))]
+        assert rows[0].payment_status == PaymentStatus.PAID
+    assert holder_pdf.exists()
+    assert not locked_pdf.exists()

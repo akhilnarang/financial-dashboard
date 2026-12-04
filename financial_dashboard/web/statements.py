@@ -74,7 +74,10 @@ from financial_dashboard.services.statements.cc import (
     reconciliation_from_json as cc_reconciliation_from_json,
     reconciliation_to_json,
 )
-from financial_dashboard.services.statements.cycle import apply_statement_facts
+from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
+    hand_to_cycle_holder,
+)
 from financial_dashboard.services.statements.shared import (
     decrypt_statement_password,
     retry_cc_statement_upload,
@@ -755,6 +758,7 @@ async def statement_reprocess(
     upload = await session.get(StatementUpload, upload_id)
     if upload is None:
         return RedirectResponse(url="/statements", status_code=303)
+    upload, replaced_path = await hand_to_cycle_holder(session, upload, parsed.due_date)
     upload.bank = parsed.bank
     upload.card_number = parsed.card_number
     upload.statement_name = parsed.name
@@ -778,6 +782,8 @@ async def statement_reprocess(
         upload.error = skip_error
     await emit_cc_snapshot(session, upload)
     await session.commit()
+    upload_id = upload.id
+    unlink_statement_pdf(replaced_path)
 
     await ask_about_held_rows(upload_id)
     await track_or_resync_payment(upload_id)
