@@ -12,10 +12,15 @@ email, and account builders so the test modules stay tiny and offline.
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import FastAPI
+
 import financial_dashboard.services.statements.bank as bank_module
 import financial_dashboard.services.telegram as telegram_module
 
+from financial_dashboard.api import get_router as get_api_router
+from financial_dashboard.core.deps import get_session
 from financial_dashboard.db.models import Account, Card
+from financial_dashboard.web import get_router
 
 # cc_parser exposes its Pydantic models under ``parsers.models``.
 from cc_parser.parsers.models import (
@@ -32,7 +37,7 @@ from bank_statement_parser.models import BankTransaction, ParsedBankStatement
 # ---------------------------------------------------------------------------
 
 
-def _cc_recon():
+def _cc_recon(reconciled=None):
     return CcReconciliation(
         parsed_debit_total="0",
         parsed_credit_total="0",
@@ -47,6 +52,7 @@ def _cc_recon():
         delta_statement_vs_parsed_debit="0",
         delta_statement_vs_parsed_net="0",
         delta_statement_vs_header_estimate="0",
+        reconciled=reconciled,
     )
 
 
@@ -80,6 +86,7 @@ def cc_parsed(
     minimum_due="250.00",
     adjustment_pairs=None,
     card_summaries=None,
+    reconciled=None,
 ):
     return CcParsedStatement(
         file="test.pdf",
@@ -94,7 +101,7 @@ def cc_parsed(
         payments_refunds_total="0",
         overall_reward_points="0",
         transactions=transactions or [],
-        reconciliation=_cc_recon(),
+        reconciliation=_cc_recon(reconciled),
         possible_adjustment_pairs=adjustment_pairs or [],
     )
 
@@ -155,6 +162,7 @@ def bank_parsed(
     account_holder_name=None,
     debit_total="0.00",
     credit_total="0.00",
+    reconciliation=None,
 ):
     return ParsedBankStatement(
         file="test.pdf",
@@ -168,6 +176,7 @@ def bank_parsed(
         account_holder_name=account_holder_name,
         debit_total=debit_total,
         credit_total=credit_total,
+        reconciliation=reconciliation,
     )
 
 
@@ -297,3 +306,17 @@ def capture_balance_notes(monkeypatch) -> list[str]:
     monkeypatch.setattr(bank_module, "is_telegram_configured", lambda: True)
     monkeypatch.setattr(bank_module, "get_telegram_chat_id", lambda: 1)
     return notes
+
+
+def build_app(maker):
+    """App with the HTML and JSON routers on sessions from ``maker``."""
+    app = FastAPI()
+    app.include_router(get_router())
+    app.include_router(get_api_router(paisa_enabled=False))
+
+    async def _override():
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = _override
+    return app

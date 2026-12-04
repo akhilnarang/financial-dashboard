@@ -20,6 +20,7 @@ are used inside async functions to avoid circular import issues.
 """
 
 import asyncio
+from collections import Counter
 import json
 import logging
 import re
@@ -49,7 +50,11 @@ from financial_dashboard.core.dates import parse_statement_date
 from financial_dashboard.core.masks import mask_last4
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.integrations.parsers import parse_bank_statement_pdf
-from financial_dashboard.services.linker import build_link_context, link_transaction
+from financial_dashboard.services.linker import (
+    LinkContext,
+    build_link_context,
+    link_transaction,
+)
 from financial_dashboard.services.categorization.rules import is_fd_counterparty
 from financial_dashboard.services.categorization.engine import requeue_after_enrichment
 from financial_dashboard.services.categorization.self_transfer import (
@@ -68,6 +73,12 @@ from financial_dashboard.services.statements.contention import (
     contended_miss,
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
+from financial_dashboard.services.statements.held_rows import (
+    assign_row_keys,
+    hold_row,
+    load_ignored,
+    take_ignored,
+)
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.telegram import (
@@ -1069,7 +1080,8 @@ async def notify_balance_mismatches(
     Balance does not refuse a match, so two kinds of row need a check: a match
     whose alert balance differs from the statement balance, and a row held
     back as ambiguous. Funds on hold explain both when the statement tallies.
-    Otherwise a match may be wrong or a held row may be new.
+    Otherwise a match may be wrong or a held row may be new. Rows held because
+    the parsed statement does not reconcile always get a note.
 
     Args:
         upload: The imported statement.
@@ -1081,7 +1093,8 @@ async def notify_balance_mismatches(
     """
     mismatches = [e for e in recon["matched"] if _balances_disagree(e)]
     held = [e for e in recon["missing"] if e.get("ambiguous") and not e.get("imported")]
-    if not (mismatches or held) or not is_telegram_configured():
+    unreconciled = sum(1 for e in recon["missing"] if e.get("held_unreconciled"))
+    if not (mismatches or held or unreconciled) or not is_telegram_configured():
         return
     # function-local: services.reconcile imports this module.
     from financial_dashboard.services.reconcile import statement_gap
@@ -1092,16 +1105,19 @@ async def notify_balance_mismatches(
     except Exception:
         # The import is already committed. A failed check must not undo it.
         logger.warning("Statement tally check failed", exc_info=True)
-        return
+        gap = None
     # balance_verification uses the same 1-unit tolerance.
     if gap is None or abs(gap) < 1:
-        return
+        if not unreconciled:
+            return
+        gap, mismatches, held = None, [], []
     await send_statement_balance_note(
         get_telegram_chat_id(),
         account_label=account_label,
         mismatches=mismatches,
         held=held,
         gap=gap,
+        unreconciled=unreconciled,
     )
 
 
@@ -1198,12 +1214,100 @@ async def _find_bank_account(bank: str, parsed) -> "Account | None":
 # ---------------------------------------------------------------------------
 
 
+async def import_bank_row(
+    session: AsyncSession,
+    upload: BankStatementUpload,
+    bank: str,
+    account_number: str | None,
+    account: Account,
+    entry: dict,
+    link_ctx: LinkContext,
+) -> Transaction | None:
+    """Create one bank-statement row as a ``Transaction`` and link it.
+
+    The row is added inside its own SAVEPOINT. A duplicate or an unexpected
+    error tags the entry and leaves the rest of the import intact.
+
+    Args:
+        session: Open async session. The caller owns the transaction.
+        upload: The statement the row comes from.
+        bank: Bank of the statement.
+        account_number: Account number that the statement prints, or None.
+        account: The bank account.
+        entry: The missing reconciliation entry. Mutated in place: it gets
+            ``imported`` and ``imported_txn_id``, or the failure tags.
+        link_ctx: Card and account lookups for ``link_transaction``.
+
+    Returns:
+        The new transaction, or None when the row was not created.
+    """
+    try:
+        amount = _parse_amount(entry["amount"])
+        txn_date = _parse_date(entry["date"])
+    except ValueError, KeyError, InvalidOperation:
+        entry["import_error"] = "could not parse amount/date"
+        return None
+
+    txn = Transaction(
+        bank_statement_upload_id=upload.id,
+        account_id=account.id,
+        bank=bank,
+        email_type="bank_statement",
+        direction=entry["direction"],
+        amount=amount,
+        currency="INR",
+        transaction_date=txn_date,
+        counterparty=entry.get("counterparty") or entry.get("narration"),
+        account_mask=_last4(account_number),
+        reference_number=entry.get("reference_number"),
+        channel=entry.get("channel") or "bank_statement",
+        raw_description=entry.get("narration"),
+    )
+
+    try:
+        async with session.begin_nested():
+            session.add(txn)
+            await session.flush()
+            link_transaction(link_ctx, txn)
+            await session.flush()
+    except IntegrityError as e:
+        entry["duplicate"] = True
+        entry["import_error"] = "duplicate transaction"
+        logger.info(
+            "Skipping duplicate %s stmt txn (ref=%s direction=%s "
+            "date=%s amount=%s): %s",
+            bank,
+            entry.get("reference_number"),
+            entry["direction"],
+            entry["date"],
+            entry["amount"],
+            e.orig,
+        )
+        return None
+    except Exception as e:
+        entry["import_failed"] = True
+        entry["import_error"] = f"{type(e).__name__}: {e}"
+        logger.exception(
+            "Unexpected error importing stmt txn (ref=%s)",
+            entry.get("reference_number"),
+        )
+        return None
+
+    await apply_reference_self_transfer_rule(session, txn)
+
+    entry["imported"] = True
+    entry["imported_txn_id"] = txn.id
+    return txn
+
+
 async def import_missing_bank_txns(
     session,
     upload: "BankStatementUpload",
     parsed: ParsedBankStatement,
     account: "Account",
     recon: dict,
+    *,
+    import_unreconciled: bool = False,
 ) -> list["Transaction"]:
     """Import ``recon["missing"]`` entries as bank-statement ``Transaction`` rows.
 
@@ -1214,6 +1318,12 @@ async def import_missing_bank_txns(
     Failures are tagged on the missing entry (``duplicate`` /
     ``import_error`` / ``import_failed``); the upload row stays committed
     with whatever subset succeeded.
+
+    When the parser checked the balances and they do not reconcile, a parse
+    error can glue or split rows. Then no row is imported. Each held entry
+    gets ``held_unreconciled=True`` so the owner can examine it first.
+    ``recon["unreconciled"]`` records the check. A row that the owner ignored
+    is never held or imported again. Each missing entry gets a ``row_key``.
 
     Args:
         session: Open async SQLAlchemy session. The caller owns the
@@ -1230,12 +1340,21 @@ async def import_missing_bank_txns(
             ``duplicate``/``import_error``/``import_failed`` tags. Entries
             already marked ``imported`` are skipped, making this function
             idempotent.
+        import_unreconciled: Import the rows even when the statement does not
+            reconcile. Only an explicit owner action sets it.
 
     Returns:
         The newly-created ``Transaction`` objects, in order of processing.
         Excludes rows already imported in a prior call. Callers that only
         need the count can take ``len()`` of the result.
     """
+    check = parsed.reconciliation
+    recon["unreconciled"] = (
+        check is not None and check.balance_delta is not None and not check.reconciled
+    )
+    hold = recon["unreconciled"] and not import_unreconciled
+    ignored_left = Counter(load_ignored(upload.ignored_rows).counts)
+    assign_row_keys(recon["missing"])
     link_ctx = await build_link_context(session)
     imported: list[Transaction] = []
     for entry in recon["missing"]:
@@ -1247,63 +1366,23 @@ async def import_missing_bank_txns(
                 "row it could not be safely paired with; resolve manually"
             )
             continue
-        try:
-            amount = _parse_amount(entry["amount"])
-            txn_date = _parse_date(entry["date"])
-        except ValueError, KeyError, InvalidOperation:
-            entry["import_error"] = "could not parse amount/date"
+        if take_ignored(entry, ignored_left):
             continue
-
-        txn = Transaction(
-            bank_statement_upload_id=upload.id,
-            account_id=account.id,
-            bank=parsed.bank or account.bank,
-            email_type="bank_statement",
-            direction=entry["direction"],
-            amount=amount,
-            currency="INR",
-            transaction_date=txn_date,
-            counterparty=entry.get("counterparty") or entry.get("narration"),
-            account_mask=_last4(parsed.account_number),
-            reference_number=entry.get("reference_number"),
-            channel=entry.get("channel") or "bank_statement",
-            raw_description=entry.get("narration"),
-        )
-
-        try:
-            async with session.begin_nested():
-                session.add(txn)
-                await session.flush()
-                link_transaction(link_ctx, txn)
-                await session.flush()
-        except IntegrityError as e:
-            entry["duplicate"] = True
-            entry["import_error"] = "duplicate transaction"
-            logger.info(
-                "Skipping duplicate %s stmt txn (ref=%s direction=%s "
-                "date=%s amount=%s): %s",
+        if hold:
+            hold_row(entry)
+            continue
+        if (
+            txn := await import_bank_row(
+                session,
+                upload,
                 parsed.bank or account.bank,
-                entry.get("reference_number"),
-                entry["direction"],
-                entry["date"],
-                entry["amount"],
-                e.orig,
+                parsed.account_number,
+                account,
+                entry,
+                link_ctx,
             )
-            continue
-        except Exception as e:
-            entry["import_failed"] = True
-            entry["import_error"] = f"{type(e).__name__}: {e}"
-            logger.exception(
-                "Unexpected error importing stmt txn (ref=%s)",
-                entry.get("reference_number"),
-            )
-            continue
-
-        await apply_reference_self_transfer_rule(session, txn)
-
-        entry["imported"] = True
-        entry["imported_txn_id"] = txn.id
-        imported.append(txn)
+        ) is not None:
+            imported.append(txn)
 
     return imported
 

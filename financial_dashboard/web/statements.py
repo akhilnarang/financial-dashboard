@@ -80,6 +80,12 @@ from financial_dashboard.services.statements.cycle import (
     apply_statement_facts,
     hand_to_cycle_holder,
 )
+from financial_dashboard.exceptions import ApiException
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
+from financial_dashboard.services.statements.held_rows import HeldRowAction
 from financial_dashboard.services.statements.shared import (
     decrypt_statement_password,
     retry_cc_statement_upload,
@@ -471,6 +477,52 @@ async def statement_retry(
         )
 
     return RedirectResponse(url=f"/statements/{held_by or upload_id}", status_code=303)
+
+
+@router.post("/statements/{upload_id}/import-held")
+async def statement_import_held(upload_id: int) -> RedirectResponse:
+    """Import the rows held because the statement does not reconcile.
+
+    Args:
+        upload_id: The CC statement upload to reparse.
+
+    Returns:
+        A redirect to the statement page, with an error when the reparse fails.
+    """
+    if held_by := await retry_cc_statement_upload(
+        upload_id, "", import_unreconciled=True
+    ):
+        return RedirectResponse(url=f"/statements/{held_by}", status_code=303)
+    return RedirectResponse(
+        url=f"/statements/{upload_id}?{urlencode({'error': 'Reparse failed'})}",
+        status_code=303,
+    )
+
+
+@router.post("/statements/{upload_id}/held-rows")
+async def statement_decide_held_row(
+    upload_id: int,
+    key: Annotated[str, Form(max_length=64)],
+    action: Annotated[HeldRowAction, Form()],
+    session: AsyncSession = Depends(get_session),
+) -> RedirectResponse:
+    """Import, ignore or unhold one held row of the statement.
+
+    Args:
+        upload_id: The CC statement upload.
+        key: The row key.
+        action: ``import``, ``ignore`` or ``unhold``.
+        session: Request session.
+
+    Returns:
+        A redirect to the statement page, with an error when the action fails.
+    """
+    url = f"/statements/{upload_id}"
+    try:
+        await review_held_rows(session, "cc", upload_id, [HeldRowChoice(key, action)])
+    except ApiException as exc:
+        url += "?" + urlencode({"error": str(exc.detail)})
+    return RedirectResponse(url=url, status_code=303)
 
 
 @router.post("/statements/{upload_id}/delete")

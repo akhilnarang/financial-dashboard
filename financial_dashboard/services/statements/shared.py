@@ -75,6 +75,8 @@ def decrypt_statement_password(account: Account | None) -> str | None:
 async def retry_cc_statement_upload(
     upload_id: int,
     password: str,
+    *,
+    import_unreconciled: bool = False,
 ) -> int | None:
     """Parse a stored CC statement PDF again and import what it adds.
 
@@ -83,6 +85,8 @@ async def retry_cc_statement_upload(
     Args:
         upload_id: The CC statement upload to parse.
         password: The PDF password. Empty uses the account's saved one.
+        import_unreconciled: Import the new rows even when the statement does
+            not reconcile. Only an explicit owner action sets it.
 
     Returns:
         The id of the row that holds the parsed statement, or None when the
@@ -167,7 +171,14 @@ async def retry_cc_statement_upload(
         upload.reconciliation_data = reconciliation_to_json(recon)
         upload.error = None
 
-        await import_missing_cc_txns(session, upload, parsed, account, recon)
+        await import_missing_cc_txns(
+            session,
+            upload,
+            parsed,
+            account,
+            recon,
+            import_unreconciled=import_unreconciled,
+        )
 
         upload.reconciliation_data = reconciliation_to_json(recon)
         await refresh_upload_counts(session, upload)
@@ -190,7 +201,20 @@ async def retry_cc_statement_upload(
 async def retry_bank_statement_upload(
     upload_id: int,
     password: str,
+    *,
+    import_unreconciled: bool = False,
 ) -> bool:
+    """Reparse one stored bank statement, reconcile it and import new rows.
+
+    Args:
+        upload_id: The bank statement upload to reparse.
+        password: PDF password. Empty uses the saved password of the account.
+        import_unreconciled: Import the new rows even when the statement does
+            not reconcile. Only an explicit owner action sets it.
+
+    Returns:
+        True when the statement parsed and the upload was updated.
+    """
     async with async_session() as session:
         if not (upload := await session.get(BankStatementUpload, upload_id)):
             return False
@@ -256,7 +280,14 @@ async def retry_bank_statement_upload(
         if account is None:
             # The account was deleted between the first txn and this one.
             return False
-        await import_missing_bank_txns(session, upload, parsed, account, recon)
+        await import_missing_bank_txns(
+            session,
+            upload,
+            parsed,
+            account,
+            recon,
+            import_unreconciled=import_unreconciled,
+        )
 
         upload.reconciliation_data = reconciliation_to_json(recon)
         await refresh_upload_counts(session, upload)

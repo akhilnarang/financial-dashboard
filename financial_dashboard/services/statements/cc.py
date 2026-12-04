@@ -79,7 +79,11 @@ from financial_dashboard.services.categorization.engine import requeue_after_enr
 from financial_dashboard.services.categorization.self_transfer import (
     apply_reference_self_transfer_rule,
 )
-from financial_dashboard.services.linker import build_link_context, link_transaction
+from financial_dashboard.services.linker import (
+    LinkContext,
+    build_link_context,
+    link_transaction,
+)
 from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
@@ -94,6 +98,12 @@ from financial_dashboard.services.statements.contention import (
     contended_miss,
 )
 from financial_dashboard.services.statements.hint import extract_password_hint
+from financial_dashboard.services.statements.held_rows import (
+    assign_row_keys,
+    hold_row,
+    load_ignored,
+    take_ignored,
+)
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.settings import (
@@ -1748,12 +1758,150 @@ async def _recorded_by_a_statement(
     return by_key
 
 
+def _settle_ambiguous(
+    entry: dict,
+    recorded: dict[CopyKey, list[Transaction]],
+    claimed: set[int],
+    holder: str | None,
+) -> bool:
+    """Fold an ambiguous row onto its earlier copy, or refuse it.
+
+    A held row that a statement recorded before names that copy, and is not
+    imported again. A row without a copy and without a settlement hold is
+    refused, because the DB may already hold it.
+
+    Args:
+        entry: The ambiguous missing entry. Mutated in place.
+        recorded: Rows that statements of this account recorded, by copy key.
+        claimed: Row ids that matched or folded rows hold. Mutated in place.
+        holder: Card holder of the entry, or None.
+
+    Returns:
+        True when the entry is done and must not be imported.
+    """
+    try:
+        key = CopyKey(
+            parse_cc_amount(entry["amount"]),
+            parse_cc_date(entry["date"]),
+            entry["direction"],
+            _normalize_narration(entry.get("narration")),
+        )
+    except ValueError, InvalidOperation, KeyError:
+        copies = []
+    else:
+        copies = recorded.get(key, [])
+    copy = _take_copy(
+        [txn for txn in copies if txn.id not in claimed],
+        holder,
+        card_holder_name(entry.get("person")),
+    )
+    if copy is not None:
+        entry["imported"] = True
+        entry["imported_txn_id"] = copy.id
+        entry["import_error"] = None
+        claimed.add(copy.id)
+        return True
+    if not entry.get("settlement_hold"):
+        entry["import_error"] = (
+            "ambiguous match — the DB may already hold this transaction under a "
+            "row it could not be safely paired with; resolve manually"
+        )
+        return True
+    return False
+
+
+async def import_cc_row(
+    session: AsyncSession,
+    upload: StatementUpload,
+    bank: str,
+    account: Account | None,
+    entry: dict,
+    link_ctx: LinkContext,
+    holder: str | None,
+) -> Transaction | None:
+    """Create one CC-statement row as a ``Transaction`` and link it.
+
+    The row is added inside its own SAVEPOINT. A duplicate or an unexpected
+    error tags the entry and leaves the rest of the import intact.
+
+    Args:
+        session: Open async session. The caller owns the transaction.
+        upload: The statement the row comes from.
+        bank: Bank of the statement.
+        account: The card account, the last fallback for the card mask.
+        entry: The missing reconciliation entry. Mutated in place: it gets
+            ``imported`` and ``imported_txn_id``, or the failure tags.
+        link_ctx: Card and account lookups for ``link_transaction``.
+        holder: Card holder that the statement names for the row, or None.
+
+    Returns:
+        The new transaction, or None when the row was not created.
+    """
+    try:
+        amount = parse_cc_amount(entry["amount"])
+        txn_date = parse_cc_date(entry["date"])
+    except ValueError, KeyError:
+        entry["import_error"] = "could not parse amount/date"
+        return None
+    txn = Transaction(
+        statement_upload_id=upload.id,
+        account_id=upload.account_id,
+        bank=bank,
+        email_type="cc_statement",
+        direction=entry["direction"],
+        amount=amount,
+        currency="INR",
+        transaction_date=txn_date,
+        counterparty=entry.get("narration"),
+        card_mask=await resolve_cc_card_mask(
+            session, account, entry.get("card_number")
+        ),
+        channel="cc_statement",
+        raw_description=entry.get("narration"),
+        card_holder=holder,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(txn)
+            await session.flush()
+            link_transaction(link_ctx, txn)
+            await session.flush()
+    except IntegrityError as e:
+        entry["duplicate"] = True
+        entry["import_error"] = "duplicate transaction"
+        logger.info(
+            "Skipping duplicate CC stmt txn (direction=%s date=%s amount=%s): %s",
+            entry["direction"],
+            entry["date"],
+            entry["amount"],
+            e.orig,
+        )
+        return None
+    except Exception as e:
+        entry["import_failed"] = True
+        entry["import_error"] = f"{type(e).__name__}: {e}"
+        logger.exception(
+            "Unexpected error importing CC stmt txn (direction=%s date=%s amount=%s)",
+            entry["direction"],
+            entry["date"],
+            entry["amount"],
+        )
+        return None
+
+    await apply_reference_self_transfer_rule(session, txn)
+    entry["imported"] = True
+    entry["imported_txn_id"] = txn.id
+    return txn
+
+
 async def import_missing_cc_txns(
     session,
     upload: StatementUpload,
     parsed,
     account: Account | None,
     recon: dict,
+    *,
+    import_unreconciled: bool = False,
 ) -> list[Transaction]:
     """Import ``recon["missing"]`` entries as CC-statement ``Transaction`` rows.
 
@@ -1775,6 +1923,12 @@ async def import_missing_cc_txns(
     alert. A held row with a same-amount candidate is not imported. It gets an
     ``import_error``, and a person must resolve it.
 
+    When cc-parser read every input and the statement does not reconcile, a
+    parse error can glue or split rows. Then no new row is created. Each held
+    entry gets ``held_unreconciled=True`` so the owner can examine it first.
+    ``recon["unreconciled"]`` records the check. A row that the owner ignored
+    is never held or imported again. Each missing entry gets a ``row_key``.
+
     Args:
         session: Open async SQLAlchemy session. The caller owns the
             transaction; this function calls ``flush`` but never ``commit``.
@@ -1793,12 +1947,18 @@ async def import_missing_cc_txns(
             ``duplicate``/``import_error``/``import_failed`` tags. Entries
             already marked ``imported`` are skipped, making this function
             idempotent.
+        import_unreconciled: Import the rows even when the statement does not
+            reconcile. Only an explicit owner action sets it.
 
     Returns:
         The newly-created ``Transaction`` objects, in order of processing.
         Excludes rows already imported in a prior call. Callers that only
         need the count can take ``len()`` of the result.
     """
+    recon["unreconciled"] = parsed.reconciliation.reconciled is False
+    hold = recon["unreconciled"] and not import_unreconciled
+    ignored_left = Counter(load_ignored(upload.ignored_rows).counts)
+    assign_row_keys(recon["missing"])
     link_ctx = await build_link_context(session)
     recorded = await _recorded_by_a_statement(session, upload)
     # A held row must not take a row that a matched row holds.
@@ -1814,93 +1974,21 @@ async def import_missing_cc_txns(
         holder = await statement_card_holder(
             session, upload.account_id, entry.get("person")
         )
-        # A held row that a statement recorded before names that copy, and is not
-        # imported again.
-        if entry.get("ambiguous"):
-            try:
-                key = CopyKey(
-                    parse_cc_amount(entry["amount"]),
-                    parse_cc_date(entry["date"]),
-                    entry["direction"],
-                    _normalize_narration(entry.get("narration")),
-                )
-            except ValueError, InvalidOperation, KeyError:
-                copies = []
-            else:
-                copies = recorded.get(key, [])
-            copy = _take_copy(
-                [txn for txn in copies if txn.id not in claimed],
-                holder,
-                card_holder_name(entry.get("person")),
-            )
-            if copy is not None:
-                entry["imported"] = True
-                entry["imported_txn_id"] = copy.id
-                entry["import_error"] = None
-                claimed.add(copy.id)
-                continue
-            if not entry.get("settlement_hold"):
-                entry["import_error"] = (
-                    "ambiguous match — the DB may already hold this transaction under a "
-                    "row it could not be safely paired with; resolve manually"
-                )
-                continue
-        try:
-            amount = parse_cc_amount(entry["amount"])
-            txn_date = parse_cc_date(entry["date"])
-        except ValueError, KeyError:
-            entry["import_error"] = "could not parse amount/date"
+        if entry.get("ambiguous") and _settle_ambiguous(
+            entry, recorded, claimed, holder
+        ):
             continue
-        txn = Transaction(
-            statement_upload_id=upload.id,
-            account_id=upload.account_id,
-            bank=parsed.bank,
-            email_type="cc_statement",
-            direction=entry["direction"],
-            amount=amount,
-            currency="INR",
-            transaction_date=txn_date,
-            counterparty=entry.get("narration"),
-            card_mask=await resolve_cc_card_mask(
-                session, account, entry.get("card_number")
-            ),
-            channel="cc_statement",
-            raw_description=entry.get("narration"),
-            card_holder=holder,
-        )
-        try:
-            async with session.begin_nested():
-                session.add(txn)
-                await session.flush()
-                link_transaction(link_ctx, txn)
-                await session.flush()
-        except IntegrityError as e:
-            entry["duplicate"] = True
-            entry["import_error"] = "duplicate transaction"
-            logger.info(
-                "Skipping duplicate CC stmt txn (direction=%s date=%s amount=%s): %s",
-                entry["direction"],
-                entry["date"],
-                entry["amount"],
-                e.orig,
-            )
+        if take_ignored(entry, ignored_left):
             continue
-        except Exception as e:
-            entry["import_failed"] = True
-            entry["import_error"] = f"{type(e).__name__}: {e}"
-            logger.exception(
-                "Unexpected error importing CC stmt txn (direction=%s "
-                "date=%s amount=%s)",
-                entry["direction"],
-                entry["date"],
-                entry["amount"],
-            )
+        if hold:
+            hold_row(entry)
             continue
-
-        await apply_reference_self_transfer_rule(session, txn)
-        entry["imported"] = True
-        entry["imported_txn_id"] = txn.id
-        imported.append(txn)
+        if (
+            txn := await import_cc_row(
+                session, upload, parsed.bank, account, entry, link_ctx, holder
+            )
+        ) is not None:
+            imported.append(txn)
 
     return imported
 

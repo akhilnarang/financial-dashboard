@@ -16,6 +16,8 @@ the savepoint).
 
 from typing import NamedTuple
 
+UNRECONCILED_HOLD_ERROR = "statement does not reconcile; held for review"
+
 
 class ImportSkipSummary(NamedTuple):
     """Duplicate/error counts and the corresponding upload error message."""
@@ -37,8 +39,9 @@ def import_skip_summary(recon: dict) -> ImportSkipSummary:
         ``(duplicate_count, error_count, error_msg)`` where ``error_msg`` is
         ``None`` when nothing was skipped, otherwise a single-line summary
         like ``"Skipped 2 duplicate, 1 unexpected error row(s) during
-        auto-import; see reconciliation details."``. Callers assign it
-        directly to ``upload.error``.
+        auto-import; see reconciliation details."``. Rows held because the
+        statement does not reconcile add a hold note in front. Callers assign
+        it directly to ``upload.error``.
     """
     duplicate_count = sum(1 for e in recon["missing"] if e.get("duplicate"))
     error_count = sum(1 for e in recon["missing"] if e.get("import_failed"))
@@ -53,4 +56,10 @@ def import_skip_summary(recon: dict) -> ImportSkipSummary:
             f"Skipped {', '.join(details)} row(s) during auto-import; "
             "see reconciliation details."
         )
+    if held := sum(1 for e in recon["missing"] if e.get("held_unreconciled")):
+        hold_msg = (
+            f"Statement does not reconcile. {held} new row(s) held. "
+            "Check them, then import them."
+        )
+        error_msg = f"{hold_msg} {error_msg}" if error_msg else hold_msg
     return ImportSkipSummary(duplicate_count, error_count, error_msg)

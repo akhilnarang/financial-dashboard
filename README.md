@@ -514,8 +514,8 @@ scripts/
 | `Transaction` | `transactions` | Parsed financial transaction; links to email, account, card |
 | `Account` | `accounts` | Bank account, savings account, or credit card |
 | `Card` | `cards` | Physical payment card linked to an account (supports addon cards) |
-| `StatementUpload` | `statement_uploads` | CC statement PDF upload with reconciliation results stored as JSON |
-| `BankStatementUpload` | `bank_statement_uploads` | Bank statement PDF upload with reconciliation results stored as JSON |
+| `StatementUpload` | `statement_uploads` | CC statement PDF upload with reconciliation results stored as JSON, and the held rows the owner ignored |
+| `BankStatementUpload` | `bank_statement_uploads` | Bank statement PDF upload with reconciliation results stored as JSON, and the held rows the owner ignored |
 | `CasUpload` | `cas_uploads` | Imported depository CAS portfolio statement and reconciliation metadata |
 | `BalanceSnapshot` | `balance_snapshots` | Point-in-time asset/liability value emitted by bank, CC, CAS, or manual sources |
 | `SnapshotHolding` | `snapshot_holdings` | Asset-class breakdown rows for investment snapshots; optional nullable instrument detail (ISIN/quantity/unit price/currency/cost basis/acquired on) a CAS payload states for a priced instrument |
@@ -626,6 +626,7 @@ erDiagram
         int missing_count
         int imported_count
         text reconciliation_data
+        text ignored_rows
         text error
         datetime created_at
         string payment_status
@@ -655,6 +656,7 @@ erDiagram
         int missing_count
         int imported_count
         text reconciliation_data
+        text ignored_rows
         text error
         datetime created_at
     }
