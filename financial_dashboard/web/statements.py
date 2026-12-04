@@ -74,6 +74,7 @@ from financial_dashboard.services.statements.cc import (
     reconciliation_from_json as cc_reconciliation_from_json,
     reconciliation_to_json,
 )
+from financial_dashboard.services.statements.cycle import apply_statement_facts
 from financial_dashboard.services.statements.shared import (
     decrypt_statement_password,
     retry_cc_statement_upload,
@@ -748,18 +749,7 @@ async def statement_reprocess(
     upload.bank = parsed.bank
     upload.card_number = parsed.card_number
     upload.statement_name = parsed.name
-    if (
-        upload.due_date != parsed.due_date
-        or upload.total_amount_due != parsed.statement_total_amount_due
-    ):
-        upload.payment_status = None
-        upload.payment_paid_amount = Decimal(0)
-        upload.payment_paid_at = None
-        upload.payment_sent_offsets = "[]"
-        upload.payment_last_reminded_at = None
-
-    upload.due_date = parsed.due_date
-    upload.total_amount_due = parsed.statement_total_amount_due
+    apply_statement_facts(upload, parsed.due_date, parsed.statement_total_amount_due)
 
     newly_imported = len(
         await import_missing_cc_txns(session, upload, parsed, account, recon)

@@ -355,12 +355,17 @@ async def test_mark_unpaid_preserves_partial(maker):
 
 
 @pytest.mark.anyio
-async def test_reprocess_resets_tracking_when_due_changes(
-    maker, monkeypatch, tmp_path, statements_dir
+@pytest.mark.parametrize(
+    ("total_due", "kept"),
+    [("6,000.00", False), ("5000.00", True)],
+    ids=["total-changed", "format-only"],
+)
+async def test_reprocess_resets_tracking_only_when_total_changes(
+    maker, monkeypatch, tmp_path, statements_dir, total_due, kept
 ):
-    """Reprocess must reset payment_status/paid_amount/offsets when the
-    statement's due date or total changes (new statement cycle). A second
-    reprocess must not import the same rows again."""
+    """Reprocess clears a manual PAID when the parsed total changes. A change
+    of format only keeps it. A second reprocess must not import the same rows
+    again."""
     import financial_dashboard.web.statements as cc_routes
 
     acc_id = await h.add_cc_account(maker)
@@ -374,21 +379,20 @@ async def test_reprocess_resets_tracking_when_due_changes(
             file_path=str(pdf_path),
             status="imported",
             card_number="XXXX XXXX XXXX 1234",
-            due_date="15/07/2026",
+            due_date="15/08/2026",
             total_amount_due="5,000.00",
-            payment_status=PaymentStatus.PARTIALLY_PAID,
-            payment_paid_amount=Decimal("2000.00"),
+            payment_status=PaymentStatus.PAID,
+            payment_paid_amount=Decimal("5000.00"),
             payment_sent_offsets='["7"]',
         )
         session.add(upload)
         await session.commit()
         upload_id = upload.id
 
-    # Reparse yields a NEW due date → triggers tracking reset.
     parsed = h.cc_parsed(
         card_number="XXXX XXXX XXXX 1234",
         due_date="15/08/2026",
-        total_due="6,000.00",
+        total_due=total_due,
         transactions=[
             h.cc_txn(date="01/08/2026", amount="500.00", narration="NEW"),
         ],
@@ -408,9 +412,11 @@ async def test_reprocess_resets_tracking_when_due_changes(
         txns = (await session.execute(select(Transaction))).scalars().all()
         assert [t.counterparty for t in txns] == ["NEW"]
         upload = await session.get(StatementUpload, upload_id)
-        assert upload.payment_status is None
-        assert upload.payment_paid_amount == Decimal("0")
-        assert upload.payment_paid_at is None
-        assert upload.payment_sent_offsets == "[]"
-        assert upload.due_date == "15/08/2026"
-        assert upload.total_amount_due == "6,000.00"
+        assert upload.total_amount_due == total_due
+        if kept:
+            assert upload.payment_status == PaymentStatus.PAID
+            assert upload.payment_paid_amount == Decimal("5000.00")
+        else:
+            assert upload.payment_status is None
+            assert upload.payment_paid_amount == Decimal("0")
+            assert upload.payment_sent_offsets == "[]"

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from financial_dashboard.config import get_fernet
 from financial_dashboard.db import (
     BankStatementUpload,
+    PaymentStatus,
     StatementUpload,
     Transaction,
 )
@@ -104,6 +105,20 @@ async def test_retry_cc_wrong_password_then_import_is_idempotent(
         assert len(txns) == 1
         upload = await session.get(StatementUpload, upload_id)
         assert upload.status == "imported"
+        upload.payment_status = PaymentStatus.PAID
+        upload.payment_paid_amount = Decimal("5000.00")
+        await session.commit()
+
+    # A reparse that raises the total clears a manual PAID.
+    parsed = h.cc_parsed(
+        total_due="6,000.00",
+        transactions=[h.cc_txn(date="01/07/2026", amount="1,000.00", narration="X")],
+    )
+    assert await retry_cc_statement_upload(upload_id, "secret") is True
+    async with maker() as session:
+        upload = await session.get(StatementUpload, upload_id)
+        assert upload.payment_status is None
+        assert upload.payment_paid_amount == Decimal("0")
 
 
 @pytest.mark.anyio

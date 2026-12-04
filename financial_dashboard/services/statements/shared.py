@@ -38,6 +38,7 @@ from financial_dashboard.services.statements.cc import (
     reconcile_statement,
     reconciliation_to_json,
 )
+from financial_dashboard.services.statements.cycle import apply_statement_facts
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 
 logger = logging.getLogger(__name__)
@@ -141,8 +142,9 @@ async def retry_cc_statement_upload(
         upload.bank = parsed.bank
         upload.card_number = parsed.card_number
         upload.statement_name = parsed.name
-        upload.due_date = parsed.due_date
-        upload.total_amount_due = parsed.statement_total_amount_due
+        apply_statement_facts(
+            upload, parsed.due_date, parsed.statement_total_amount_due
+        )
         upload.parsed_txn_count = len(recon["matched"]) + len(recon["missing"])
         upload.matched_count = len(recon["matched"])
         upload.missing_count = len(recon["missing"])
