@@ -1272,6 +1272,41 @@ async def test_equal_payments_with_blank_alerts_pair_in_date_order(
 
 
 @pytest.mark.anyio
+async def test_a_reprocess_finds_a_held_copy_named_by_its_counterparty(
+    session_factory,
+):
+    """Held lines whose counterparty differs from their narration are recorded
+    once. A reprocess finds each copy by its narration, so the held lines
+    keep naming their copies and nothing is imported again."""
+    await _seed_account(session_factory)
+    await _seed_txn(session_factory, amount=Decimal("90.00"), counterparty="SAMPLE")
+    parsed = _parsed(
+        [
+            _stmt_txn(
+                date="07/04/2026",
+                amount="91.00",
+                narration="SAMPLE FUEL 356",
+                counterparty="SAMPLE FUEL",
+                person=person,
+            )
+            for person in ("PRIMARY HOLDER", "ADDON 0000")
+        ]
+    )
+
+    copies = []
+    for _ in range(2):
+        recon = await _reconcile(session_factory, parsed)
+        _imported, rows = await _import(
+            session_factory, parsed, recon, due_date="20/05/2026"
+        )
+        copies.append({e["person"]: e["imported_txn_id"] for e in recon["missing"]})
+
+    assert len(rows) == 3
+    assert copies[1] == copies[0]
+    assert None not in copies[0].values()
+
+
+@pytest.mark.anyio
 async def test_a_reprocess_keeps_the_question_open(session_factory):
     """Verifies that reprocessing a statement keeps held rows open for user resolution.
 
@@ -1750,11 +1785,14 @@ async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
     """A statement line with a parsed counterparty names the row by it.
 
     The matched cut alert name takes the counterparty, not the narration with
-    its rail prefix. The imported line takes the counterparty and keeps the
-    raw narration.
+    its rail prefix. An older cut name that still has the rail prefix takes it
+    too. The imported line takes the counterparty and keeps the raw narration.
     """
     await _seed_account(session_factory)
     alert_id = await _seed_txn(session_factory, counterparty="SAMPLE STO")
+    old_id = await _seed_txn(
+        session_factory, amount=Decimal("300.00"), counterparty="Upi-other Sh"
+    )
     parsed = _parsed(
         [
             _stmt_txn(
@@ -1762,6 +1800,12 @@ async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
                 amount="450.00",
                 narration="UPI-SAMPLE STORE",
                 counterparty="SAMPLE STORE",
+            ),
+            _stmt_txn(
+                date="07/04/2026",
+                amount="300.00",
+                narration="UPI-OTHER SHOP",
+                counterparty="OTHER SHOP",
             ),
             _stmt_txn(
                 date="07/04/2026",
@@ -1778,8 +1822,9 @@ async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
 
     async with session_factory() as session:
         alert = await session.get(Transaction, alert_id)
-        assert alert is not None
-        assert alert.counterparty == "SAMPLE STORE"
+        old = await session.get(Transaction, old_id)
+        assert alert is not None and old is not None
+        assert (alert.counterparty, old.counterparty) == ("SAMPLE STORE", "OTHER SHOP")
     assert [(t.counterparty, t.raw_description) for t in imported] == [
         ("SAMPLESHOP", "SAMPLESHOP 356")
     ]

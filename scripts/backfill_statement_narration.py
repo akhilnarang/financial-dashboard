@@ -27,7 +27,7 @@ from financial_dashboard.services.categorization.engine import (
 from financial_dashboard.services.settings import load_all_settings
 from financial_dashboard.services.statements.cc import (
     reconciliation_from_json,
-    takes_narration,
+    statement_name,
 )
 
 
@@ -74,8 +74,7 @@ async def backfill_narrations(
                 or str(txn.transaction_date) != entry.get("db_date")
             ):
                 continue
-            name = (entry.get("counterparty") or entry.get("narration") or "").strip()
-            if not takes_narration(txn, name) or txn.counterparty == name:
+            if (name := statement_name(txn, entry)) is None:
                 continue
             old = changes[txn_id].old if txn_id in changes else txn.counterparty
             changes[txn_id] = NarrationChange(txn_id, upload.id, old, name)

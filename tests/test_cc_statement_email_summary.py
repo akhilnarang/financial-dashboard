@@ -132,27 +132,22 @@ async def test_summary_refuses_when_required_field_missing(session_factory, miss
 
 
 @pytest.mark.anyio
-async def test_summary_without_due_date_persists_when_nothing_is_due(session_factory):
-    """A statement with nothing due shows no due date. It is a real statement,
-    so the row is stored with a zero total. Two such cycles stay two rows, and
-    a reparse of one email updates its own row."""
+async def test_summary_with_nothing_due_is_done_without_a_row(session_factory):
+    """A statement with nothing due shows no due date. The email is done, and
+    no upload row is stored, so no cycle, snapshot or reminder comes from it."""
     await _add_cc_account(session_factory)
     summary = _default_summary()
     summary.total_amount_due = Money(amount=Decimal("0.00"))
     summary.due_date = None
 
-    for email_id in (41, 42, 41):
-        result = await cc_module.process_cc_statement_email_summary(
-            "onecard", _parsed_with(summary), email_id=email_id
-        )
-        assert result is not None
+    result = await cc_module.process_cc_statement_email_summary(
+        "onecard", _parsed_with(summary), email_id=None
+    )
 
+    assert result == {"statement_upload_id": None, "summary_only": True}
     async with session_factory() as session:
         rows = (await session.execute(select(StatementUpload))).scalars().all()
-        assert sorted((r.email_id, r.total_amount_due, r.due_date) for r in rows) == [
-            (41, "0.00", None),
-            (42, "0.00", None),
-        ]
+        assert rows == []
 
 
 @pytest.mark.anyio
