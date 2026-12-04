@@ -19,10 +19,9 @@ from financial_dashboard.schemas import emails as email_schemas
 from financial_dashboard.schemas import sms as sms_schemas
 from financial_dashboard.schemas.parse_previews import MatchEvidencePreview
 from financial_dashboard.services.emails import _process_email_full
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.sms_pipeline import (
     COMPLETION_ROLE,
-    DECLINED_DIRECTION,
-    NOTIFY_ONLY_ROLES,
     _find_completion_primary,
     parsed_sms_to_txn_data,
 )
@@ -241,10 +240,8 @@ async def preview_sms_parse(
     )
     if txn_data is None:
         merge = _empty_merge()
-    elif parsed.ledger_role in NOTIFY_ONLY_ROLES and txn_data["direction"] == "credit":
-        merge = _empty_merge("notify_only")
-    elif txn_data["direction"] == DECLINED_DIRECTION:
-        merge = _empty_merge("declined")
+    elif gate := non_ledger_kind(parsed.ledger_role, txn_data["direction"]):
+        merge = _empty_merge(gate)
     elif parsed.ledger_role == COMPLETION_ROLE:
         # A completion leg does not enter the matcher. It stamps its reference
         # onto the one matching primary row, or skips. Project that, so the

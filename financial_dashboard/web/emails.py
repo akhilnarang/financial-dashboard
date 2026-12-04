@@ -63,6 +63,7 @@ from financial_dashboard.services.emails import (
     complete_email_reference,
     parse_email_by_kind,
 )
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.txn_merge import (
@@ -777,7 +778,12 @@ async def reparse_email(
         pending_disambiguation: dict | None = None
         enrichment_diff = None
         joined_existing_row = False
-        if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+        if txn_data and non_ledger_kind(
+            dispatch_result.ledger_role, txn_data["direction"]
+        ):
+            # A declined or notify-only alert opens no row, on a reparse too.
+            pass
+        elif txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
             # A completion leg opens no row of its own, on a reparse too.
             completion_unpaired = not await complete_email_reference(
                 session, em, txn_data
@@ -952,8 +958,16 @@ async def reparse_all_failed(
         )
         txn_data = dispatch_result.txn_data
         stmt_result = dispatch_result.stmt_result
+        opens_no_row = bool(txn_data) and (
+            non_ledger_kind(dispatch_result.ledger_role, txn_data["direction"])
+            is not None
+        )
 
-        if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+        if (
+            txn_data
+            and not opens_no_row
+            and dispatch_result.ledger_role == _COMPLETION_ROLE
+        ):
             # A completion leg opens no row of its own, on a reparse too.
             async with session.begin():
                 email = await lock_email_for_attachment(session, email_row.id)
@@ -1021,7 +1035,7 @@ async def reparse_all_failed(
                         email_row.id,
                     )
 
-            if txn_data:
+            if txn_data and not opens_no_row:
                 try:
                     # Route through the SAME upsert/merge the single-email
                     # reparse uses so the bulk path dedups identically (a

@@ -34,6 +34,7 @@ from financial_dashboard.services.cc_disambiguation import (
     resolve_cc_payment_account,
     should_auto_reconcile_statement,
 )
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.settings import (
@@ -661,20 +662,27 @@ async def handle_polled_email(
                     session, stmt_result["cas_upload_id"], email_row.id
                 )
 
-            skip_txn_types = {"sbi_cc_transaction_declined"}
-
-            if txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
-                if await complete_email_reference(session, email_row, txn_data):
-                    stats["parsed"] += 1
-                else:
-                    stats["skipped"] += 1
-            elif txn_data and txn_data.get("email_type") in skip_txn_types:
+            gate = (
+                non_ledger_kind(dispatch_result.ledger_role, txn_data["direction"])
+                if txn_data
+                else None
+            )
+            if txn_data and gate is not None:
                 email_row.status = "parsed"
                 email_row.error = None
                 stats["parsed"] += 1
                 if should_notify:
-                    txn_data["_declined"] = True
-                    pending_notifications.append((0, txn_data))
+                    flag = (
+                        {"_declined": True}
+                        if gate == "declined"
+                        else {"_ledger_role": dispatch_result.ledger_role}
+                    )
+                    pending_notifications.append((0, {**txn_data, **flag}))
+            elif txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
+                if await complete_email_reference(session, email_row, txn_data):
+                    stats["parsed"] += 1
+                else:
+                    stats["skipped"] += 1
             elif txn_data:
                 from financial_dashboard.services.txn_merge import (
                     is_duplicate_transaction_error,
