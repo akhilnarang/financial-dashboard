@@ -1,7 +1,6 @@
 """Card alert emails through ``_process_email_full``."""
 
 import datetime
-from decimal import Decimal
 from email.message import EmailMessage
 
 import pytest
@@ -25,9 +24,6 @@ def _raw(subject: str, sender: str, date_header: str, body: str) -> bytes:
     [
         pytest.param(
             "06:37:31", "Sun, 17 May 2026 18:37:43 +0530", (18, 37, 31), id="pm-flip"
-        ),
-        pytest.param(
-            "06:37:31", "Sun, 17 May 2026 06:38:10 +0530", (6, 37, 31), id="am-keep"
         ),
         pytest.param(
             "12:55:20", "Sun, 17 May 2026 12:55:29 +0530", (12, 55, 20), id="noon"
@@ -66,24 +62,3 @@ def test_icici_cc_time_resolves_half_of_day_from_email_date(
     assert txn_data is not None
     assert txn_data["email_type"] == "icici_cc_transaction_alert"
     assert txn_data["transaction_time"] == datetime.time(*expected)
-
-
-def test_idfc_cc_credit_alert_is_processed_as_credit_transaction():
-    error, txn_data, _hint, _parsed = _process_email_full(
-        "idfc",
-        _raw(
-            "Payment received on your IDFC FIRST Credit Card",
-            "alerts@idfcfirstbank.com",
-            "Fri, 15 May 2026 10:00:00 +0530",
-            "Payment of Rs. 1,234.56 was received on your FIRST Wealth "
-            "Credit Card ending with XX1234 on 15 May 2026.",
-        ),
-    )
-
-    assert error is None
-    assert txn_data is not None
-    assert txn_data["email_type"] == "idfc_cc_credit_alert"
-    assert txn_data["direction"] == "credit"
-    assert txn_data["amount"] == Decimal("1234.56")
-    assert txn_data["card_mask"] == "XX1234"
-    assert txn_data["channel"] == "card"

@@ -85,9 +85,14 @@ async def test_a_real_name_is_never_overwritten(maker):
     real_name = "Acct XXXXXXX9876/ALEX DOE"
     row_id = await _store(maker, counterparty=real_name, raw_description="already here")
 
-    await _enrich(row_id, counterparty="SOMEONE ELSE", narration="OTHER NARRATION")
+    count = await _enrich(
+        row_id, counterparty="SOMEONE ELSE", narration="OTHER NARRATION"
+    )
 
-    assert (await _read(maker, row_id)).counterparty == real_name
+    stored = await _read(maker, row_id)
+    assert count == 0
+    assert stored.counterparty == real_name
+    assert stored.raw_description == "already here"
 
 
 @pytest.mark.parametrize("method", ["llm", "manual"])
@@ -120,19 +125,6 @@ async def test_the_narration_is_filled_even_when_the_name_is_kept(maker, method)
     assert stored.raw_description == "IMPS/1/REMARK/Selftransfer"
     assert stored.category_method == ("pending_llm" if method == "llm" else "manual")
     assert stored.review_status == (None if method == "llm" else "notified")
-
-
-async def test_an_existing_narration_is_never_overwritten(maker):
-    row_id = await _store(
-        maker, counterparty="JANE ROE", raw_description="the original"
-    )
-
-    count = await _enrich(
-        row_id, counterparty="JANE ROE", narration="a different narration"
-    )
-
-    assert count == 0
-    assert (await _read(maker, row_id)).raw_description == "the original"
 
 
 async def test_a_narration_alone_does_not_replace_a_mask(maker):

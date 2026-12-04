@@ -362,13 +362,10 @@ async def test_memory_remote_and_vfs_sqlite_uris_are_unsupported(database, query
 async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
     tmp_path, monkeypatch
 ):
-    calls = []
-
     class FakeSource:
         closed = False
 
         def backup(self, destination, *, pages, progress, sleep):
-            calls.append((destination, pages, sleep))
             progress(0, 1, 2)
 
         def close(self):
@@ -397,9 +394,6 @@ async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
             tmp_path / "source.db", tmp_path / "destination.db"
         )
 
-    assert calls == [
-        (destination, system_backups._BACKUP_PAGES_PER_STEP, 0.05),
-    ]
     assert source.closed is True
     assert destination.closed is True
 

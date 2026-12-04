@@ -3,16 +3,9 @@ from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.db.models import Account, Base, Card
+from financial_dashboard.db.models import Account, Card
 
 pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture(autouse=True)
-async def _clear_database(session):
-    for table in reversed(list(Base.metadata.tables.values())):
-        await session.execute(table.delete())
-    await session.commit()
 
 
 async def _insert_dangling_cards(session, *row_ids: int) -> None:
