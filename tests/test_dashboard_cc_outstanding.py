@@ -6,8 +6,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from starlette.requests import Request
 
+from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import Account, StatementUpload
 from financial_dashboard.web import dashboard as dashboard_module
 
@@ -56,14 +58,19 @@ async def test_cc_outstanding_shows_the_current_bill_of_each_card(session, monke
     templates = CapturingTemplates()
     monkeypatch.setattr(dashboard_module, "templates", templates)
 
-    labels = ["Current CC", "No Payment Required CC", "Skipped Cycle CC"]
+    labels = [
+        "Current CC",
+        "No Payment Required CC",
+        "Skipped Cycle CC",
+        "Zero Due Only CC",
+    ]
     accounts = [
         Account(bank="hdfc", label=label, type="credit_card", active=True)
         for label in labels
     ]
     session.add_all(accounts)
     await session.flush()
-    current, npr, skipped = (a.id for a in accounts)
+    current, npr, skipped, zero_only = (a.id for a in accounts)
 
     def _upload(account_id, created_days_ago, **fields) -> StatementUpload:
         return StatementUpload(
@@ -109,6 +116,13 @@ async def test_cc_outstanding_shows_the_current_bill_of_each_card(session, monke
                 total_amount_due="2,000.00",
                 payment_status="late",
             ),
+            _upload(
+                zero_only,
+                3,
+                status="parsed",
+                due_date="NO PAYMENT REQUIRED",
+                total_amount_due="0.00",
+            ),
         ]
     )
     await session.commit()
@@ -126,6 +140,21 @@ async def test_cc_outstanding_shows_the_current_bill_of_each_card(session, monke
         ("Current CC", Decimal("1000.00"), None),
         ("No Payment Required CC", Decimal("500.00"), None),
         ("Skipped Cycle CC", Decimal("0"), f"No statement since {skipped_since}"),
+        ("Zero Due Only CC", Decimal("0"), "No payment due"),
     ]
     assert cc_outstanding["summary"]["grand_total"] == Decimal("1500.00")
     assert cc_outstanding["summary"]["cards_with_outstanding"] == 2
+
+    # With no balance on any listed card, the header says so.
+    for upload in (await session.execute(select(StatementUpload))).scalars():
+        if upload.account_id in (current, npr):
+            await session.delete(upload)
+    await session.commit()
+    await dashboard_module.dashboard(_request(), session)
+    html = (
+        get_templates()
+        .get_template("dashboard.html")
+        .render(**_captured_context(templates), request=_request())
+    )
+    assert "No card has a balance due." in html
+    assert "cards paid." not in html

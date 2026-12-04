@@ -79,8 +79,10 @@
                 <span class="text-sm" style="font-weight: 400;">
                     {% if not cc_outstanding.summary.has_any %}
                     <span class="text-muted">No statements yet.</span>
-                    {% elif cc_outstanding.summary.cards_with_outstanding == 0 %}
+                    {% elif cc_outstanding.summary.cards_with_outstanding == 0 and cc_outstanding.summary.cards_paid %}
                     <span class="text-muted">All {{ cc_outstanding.summary.cards_paid }} cards paid.</span>
+                    {% elif cc_outstanding.summary.cards_with_outstanding == 0 %}
+                    <span class="text-muted">No card has a balance due.</span>
                     {% else %}
                     <span class="cc-total">&#x20B9;{{ "{:,.2f}".format(cc_outstanding.summary.grand_total) }}</span>
                     <span class="text-muted">across {{ cc_outstanding.summary.cards_with_outstanding }} card{{ "s" if cc_outstanding.summary.cards_with_outstanding != 1 else "" }}{% if cc_outstanding.summary.cards_paid %} &middot; {{ cc_outstanding.summary.cards_paid }} paid{% endif %}</span>

@@ -84,19 +84,25 @@ async def dashboard(
         .all()
     )
 
-    current_bills = {
-        upload.account_id: upload
-        for upload in (
+    uploads = (
+        (
             await session.execute(
-                select(StatementUpload).where(
+                select(StatementUpload)
+                .where(
                     StatementUpload.account_id.in_(
                         [account.id for account in credit_card_accounts]
                     ),
-                    StatementUpload.is_active.is_(True),
+                    StatementUpload.total_amount_due.is_not(None),
                 )
+                .order_by(StatementUpload.created_at, StatementUpload.id)
             )
-        ).scalars()
-    }
+        )
+        .scalars()
+        .all()
+    )
+    # The current bill wins. A card with no dated bill shows its latest row.
+    shown_bills = {upload.account_id: upload for upload in uploads}
+    shown_bills |= {upload.account_id: upload for upload in uploads if upload.is_active}
 
     outstanding_rows: list[dict] = []
     paid_rows: list[dict] = []
@@ -105,7 +111,7 @@ async def dashboard(
     cards_paid = 0
 
     for account in credit_card_accounts:
-        if (upload := current_bills.get(account.id)) is None or (
+        if (upload := shown_bills.get(account.id)) is None or (
             amount_due := _amount_due(upload)
         ) is None:
             continue
@@ -125,11 +131,14 @@ async def dashboard(
             "note": None,
         }
 
-        if (skipped_since := no_statement_since(upload, today)) is not None:
+        if not upload.is_active:
+            row["note"] = "No payment due"
+        elif (skipped_since := no_statement_since(upload, today)) is not None:
+            row["note"] = f"No statement since {skipped_since:%d %b %Y}"
+        if row["note"]:
             row["outstanding"] = Decimal(0)
             row["status"] = "nothing_due"
             row["status_label"] = "nothing due"
-            row["note"] = f"No statement since {skipped_since:%d %b %Y}"
             outstanding_rows.append(row)
             continue
 
