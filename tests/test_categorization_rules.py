@@ -74,9 +74,8 @@ def test_email_type_card_alerts_with_blank_fields():
     assert (
         match_rules(f("bankb_cc_bill_paid", "debit"), CFG).slug == "credit_card_payment"
     )
-    assert match_rules(f("bankc_cc_smartpay_bbps_alert", "debit"), CFG).slug == (
-        "credit_card_payment"
-    )
+    # A biller paid with the card is a purchase. The LLM categorises it.
+    assert match_rules(f("bankc_cc_smartpay_bbps_alert", "debit"), CFG) is None
     assert match_rules(f("bankd_cc_refund_alert"), CFG).slug == "refund"
     # A card SPEND alert must NOT be treated as a payment.
     assert match_rules(f("banke_cc_transaction_alert", "debit"), CFG) is None
