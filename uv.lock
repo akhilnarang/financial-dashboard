@@ -386,7 +386,7 @@ requires-dist = [
     { name = "bank-statement-parser", git = "https://github.com/akhilnarang/bank-statement-parser" },
     { name = "cas-parser", git = "https://github.com/akhilnarang/cas-parser" },
     { name = "cc-parser", git = "https://github.com/akhilnarang/cc-parser" },
-    { name = "cryptography", specifier = ">=49.0.0,<51" },
+    { name = "cryptography", specifier = ">=49.0.0,!=51.0.0,<52" },
     { name = "fastapi", specifier = ">=0.135,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jinja2", specifier = ">=3.1,<4" },
