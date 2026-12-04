@@ -14,14 +14,8 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
-from financial_dashboard.services.assistant.message_context import (
-    move_transaction_references,
-)
-from financial_dashboard.services.categorization.decision_lifecycle import (
-    supersede_active_decisions,
-)
 from financial_dashboard.services.categorization.engine import requeue_after_enrichment
-from financial_dashboard.services.receivables import move_receivable_links
+from financial_dashboard.services.transaction_references import move_references
 from financial_dashboard.services.reminders import (
     _latest_active_cycle,
     resync_tracked_cc_payment_state,
@@ -221,9 +215,10 @@ async def answer(
                 recorded.attachment_path,
                 recorded.id,
             )
-        await supersede_active_decisions(session, recorded.id)
-        await move_transaction_references(session, recorded.id, target.id)
-        await move_receivable_links(session, recorded.id, target.id)
+        for slot in ("sms_message_id", "email_id"):
+            if getattr(target, slot) is None:
+                setattr(target, slot, getattr(recorded, slot))
+        await move_references(session, recorded.id, target.id)
         await requeue_after_enrichment(session, target)
 
         await session.delete(recorded)
