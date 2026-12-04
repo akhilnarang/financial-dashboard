@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -384,9 +385,9 @@ async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
     connections = iter((source, destination))
     monotonic_values = iter((10.0, 10.25, 11.5))
     monkeypatch.setattr(
-        system_backups.sqlite3,
-        "connect",
-        lambda *_args, **_kwargs: next(connections),
+        system_backups,
+        "sqlite3",
+        SimpleNamespace(connect=lambda *_args, **_kwargs: next(connections)),
     )
     monkeypatch.setattr(system_backups, "monotonic", lambda: next(monotonic_values))
     monkeypatch.setattr(system_backups, "_BACKUP_TIMEOUT_SECONDS", 1.0)
