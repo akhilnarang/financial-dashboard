@@ -17,7 +17,7 @@ from financial_dashboard.db.models import (
     as_utc,
     utc_now,
 )
-from financial_dashboard.services.categorization import gemini, openai_provider
+from financial_dashboard.services.categorization import openai_provider
 from financial_dashboard.services.categorization.family import (
     is_family_spend,
     load_family_cards,
@@ -54,7 +54,6 @@ from financial_dashboard.services.categorization.vocabulary import (
     get_vocab_version,
 )
 from financial_dashboard.services.settings import (
-    get_gemini_api_key,
     get_openai_api_key,
     get_openai_base_url,
     get_redact_name_tokens,
@@ -94,36 +93,22 @@ async def requeue_after_enrichment(session: AsyncSession, txn: Transaction) -> N
 
 
 def _active_model_name() -> str:
-    """Return the model identifier for whichever provider is currently selected."""
-    provider = get_setting("categorization.llm_provider") or "gemini"
-    if provider == "openai":
-        return get_setting("openai.model") or "gpt-4o-mini"
-    return get_setting("gemini.model") or gemini.MODEL_DEFAULT
+    """Return the model identifier of the OpenAI-compatible provider."""
+    return get_setting("openai.model") or "gpt-4o-mini"
 
 
 async def _llm_classify(*, fields, examples, active_slugs) -> LlmResult:
     # Thin indirection so tests can monkeypatch the network call.
-    provider = get_setting("categorization.llm_provider") or "gemini"
-    name_tokens = get_redact_name_tokens()
-    if provider == "openai":
-        return await openai_provider.classify(
-            fields=fields,
-            examples=examples,
-            active_slugs=active_slugs,
-            api_key=get_openai_api_key(),
-            model=get_setting("openai.model") or "gpt-4o-mini",
-            base_url=get_openai_base_url(),
-            reasoning_effort=get_setting("openai.reasoning_effort") or "",
-            name_tokens=name_tokens,
-            confidence_threshold=_confidence_threshold(),
-        )
-    return await gemini.classify(
+    return await openai_provider.classify(
         fields=fields,
         examples=examples,
         active_slugs=active_slugs,
-        api_key=get_gemini_api_key(),
-        model=get_setting("gemini.model") or gemini.MODEL_DEFAULT,
-        name_tokens=name_tokens,
+        api_key=get_openai_api_key(),
+        model=_active_model_name(),
+        base_url=get_openai_base_url(),
+        reasoning_effort=get_setting("openai.reasoning_effort") or "",
+        name_tokens=get_redact_name_tokens(),
+        confidence_threshold=_confidence_threshold(),
     )
 
 

@@ -30,7 +30,7 @@ from financial_dashboard.services.categorization.review_io import (
     build_export_row,
 )
 from financial_dashboard.services.settings import (
-    get_active_llm_key,
+    get_openai_api_key,
     get_setting,
     load_all_settings,
 )
@@ -55,18 +55,12 @@ async def _main() -> None:
         help="Also run the LLM for rows the rules don't match (requires a configured key)",
     )
     parser.add_argument(
-        "--provider",
-        default=None,
-        choices=["gemini", "openai"],
-        help="LLM provider for this run. Default: the categorization.llm_provider setting.",
-    )
-    parser.add_argument(
         "--model",
         default=None,
         metavar="ID",
         help=(
-            "Override the model id for the active provider this run "
-            "(e.g. gemini-2.5-flash, gpt-4o-mini). Default: the provider's model setting."
+            "Override the model id for this run (e.g. gpt-4o-mini). "
+            "Default: the openai.model setting."
         ),
     )
     parser.add_argument(
@@ -90,27 +84,20 @@ async def _main() -> None:
     await load_all_settings()
     await load_merchant_rules()
 
-    if args.provider:
-        settings_mod._cache["categorization.llm_provider"] = args.provider
-
-    provider = get_setting("categorization.llm_provider") or "gemini"
-
     if args.model:
-        model_key = "openai.model" if provider == "openai" else "gemini.model"
-        settings_mod._cache[model_key] = args.model
+        settings_mod._cache["openai.model"] = args.model
 
-    if args.llm and not get_active_llm_key().strip():
+    if args.llm and not get_openai_api_key().strip():
         print(
-            f"error: --llm was passed but no API key is configured for provider "
-            f"'{provider}'.\nSet the key in .env or via the settings UI/DB.",
+            "error: --llm was passed but no OpenAI API key is configured.\n"
+            "Set the key in .env or via the settings UI/DB.",
             file=sys.stderr,
         )
         sys.exit(1)
 
     mode = "rules + LLM" if args.llm else "rules-only"
-    model_setting = "openai.model" if provider == "openai" else "gemini.model"
     model_note = (
-        f" ({provider}: {get_setting(model_setting) or 'default'})" if args.llm else ""
+        f" (openai: {get_setting('openai.model') or 'default'})" if args.llm else ""
     )
     print(f"mode: {mode}{model_note}", flush=True)
 

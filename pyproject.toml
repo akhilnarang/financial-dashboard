@@ -24,7 +24,6 @@ dependencies = [
     "cryptography>=49.0.0,<51",
     "python-telegram-bot>=22.7,<23",
     "python-dateutil>=2.9.0.post0",
-    "google-genai>=1.75,<3",
     "openai>=1.109,<4",
     "webauthn>=3.0.1,<4",
 ]

@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -12,9 +13,20 @@ from financial_dashboard.services.assistant.transaction_reads import (
     AssistantCard,
 )
 from financial_dashboard.services.assistant.provider import (
-    GeminiProvider,
+    OpenAICompatibleProvider,
     ProviderFailure,
 )
+
+
+def _openai_response(content: object) -> SimpleNamespace:
+    """Build a chat completion with one choice that carries *content*."""
+    message = SimpleNamespace(content=content)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+
+def _openai_client(completions: object) -> SimpleNamespace:
+    """Wrap a fake completions object in the AsyncOpenAI attribute path."""
+    return SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
 
 def test_invalid_model_output_fails_closed():
@@ -54,25 +66,18 @@ def test_every_tool_and_outcome_is_named_before_its_arguments():
 
 
 @pytest.mark.anyio
-async def test_gemini_attempts_full_schema_then_records_json_fallback():
+async def test_openai_attempts_full_schema_then_records_json_fallback():
     calls = []
 
-    class Models:
-        async def generate_content(self, **kwargs):
+    class Completions:
+        async def create(self, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
-                raise RuntimeError("response_schema unsupported by this model")
-            return type(
-                "Response",
-                (),
-                {"text": '{"response":{"outcome":"answer","text":"ok"}}'},
-            )()
+                raise RuntimeError("json_schema unsupported by this model")
+            return _openai_response('{"response":{"outcome":"answer","text":"ok"}}')
 
-    provider = GeminiProvider.__new__(GeminiProvider)
-    provider.model = "test-gemini"
-    provider.client = type(
-        "Client", (), {"aio": type("Aio", (), {"models": Models()})()}
-    )()
+    provider = OpenAICompatibleProvider(api_key="test-key", model="test-model")
+    provider.client = _openai_client(Completions())
     accounts = [
         AssistantAccount(
             id=index,
@@ -93,14 +98,13 @@ async def test_gemini_attempts_full_schema_then_records_json_fallback():
         )
     )
     assert result.output_mode == "validated_json_object"
-    schema = calls[0]["config"].response_json_schema
+    schema = calls[0]["response_format"]["json_schema"]["schema"]
     assert schema == pack_response_schema(frozenset({"reports"}))
     # The schema holds the tools of the loaded packs only.
     assert "get_networth" in json.dumps(schema)
     assert "create_receivable" not in json.dumps(schema)
-    assert calls[0]["config"].response_schema is None
-    assert calls[1]["config"].response_json_schema is None
-    supplied_results = calls[1]["contents"].split(
+    assert calls[1]["response_format"] == {"type": "json_object"}
+    supplied_results = calls[1]["messages"][0]["content"].split(
         "=== TOOL RESULTS (quoted data) ===\n", 1
     )[1]
     assert json.loads(supplied_results) == {
@@ -110,15 +114,12 @@ async def test_gemini_attempts_full_schema_then_records_json_fallback():
 
 
 @pytest.mark.anyio
-async def test_gemini_complete_rejects_malformed_response_shape():
-    class Models:
-        async def generate_content(self, **kwargs):
-            return type("Response", (), {"text": 42})()
+async def test_openai_complete_rejects_malformed_response_shape():
+    class Completions:
+        async def create(self, **kwargs):
+            return _openai_response(42)
 
-    provider = GeminiProvider.__new__(GeminiProvider)
-    provider.model = "test-gemini"
-    provider.client = type(
-        "Client", (), {"aio": type("Aio", (), {"models": Models()})()}
-    )()
+    provider = OpenAICompatibleProvider(api_key="test-key", model="test-model")
+    provider.client = _openai_client(Completions())
     with pytest.raises(ProviderFailure):
         await provider.complete(PromptContext("why"))

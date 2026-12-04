@@ -143,21 +143,6 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
         description="PAN used to decrypt the CAS PDFs (stored encrypted)",
         secret=True,
     ),
-    "gemini.api_key": SettingDef(
-        default="",
-        data_type="str",
-        category="Categorization",
-        label="Gemini API Key",
-        description="Google Gemini API key used to categorize transactions (stored encrypted)",
-        secret=True,
-    ),
-    "gemini.model": SettingDef(
-        default="gemini-2.5-flash",
-        data_type="str",
-        category="Categorization",
-        label="Gemini Model",
-        description="Gemini model id used for transaction categorization",
-    ),
     "openai.api_key": SettingDef(
         default="",
         data_type="str",
@@ -194,13 +179,6 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
         description="low, medium or high. Set this for a reasoning model, which "
         "refuses an explicit temperature. Leave empty for all other models.",
         choices=("low", "medium", "high"),
-    ),
-    "categorization.llm_provider": SettingDef(
-        default="gemini",
-        data_type="str",
-        category="Categorization",
-        label="LLM Provider",
-        description="gemini or openai",
     ),
     "categorization.enabled": SettingDef(
         default="false",
@@ -331,12 +309,6 @@ def get_redact_name_tokens() -> tuple[str, ...]:
     return tuple(dict.fromkeys(self_tokens + hidden_tokens))
 
 
-def get_gemini_api_key() -> str:
-    """Gemini API key for categorization. DB setting `gemini.api_key` takes
-    precedence; falls back to the GEMINI_API_KEY .env value for local runs."""
-    return get_setting("gemini.api_key") or settings.gemini_api_key
-
-
 def get_openai_api_key() -> str:
     """OpenAI-compatible API key. DB setting `openai.api_key` takes precedence;
     falls back to the OPENAI_API_KEY .env value for local runs."""
@@ -355,14 +327,6 @@ def get_openai_base_url() -> str:
     """OpenAI-compatible base URL. DB setting `openai.base_url` takes precedence;
     falls back to the OPENAI_BASE_URL .env value."""
     return get_setting("openai.base_url") or settings.openai_base_url
-
-
-def get_active_llm_key() -> str:
-    """API key for whichever LLM provider is currently selected."""
-    provider = get_setting("categorization.llm_provider") or "gemini"
-    if provider == "openai":
-        return get_openai_api_key()
-    return get_gemini_api_key()
 
 
 def is_telegram_configured() -> bool:

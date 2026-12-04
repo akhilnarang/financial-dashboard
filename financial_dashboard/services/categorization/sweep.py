@@ -24,7 +24,7 @@ from financial_dashboard.services.categorization.review_decisions import (
 from financial_dashboard.services.assistant.rendering import split_plain_text
 from financial_dashboard.services.categorization.vocabulary import load_user_buckets
 from financial_dashboard.services.settings import (
-    get_active_llm_key,
+    get_openai_api_key,
     get_app_base_url,
     get_setting_int,
     get_setting_bool,
@@ -83,7 +83,7 @@ async def run_llm_sweep(*, batch_limit: int = 100) -> int:
     """
     if (
         not get_setting_bool("categorization.enabled", False)
-        or not get_active_llm_key()
+        or not get_openai_api_key()
     ):
         return 0
     # Fetch IDs first, then process each in its own fresh session. A failed row
