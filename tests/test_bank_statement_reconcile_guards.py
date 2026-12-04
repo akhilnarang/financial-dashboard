@@ -39,11 +39,6 @@ ACCOUNT_NUMBER = "9876500011122233"
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def session_factory(monkeypatch):
     """In-memory DB installed as the global ``async_session`` of both the
     reconciler module and the statement-retry path."""

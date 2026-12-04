@@ -32,11 +32,6 @@ from financial_dashboard.services.telegram import (
 from financial_dashboard.services.txn_merge import EnrichmentDiff
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 @contextmanager
 def _capture_text():
     """Capture the text that each Telegram send receives."""
