@@ -31,7 +31,6 @@ from financial_dashboard.db import (
 from financial_dashboard.db.enums import SnapshotCategory
 from financial_dashboard.services.reminders import (
     check_payment_received,
-    recompute_cc_payment_for_account,
     recompute_cc_payment_state,
     resync_tracked_cc_payment_state,
 )
@@ -439,14 +438,13 @@ async def test_resync_heals_active_prepaid_statement(session_maker):
 
 async def test_paid_at_preserved_on_repeat_recompute(session):
     """Recomputing a cycle that stays PAID must not overwrite the original
-    payment_paid_at with a fresh 'now'. Uses the account-level helper, which
-    (unlike the credit path) reconsiders already-PAID cycles."""
+    payment_paid_at with a fresh 'now'."""
     account = await _cc_account(session)
-    await _upload(session, account, total_due="5000.00")
+    cycle = await _upload(session, account, total_due="5000.00")
     session.add(_credit(account, "5000.00"))
     await session.flush()
 
-    paid = await recompute_cc_payment_for_account(session, account.id)
+    paid = await recompute_cc_payment_state(session, cycle)
     assert paid == Decimal("5000.00")
     upload = (await session.execute(select(StatementUpload))).scalar_one()
     assert upload.payment_status == PaymentStatus.PAID
@@ -454,7 +452,7 @@ async def test_paid_at_preserved_on_repeat_recompute(session):
     assert first_paid_at is not None
 
     # Re-run the recompute: still fully paid, timestamp must be unchanged.
-    await recompute_cc_payment_for_account(session, account.id)
+    await recompute_cc_payment_state(session, cycle)
     upload = (await session.execute(select(StatementUpload))).scalar_one()
     assert upload.payment_status == PaymentStatus.PAID
     assert upload.payment_paid_at == first_paid_at
@@ -563,24 +561,24 @@ async def test_partial_then_full_notifies_after_commit(session_maker, monkeypatc
 async def test_delete_self_heal_recomputes_down(session):
     """Two CC-payment credits over-pay; deleting one recomputes the paid
     amount DOWN to the remaining sum and the cc_outstanding snapshot reflects
-    it. Uses the account-level helper the delete path would call, AFTER the
-    row is flushed-deleted so it no longer counts in the SUM."""
+    it. The recompute runs AFTER the row is flushed-deleted so it no longer
+    counts in the SUM."""
     account = await _cc_account(session)
-    await _upload(session, account, total_due="10000.00")
+    cycle = await _upload(session, account, total_due="10000.00")
     c1 = _credit(account, "6000.00")
     c2 = _credit(account, "6000.00")
     session.add_all([c1, c2])
     await session.flush()
 
     # Both present: inflated to 12000.
-    paid = await recompute_cc_payment_for_account(session, account.id)
+    paid = await recompute_cc_payment_state(session, cycle)
     assert paid == Decimal("12000.00")
 
     # Delete one and flush so the SUM no longer includes it.
     await session.delete(c2)
     await session.flush()
 
-    paid = await recompute_cc_payment_for_account(session, account.id)
+    paid = await recompute_cc_payment_state(session, cycle)
     assert paid == Decimal("6000.00")
 
     upload = (await session.execute(select(StatementUpload))).scalar_one()
