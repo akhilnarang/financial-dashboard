@@ -102,6 +102,20 @@ async def test_bank_only_fallback_uses_email_type_for_disambiguation(session):
     assert link_transaction(ctx, savings_txn) is True
     assert savings_txn.account_id == savings.id
 
+    # A Kotak bill paid from savings names the card but debits savings.
+    kotak_savings = Account(
+        bank="kotak", type="bank_account", label="Kotak", account_number="3333"
+    )
+    kotak_cc = Account(
+        bank="kotak", type="credit_card", label="Kotak CC", account_number="4444"
+    )
+    session.add_all([kotak_savings, kotak_cc])
+    await session.flush()
+    ctx = await build_link_context(session)
+    bill_paid = _txn(bank="kotak", email_type="kotak_cc_bill_paid")
+    assert link_transaction(ctx, bill_paid) is True
+    assert bill_paid.account_id == kotak_savings.id
+
 
 @pytest.mark.anyio
 async def test_bank_only_fallback_refuses_when_two_candidates_of_same_type(session):

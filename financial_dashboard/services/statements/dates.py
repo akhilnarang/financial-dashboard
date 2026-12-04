@@ -2,14 +2,14 @@
 
 from datetime import date
 
-from financial_dashboard.core.dates import parse_date
+from financial_dashboard.core.dates import parse_statement_date
 
 
 def cc_stmt_date_range(parsed) -> tuple[date, date] | None:
     dates: list[date] = []
     for txn in (parsed.transactions or []) + (parsed.payments_refunds or []):
         try:
-            parsed_value = parse_date(txn.date, dayfirst=True)
+            parsed_value = parse_statement_date(txn.date)
         except TypeError, ValueError:
             parsed_value = None
         if parsed_value is not None:
@@ -20,8 +20,8 @@ def cc_stmt_date_range(parsed) -> tuple[date, date] | None:
 def bank_stmt_date_range(parsed) -> tuple[date, date] | None:
     if parsed.statement_period_start and parsed.statement_period_end:
         try:
-            start = parse_date(parsed.statement_period_start, dayfirst=True)
-            end = parse_date(parsed.statement_period_end, dayfirst=True)
+            start = parse_statement_date(parsed.statement_period_start)
+            end = parse_statement_date(parsed.statement_period_end)
         except TypeError, ValueError:
             start = end = None
         if start and end:
@@ -30,7 +30,7 @@ def bank_stmt_date_range(parsed) -> tuple[date, date] | None:
     dates: list[date] = []
     for txn in parsed.transactions or []:
         try:
-            parsed_value = parse_date(txn.date, dayfirst=True)
+            parsed_value = parse_statement_date(txn.date)
         except TypeError, ValueError:
             parsed_value = None
         if parsed_value is not None:

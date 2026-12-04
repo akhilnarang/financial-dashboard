@@ -418,7 +418,7 @@ def test_cc_statement_due_date_is_dd_mm_yyyy():
 
     s = build_scenario(profile="smoke")
     cc_stmt = next(st for st in s.statement_uploads if st.card_number)
-    # Must parse cleanly under dayfirst (the dashboard's CC date path).
+    # Must parse under the strict DD/MM/YYYY CC date path.
     parsed = parse_cc_date(cc_stmt.due_date)
     assert parsed is not None
     # And round-trip: the formatted string matches the DD/MM/YYYY shape.
@@ -512,6 +512,19 @@ async def test_balance_snapshots_are_balance_derived(tmp_path):
                     .all()
                 )
                 assert snaps, f"expected a snapshot for active account {a.id}"
+            # The bank statement uploads emit their own snapshots too.
+            statement_snaps = (
+                (
+                    await session.execute(
+                        select(BalanceSnapshot).where(
+                            BalanceSnapshot.source == "bank_statement"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert statement_snaps
     finally:
         await engine.dispose()
 

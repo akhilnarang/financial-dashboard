@@ -45,7 +45,7 @@ from financial_dashboard.db import (
 )
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.core.dates import parse_date
+from financial_dashboard.core.dates import parse_statement_date
 from financial_dashboard.core.masks import mask_last4
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.integrations.parsers import parse_bank_statement_pdf
@@ -201,10 +201,7 @@ def _parse_amount(amount_str: str) -> Decimal:
 
 def _parse_date(date_str: str) -> date_type:
     """Convert 'DD/MM/YYYY' to date object."""
-    parsed = parse_date(date_str, dayfirst=True)
-    if parsed is None:
-        raise ValueError(f"Could not parse bank statement date: {date_str!r}")
-    return parsed
+    return parse_statement_date(date_str)
 
 
 def _match_key(txn_date: date_type, amount: Decimal, direction: str) -> tuple:

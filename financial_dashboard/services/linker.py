@@ -67,6 +67,10 @@ from financial_dashboard.db import Account, Card, Transaction
 
 logger = logging.getLogger(__name__)
 
+# A card bill paid from a savings account. The debit is on the savings
+# account, although the type names the card.
+BANK_SIDE_CC_EMAIL_TYPES = frozenset({"kotak_cc_bill_paid"})
+
 
 # ---------------------------------------------------------------------------
 # Link context (preloaded lookup tables)
@@ -113,13 +117,16 @@ def expected_account_type(email_type: str | None) -> str | None:
     """Infer the Account.type a transaction's email_type implies.
 
     Returns:
-      - "credit_card" for any '*_cc_*' email_type
+      - "bank_account" for a card bill paid from a savings account
+      - "credit_card" for any other '*_cc_*' email_type
       - "bank_account" for any '*_account_*' or '*_dc_*' email_type (the
         debit-card-on-savings shape)
       - None when the email_type doesn't carry an account-vs-card hint
     """
     if not email_type:
         return None
+    if email_type in BANK_SIDE_CC_EMAIL_TYPES:
+        return "bank_account"
     if "_cc_" in email_type:
         return "credit_card"
     if "_account_" in email_type or "_dc_" in email_type:

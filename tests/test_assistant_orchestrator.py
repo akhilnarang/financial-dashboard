@@ -362,7 +362,7 @@ async def test_cashflow_summary_sends_server_figures_without_a_second_model_step
         ),
         ({"name": "get_holdings", "search": "example"}, ("Example Fund: ₹550.00",)),
         ({"name": "get_networth"}, ("Net worth: ₹1,000.00",)),
-        ({"name": "get_card_dues"}, ("₹1,234.50 due 2026-12-01",)),
+        ({"name": "get_card_dues"}, ("₹1,234.50 due 01/12/2026",)),
         (
             {
                 "name": "show_transactions",
@@ -421,7 +421,7 @@ async def test_reports_send_server_figures(session, monkeypatch, call, expected)
                 bank="testbank",
                 filename="card.pdf",
                 file_path="card.pdf",
-                due_date="2026-12-01",
+                due_date="01/12/2026",
                 total_amount_due="1,234.50",
                 minimum_amount_due="100.00",
                 payment_status="unpaid",

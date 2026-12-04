@@ -10,6 +10,7 @@ import datetime
 import io
 import json
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -53,15 +54,33 @@ def _file_bytes(name="statement.pdf"):
 
 @pytest.mark.anyio
 async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_dir):
-    import financial_dashboard.web.statements as cc_routes
+    """The account bank reaches both statement parsers in lower case. A bank
+    without its own cc-parser profile is refused, not parsed with the generic
+    profile."""
+    import financial_dashboard.integrations.parsers as parser_adapters
 
-    acc_id = await h.add_cc_account(maker)
+    acc_id = await h.add_cc_account(maker, bank="HDFC")
+    kotak_id = await h.add_cc_account(maker, bank="Kotak", label="Kotak CC")
+    savings_id = await h.add_bank_account(maker, bank="HDFC")
     parsed = h.cc_parsed(
         transactions=[
             h.cc_txn(date="01/07/2026", amount="1,000.00", narration="AMAZON")
         ]
     )
-    monkeypatch.setattr(cc_routes, "parse_statement", lambda *a, **kw: parsed)
+    choices: list[str] = []
+
+    def _get_parser(choice, raw_data):
+        choices.append(choice)
+        return SimpleNamespace(parse=lambda raw: parsed)
+
+    def _get_bank_parser(bank):
+        choices.append(bank)
+        return SimpleNamespace(parse=lambda raw: h.bank_parsed())
+
+    monkeypatch.setattr(parser_adapters, "_extract_cc_pdf", lambda *a, **kw: {})
+    monkeypatch.setattr(parser_adapters, "_get_cc_parser", _get_parser)
+    monkeypatch.setattr(parser_adapters, "_extract_bank_pdf", lambda *a, **kw: {})
+    monkeypatch.setattr(parser_adapters, "_get_bank_statement_parser", _get_bank_parser)
 
     app = _build_app(maker)
     async with AsyncClient(
@@ -72,13 +91,30 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
             data={"account_id": acc_id, "password": ""},
             files={"file": _file_bytes()},
         )
+        refused = await client.post(
+            "/statements/upload",
+            data={"account_id": kotak_id, "password": ""},
+            files={"file": _file_bytes()},
+        )
+        await client.post(
+            "/statements/upload-bank",
+            data={"account_id": savings_id, "password": ""},
+            files={"file": _file_bytes()},
+        )
     assert resp.status_code == 303
     assert resp.headers["location"].startswith("/statements/")
+    assert refused.status_code == 303
+    assert choices == ["hdfc", "hdfc"]
 
     async with maker() as session:
-        upload = (await session.execute(select(StatementUpload))).scalars().one()
-        assert upload.status == "imported"
-        assert upload.imported_count == 1
+        uploads = {
+            u.account_id: u
+            for u in (await session.execute(select(StatementUpload))).scalars()
+        }
+        assert uploads[acc_id].status == "imported"
+        assert uploads[acc_id].imported_count == 1
+        assert uploads[kotak_id].status == "parse_error"
+        assert "Kotak" in (uploads[kotak_id].error or "")
         txn = (await session.execute(select(Transaction))).scalars().one()
         assert txn.counterparty == "AMAZON"
 
