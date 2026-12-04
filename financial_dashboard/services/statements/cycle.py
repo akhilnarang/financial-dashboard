@@ -4,11 +4,11 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import parse_date
-from financial_dashboard.db import StatementUpload
+from financial_dashboard.db import StatementUpload, Transaction
 
 
 class CycleRow(NamedTuple):
@@ -123,7 +123,8 @@ async def hand_to_cycle_holder(
 
     An upload with no due date yet, such as a password-locked one, can be a
     re-send of a cycle that another row holds. That row takes this PDF and
-    this upload is deleted, so one cycle keeps one row.
+    the transactions linked to this upload, and this upload is deleted, so
+    one cycle keeps one row.
 
     Args:
         session: The session that writes the parse.
@@ -143,6 +144,11 @@ async def hand_to_cycle_holder(
         is None
     ):
         return CycleRow(upload, None)
+    await session.execute(
+        update(Transaction)
+        .where(Transaction.statement_upload_id == upload.id)
+        .values(statement_upload_id=holder.id)
+    )
     replaced_path = holder.file_path
     holder.filename = upload.filename
     holder.file_path = upload.file_path

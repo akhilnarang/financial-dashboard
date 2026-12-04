@@ -150,6 +150,18 @@ async def test_retry_locked_upload_of_a_held_cycle_reuses_the_row(
     locked_pdf = tmp_path / "locked.pdf"
     locked_pdf.write_bytes(b"%PDF fake")
     locked_id = await _seed_cc_upload(maker, acc_id, file_path=str(locked_pdf))
+    async with maker() as session:
+        linked = Transaction(
+            account_id=acc_id,
+            bank="hdfc",
+            email_type="cc_statement",
+            direction="debit",
+            amount=Decimal("100.00"),
+            statement_upload_id=locked_id,
+        )
+        session.add(linked)
+        await session.commit()
+        linked_id = linked.id
 
     parsed = h.cc_parsed(due_date="15-08-2026")
     monkeypatch.setattr(shared_module, "parse_statement", lambda *a, **kw: parsed)
@@ -160,6 +172,8 @@ async def test_retry_locked_upload_of_a_held_cycle_reuses_the_row(
         assert [(r.id, r.file_path) for r in rows] == [(holder_id, str(locked_pdf))]
         assert rows[0].payment_status == PaymentStatus.PAID
         assert rows[0].is_active
+        linked = await session.get(Transaction, linked_id)
+        assert linked.statement_upload_id == holder_id
 
 
 @pytest.mark.anyio
