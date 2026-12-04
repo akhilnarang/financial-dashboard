@@ -3,9 +3,12 @@
 Covers the public API of financial_dashboard.services.cc_disambiguation.
 """
 
+import re
 from decimal import Decimal
 
 import pytest
+from bank_email_parser.parsers import PARSERS as EMAIL_PARSERS
+from bank_sms_parser.parsers import PARSERS as SMS_PARSERS
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import (
@@ -18,6 +21,68 @@ from financial_dashboard.services.cc_disambiguation import (
     is_cc_payment_received_email,
     resolve_cc_payment_account,
     should_auto_reconcile_statement,
+)
+from financial_dashboard.services.linker import expected_account_type
+
+# Types whose name has no '_cc_', '_account_' or '_dc_' marker. The linker
+# links them by mask, or by the bank-only fallback without a type filter.
+UNMARKED_ACCOUNT_KIND_TYPES = frozenset(
+    {
+        "au_foreign_remittance_notice",
+        "au_remittance_request_notice",
+        "axis_neft_alert",
+        "bom_neft_credit_alert",
+        "bom_upi_debit_alert",
+        "equitas_service_info_stub",
+        "hdfc_card_debit_alert",
+        "hdfc_cheque_clearing",
+        "hdfc_imps_alert",
+        "hdfc_reversal_alert",
+        "hdfc_rupay_upi_debit",
+        "hdfc_upi_alert",
+        "icici_bank_transfer_alert",
+        "icici_fund_transfer_alert",
+        "icici_net_banking_alert",
+        "idfc_asba_notice_stub",
+        "jupiter_statement",
+        "jupiter_upi_debit_alert",
+        "kotak811_transaction",
+        "kotak_card_refund",
+        "kotak_card_transaction",
+        "kotak_digital_transaction",
+        "kotak_imps_credit",
+        "kotak_nach_debit",
+        "kotak_neft_credit",
+        "kotak_upi_credit",
+        "kotak_upi_payment",
+        "kotak_upi_reversal",
+        "onecard_debit_alert",
+        "revolut_debit_alert",
+        "revolut_pocket_topup",
+        "revolut_upi_credit_alert",
+        "sbi_payment_ack",
+        "slice_service_info_stub",
+        "slice_transaction_alert",
+        "slice_transfer_alert",
+        "uboi_debit_alert",
+        "yesbank_service_info_stub",
+    }
+)
+# Names that say "pay" or "bill" but are not a card bill payment credit.
+NOT_CARD_BILL_PAYMENT_TYPES = frozenset(
+    {
+        "equitas_cc_payment_confirmation_alert",
+        "equitas_cc_payment_due_stub",
+        "hdfc_cc_smartpay_bbps_alert",
+        "hdfc_rupay_upi_debit",
+        "icici_account_credit_from_payer_alert",
+        "kotak_upi_payment",
+        "sbi_cc_payment_provisional_alert",
+    }
+)
+# Card bill payment credits whose name does not say "pay" or "bill".
+UNNAMED_CARD_BILL_PAYMENT_TYPES = frozenset(
+    {"hsbc_cc_credit_alert", "idfc_cc_credit_alert"}
 )
 
 
@@ -91,6 +156,36 @@ def test_payment_gates_accept_linked_bill_payment_credits_only():
     assert should_auto_reconcile_statement(_bare_txn()) is True
     assert should_auto_reconcile_statement(_bare_txn(direction="debit")) is False
     assert should_auto_reconcile_statement(_bare_txn(account_id=None)) is False
+
+
+def test_every_parser_email_type_is_classified():
+    """Every email_type in the SMS and email parser registries gets an
+    account kind and a card bill payment answer. A new type fails here until
+    it is classified or listed above."""
+    email_types = {
+        parser.email_type
+        for registry in (SMS_PARSERS, EMAIL_PARSERS)
+        for bank_parser in registry.values()
+        for parser in bank_parser.parsers
+    }
+    allow_listed = (
+        UNMARKED_ACCOUNT_KIND_TYPES
+        | NOT_CARD_BILL_PAYMENT_TYPES
+        | UNNAMED_CARD_BILL_PAYMENT_TYPES
+    )
+    assert sorted(allow_listed - email_types) == []
+    assert (
+        sorted(
+            t
+            for t in email_types - UNMARKED_ACCOUNT_KIND_TYPES
+            if expected_account_type(t) is None
+        )
+        == []
+    )
+    named_payments = {t for t in email_types if re.search(r"pay|bill|_ack$", t)}
+    assert {t for t in email_types if is_cc_payment_received_email(t)} == (
+        named_payments - NOT_CARD_BILL_PAYMENT_TYPES
+    ) | UNNAMED_CARD_BILL_PAYMENT_TYPES
 
 
 # ---------- resolve: total-due match ----------
@@ -203,12 +298,13 @@ async def test_resolver_ignores_rows_that_are_not_maskless_payments(session):
 
 @pytest.mark.anyio
 async def test_resolver_auto_resolves_when_single_candidate(session):
-    """No CC for the bank → no-op. A single CC → auto-resolve account_id."""
+    """No CC for the bank → no-op. A single CC → auto-resolve account_id.
+    The account bank matches the parser slug in any case."""
     t = await _txn(session)
     assert await resolve_cc_payment_account(session, t) is None
     assert t.account_id is None
 
-    only = Account(bank="indusind", type="credit_card", label="solo", active=True)
+    only = Account(bank="IndusInd", type="credit_card", label="solo", active=True)
     session.add(only)
     await session.flush()
     out = await resolve_cc_payment_account(session, t)

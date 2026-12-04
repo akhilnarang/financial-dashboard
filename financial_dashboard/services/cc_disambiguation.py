@@ -28,7 +28,7 @@ import logging
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import Account, StatementUpload, Transaction
@@ -114,7 +114,7 @@ async def _load_cc_candidates(
     rows = (
         await session.execute(
             select(Account.id, Account.label).where(
-                Account.bank == bank,
+                func.lower(Account.bank) == bank.strip().lower(),
                 Account.type == "credit_card",
             )
         )
