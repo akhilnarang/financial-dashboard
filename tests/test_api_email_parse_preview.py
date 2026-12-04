@@ -148,6 +148,8 @@ async def test_email_parse_preview_projects_insert_without_writes(
         "identity_conflicts": [],
         "linked_attribution_refresh": False,
         "match_evidence": None,
+        "protection_reasons": [],
+        "refresh_changed_fields": [],
     }
 
     # A declined charge opens no row on a reparse, so the preview says so.
@@ -160,7 +162,8 @@ async def test_email_parse_preview_projects_linked_refresh(
     client, session, monkeypatch
 ):
     """A reparse refuses a saved label over a stored bank name, so the preview
-    must not offer that change either."""
+    must not offer that change either. For a row that a manual edit touched,
+    the preview names the reason and what "Refresh from email" would change."""
     email = await _email(session)
     transaction = Transaction(
         email_id=email.id,
@@ -190,6 +193,17 @@ async def test_email_parse_preview_projects_linked_refresh(
     assert merge["identity_conflicts"] == []
     assert merge["linked_attribution_refresh"] is True
     assert set(merge["changed_fields"]) == {"card_mask", "channel", "raw_description"}
+    assert merge["protection_reasons"] == []
+
+    stored = await session.get(Transaction, transaction.id)
+    stored.amount = Decimal("99.00")
+    stored.amount_source = "manual"
+    await session.commit()
+
+    merge = (await client.post(f"/api/emails/{email.id}/parse-preview")).json()["merge"]
+    assert merge["protection_reasons"] == ["manual_amount"]
+    assert "amount" not in merge["changed_fields"]
+    assert "amount" in merge["refresh_changed_fields"]
 
 
 async def test_email_parse_preview_projects_match_on_claimed_reference(

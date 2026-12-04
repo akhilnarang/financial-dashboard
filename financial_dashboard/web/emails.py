@@ -55,6 +55,10 @@ from financial_dashboard.services.cc_disambiguation import (
 from financial_dashboard.services.email_attachments import (
     lock_email_for_attachment,
 )
+from financial_dashboard.services.email_refresh import (
+    overwrite_from_email,
+    protection_reasons,
+)
 from financial_dashboard.services.emails import (
     _COMPLETION_ROLE,
     complete_email_reference,
@@ -388,15 +392,18 @@ async def _apply_reparsed_transaction(
     *,
     was_dup_deferred: bool,
     force_new: bool,
+    refresh_from_email: bool = False,
 ) -> _ReparseTxnResult:
     """Apply a reparsed email's transaction through the live merge rules.
 
     The single reparse and the bulk reparse both call this, so they dedup the
-    same way as the live poll. A row this email owns gets the canonical email
-    enrichment. That keeps the match keys, a statement or manual amount, and
-    the account link. Any other email goes through ``merge_transaction``. A
-    deferred match stays deferred. Only ``force_new`` inserts past the
-    matcher.
+    same way as the live poll. The email's parse overwrites a row that the
+    email owns while the email is the row's only source of truth. A row that a
+    statement, a manual edit or another source touched gets the canonical
+    email enrichment, which fills empty fields only. ``refresh_from_email``
+    overwrites such a row anyway. The account link is kept. Any other email
+    goes through ``merge_transaction``. A deferred match stays deferred. Only
+    ``force_new`` inserts past the matcher.
 
     Caller owns the surrounding ``session.begin()`` block and the
     ``IntegrityError`` / ``MultipleResultsFound`` handling; this opens a
@@ -409,6 +416,8 @@ async def _apply_reparsed_transaction(
         txn_data: Normalized transaction fields from the parser.
         was_dup_deferred: True when the email was ``[dup-defer]`` skipped.
         force_new: True when the user confirms a separate transaction.
+        refresh_from_email: True when the user asks to overwrite a touched
+            row with the email's parse.
 
     Returns:
         The side effects for the caller to fire after commit.
@@ -432,9 +441,12 @@ async def _apply_reparsed_transaction(
         ).scalar_one_or_none()
         txn_row: Transaction | None = None
         if existing is not None:
-            diff = await apply_transaction_enrichment(
-                session, existing, txn_data, "email", email_id=em.id
-            )
+            if refresh_from_email or not await protection_reasons(session, existing):
+                diff = await overwrite_from_email(session, existing, txn_data)
+            else:
+                diff = await apply_transaction_enrichment(
+                    session, existing, txn_data, "email", email_id=em.id
+                )
             txn_row = existing
             joined_existing_row = True
             if diff.changed_fields:
@@ -500,6 +512,7 @@ async def reparse_email(
     email_id: int,
     force_new: Annotated[bool, Query()] = False,
     session: AsyncSession = Depends(get_session),
+    refresh_from_email: Annotated[bool, Query()] = False,
 ) -> ReparseEmailResponse:
     """Re-parse a failed email, loading raw bytes from the spool or re-fetching
     from the provider if the spool has aged out.
@@ -507,8 +520,10 @@ async def reparse_email(
     ``force_new=true`` is the manual confirmation that a ``[dup-defer]`` email
     is a genuine separate transaction: without it, reparsing a deferred email
     does NOT insert a row (it would re-create the duplicate the matcher
-    deliberately withheld). Returns JSON so the caller can update the UI
-    without a full-page redirect.
+    deliberately withheld). ``refresh_from_email=true`` writes the email's
+    parse over the row that the email owns, even when a statement or a manual
+    edit touched it. Returns JSON so the caller can update the UI without a
+    full-page redirect.
     """
     email_row = await session.get(Email, email_id)
     if not email_row:
@@ -671,6 +686,7 @@ async def reparse_email(
                     txn_data,
                     was_dup_deferred=was_dup_deferred,
                     force_new=force_new,
+                    refresh_from_email=refresh_from_email,
                 )
             except IntegrityError:
                 em.status = "skipped"

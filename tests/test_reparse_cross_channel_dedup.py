@@ -13,6 +13,7 @@ matched row. The matcher runs only when no row is attached to the email.
 """
 
 import datetime
+import json
 from contextlib import contextmanager
 from decimal import Decimal
 from email.message import EmailMessage
@@ -27,7 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import financial_dashboard.core.deps as core_deps
 import financial_dashboard.services.reminders as reminders_module
 from financial_dashboard.core.deps import get_session
-from financial_dashboard.db import Account, Email, FetchRule, Transaction
+from financial_dashboard.db import (
+    Account,
+    BankStatementUpload,
+    Email,
+    FetchRule,
+    Transaction,
+)
 from financial_dashboard.integrations.email.body import RawEmailResult
 from financial_dashboard.services.emails import _process_email_full
 from financial_dashboard.web import get_router as get_web_router
@@ -510,10 +517,10 @@ async def test_reparse_ref_hit_does_not_steal_row_of_another_email(session_maker
 async def test_reparse_moves_received_time_provenance_with_a_changed_time(
     session_maker,
 ):
-    """The time-source flag describes the stored transaction time.
+    """A reparse corrects a row that only its email made.
 
-    A reparse can move the time earlier. If the new time comes from message
-    arrival, the flag must change to true. If the flag stays false, the
+    A parser fix can move the date and time later and change the amount. The
+    time-source flag must follow the new time. If the flag stays false, the
     matcher uses the unsafe 10-minute window.
     """
     async with session_maker() as session:
@@ -533,10 +540,10 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
             bank="hdfc",
             email_type="hdfc_account_neft_debit_alert",
             direction="debit",
-            amount=Decimal("1234.56"),
+            amount=Decimal("1243.56"),
             currency="INR",
-            transaction_date=datetime.date(2026, 7, 27),
-            transaction_time=datetime.time(1, 10, 0),
+            transaction_date=datetime.date(2026, 7, 26),
+            transaction_time=datetime.time(19, 33, 0),
             transaction_time_is_received_time=False,
             source="email",
         )
@@ -559,15 +566,18 @@ async def test_reparse_moves_received_time_provenance_with_a_changed_time(
         assert stored.transaction_date == datetime.date(2026, 7, 27)
         assert stored.transaction_time == datetime.time(1, 3, 51)
         assert stored.transaction_time_is_received_time is True
+        assert stored.amount == Decimal("1234.56")
 
 
 @pytest.mark.anyio
-async def test_reparse_keeps_match_keys_manual_amount_and_account_link(
-    session_maker,
+@pytest.mark.parametrize("touch", ["manual_amount", "statement_match"])
+async def test_reparse_protects_touched_row_until_refresh_from_email(
+    session_maker, touch
 ):
-    """A reparse of the email that owns a row must not undo what the user or
-    a statement set. It keeps the manual amount, the earlier date and the
-    account link. It still fills the fields that the row lacks."""
+    """A reparse must not undo what the user or a statement set. It keeps
+    the amount, the earlier date and the account link, and fills only the
+    empty fields. The explicit refresh writes the email's parse over the row
+    and still keeps the account link."""
     async with session_maker() as session:
         rule = _hdfc_rule()
         session.add(rule)
@@ -593,23 +603,51 @@ async def test_reparse_keeps_match_keys_manual_amount_and_account_link(
             email_type="hdfc_account_neft_debit_alert",
             direction="debit",
             amount=Decimal("1500.00"),
-            amount_source="manual",
+            amount_source="manual" if touch == "manual_amount" else "bank",
             currency="INR",
             transaction_date=datetime.date(2026, 7, 26),
             account_id=account.id,
             source="email",
         )
         session.add(transaction)
+        await session.flush()
+        if touch == "statement_match":
+            session.add(
+                BankStatementUpload(
+                    account_id=account.id,
+                    bank="hdfc",
+                    filename="statement.pdf",
+                    file_path="statement.pdf",
+                    reconciliation_data=json.dumps(
+                        {"matched": [{"db_txn_id": transaction.id}], "missing": []}
+                    ),
+                )
+            )
         await session.commit()
         email_id, txn_id, account_id = email_row.id, transaction.id, account.id
+        amount_source = transaction.amount_source
 
     with _reparse_patches(_hdfc_neft_eml()):
         await _post(session_maker, f"/emails/{email_id}/reparse")
 
     async with session_maker() as session:
         stored = await session.get(Transaction, txn_id)
-        assert (stored.amount, stored.amount_source) == (Decimal("1500.00"), "manual")
+        assert (stored.amount, stored.amount_source) == (
+            Decimal("1500.00"),
+            amount_source,
+        )
         assert stored.transaction_date == datetime.date(2026, 7, 26)
         assert stored.account_id == account_id
         assert stored.counterparty == "Sample Payee"
+
+    with _reparse_patches(_hdfc_neft_eml()):
+        await _post(
+            session_maker, f"/emails/{email_id}/reparse?refresh_from_email=true"
+        )
+
+    async with session_maker() as session:
+        stored = await session.get(Transaction, txn_id)
+        assert (stored.amount, stored.amount_source) == (Decimal("1234.56"), "bank")
+        assert stored.transaction_date == datetime.date(2026, 7, 27)
+        assert stored.account_id == account_id
         assert len((await session.execute(select(Transaction))).scalars().all()) == 1
