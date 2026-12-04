@@ -15,6 +15,7 @@ from financial_dashboard.services.assistant.transaction_reads import (
 from financial_dashboard.services.assistant.provider import (
     OpenAICompatibleProvider,
     ProviderFailure,
+    provider_from_settings,
 )
 
 
@@ -27,6 +28,18 @@ def _openai_response(content: object) -> SimpleNamespace:
 def _openai_client(completions: object) -> SimpleNamespace:
     """Wrap a fake completions object in the AsyncOpenAI attribute path."""
     return SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+
+def test_provider_from_settings_needs_a_key_and_uses_the_endpoint():
+    with pytest.raises(ProviderFailure):
+        provider_from_settings(api_key=" ", model="m")
+
+    provider = provider_from_settings(
+        api_key="k", model="m", base_url="https://llm.example/v1"
+    )
+
+    assert provider.model == "m"
+    assert str(provider.client.base_url).startswith("https://llm.example/v1")
 
 
 def test_invalid_model_output_fails_closed():

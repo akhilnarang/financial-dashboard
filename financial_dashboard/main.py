@@ -64,8 +64,7 @@ async def lifespan(app: FastAPI):
 
     if removed := settings.removed_keys_set:
         logger.warning(
-            "%s do nothing now. Remove them from .env. "
-            "Use passkeys for the web and API tokens for clients.",
+            "%s do nothing now. Remove them from .env.",
             ", ".join(removed),
         )
 

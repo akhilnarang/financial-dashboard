@@ -55,13 +55,19 @@ class Settings(BaseSettings):
     auth_username: str = ""
     auth_password: str = ""
     mcp_token: str = ""
+    gemini_api_key: str = ""
 
     @property
     def removed_keys_set(self) -> list[str]:
         """Return the names of the removed settings that the .env still sets."""
         return [
             name.upper()
-            for name in ("auth_username", "auth_password", "mcp_token")
+            for name in (
+                "auth_username",
+                "auth_password",
+                "mcp_token",
+                "gemini_api_key",
+            )
             if getattr(self, name)
         ]
 
