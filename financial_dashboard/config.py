@@ -34,11 +34,6 @@ class Settings(BaseSettings):
     # transaction are always relative to this root.
     transaction_attachment_root: str = "./data/transaction_attachments"
 
-    # Deployment-level opt-in for the optional Paisa integration. When false,
-    # Paisa is not registered, routed, or started and its SQLite dirty-tracking
-    # triggers are absent. Changing this requires an application restart.
-    paisa_enabled: bool = False
-
     email_source_master_key: str = ""  # Fernet key for encrypting credentials
 
     # Optional .env fallback for the OpenAI-compatible categorization provider.
@@ -55,6 +50,7 @@ class Settings(BaseSettings):
     auth_username: str = ""
     auth_password: str = ""
     mcp_token: str = ""
+    paisa_enabled: str = ""
     gemini_api_key: str = ""
 
     @property
@@ -66,6 +62,7 @@ class Settings(BaseSettings):
                 "auth_username",
                 "auth_password",
                 "mcp_token",
+                "paisa_enabled",
                 "gemini_api_key",
             )
             if getattr(self, name)

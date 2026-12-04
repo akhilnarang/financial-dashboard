@@ -67,11 +67,6 @@ NARRATION = "SWIGGY LIMITED           BANGALORE   IN"
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def session_factory(monkeypatch):
     engine, holder = new_test_engine()
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -1279,41 +1274,6 @@ async def test_equal_payments_with_blank_alerts_pair_in_date_order(
 
 
 @pytest.mark.anyio
-async def test_a_reprocess_finds_a_held_copy_named_by_its_counterparty(
-    session_factory,
-):
-    """Held lines whose counterparty differs from their narration are recorded
-    once. A reprocess finds each copy by its narration, so the held lines
-    keep naming their copies and nothing is imported again."""
-    await _seed_account(session_factory)
-    await _seed_txn(session_factory, amount=Decimal("90.00"), counterparty="SAMPLE")
-    parsed = _parsed(
-        [
-            _stmt_txn(
-                date="07/04/2026",
-                amount="91.00",
-                narration="SAMPLE FUEL 356",
-                counterparty="SAMPLE FUEL",
-                person=person,
-            )
-            for person in ("PRIMARY HOLDER", "ADDON 0000")
-        ]
-    )
-
-    copies = []
-    for _ in range(2):
-        recon = await _reconcile(session_factory, parsed)
-        _imported, rows = await _import(
-            session_factory, parsed, recon, due_date="20/05/2026"
-        )
-        copies.append({e["person"]: e["imported_txn_id"] for e in recon["missing"]})
-
-    assert len(rows) == 3
-    assert copies[1] == copies[0]
-    assert None not in copies[0].values()
-
-
-@pytest.mark.anyio
 async def test_a_reprocess_keeps_the_question_open(session_factory):
     """Verifies that reprocessing a statement keeps held rows open for user resolution.
 
@@ -1323,7 +1283,8 @@ async def test_a_reprocess_keeps_the_question_open(session_factory):
     records. Each held row keeps the copy of its own holder, and a copy with no
     holder takes the holder that a reprocess names. A copy that holds an add-on
     number takes the label that its card gets later, and a new label replaces
-    an old one.
+    an old one. A reprocess finds a copy by its narration when its
+    counterparty differs.
     """
     await _seed_account(session_factory)
     await _seed_txn(session_factory, amount=Decimal("90.00"), counterparty="MERCHANT A")
@@ -1347,7 +1308,11 @@ async def test_a_reprocess_keeps_the_question_open(session_factory):
         parsed = _parsed(
             [
                 _stmt_txn(
-                    date="07/04/2026", amount="91.00", narration="MERCHANT A", person=p
+                    date="07/04/2026",
+                    amount="91.00",
+                    narration="MERCHANT A 356",
+                    counterparty="MERCHANT A",
+                    person=p,
                 )
                 for p in persons
             ]

@@ -1,7 +1,7 @@
 """Fixed constants for the synthetic seed generator.
 
 Everything here is a plain literal so the pure generator modules
-(:mod:`scripts.synth.scenario`, :mod:`scripts.synth.paisa`) never import the
+(:mod:`scripts.synth.scenario`) never import the
 dashboard runtime — that keeps generation deterministic, side-effect free, and
 unit-testable without a database or a running app.
 
@@ -30,7 +30,7 @@ import uuid
 #:
 #: 1.3.0 — canonical scenario/manifest expansion: explicit scenario-branch IDs
 #: + coverage metadata (grouped merge/link, categorization, statement recon,
-#: refunds/reversals, FX, networth/CAS/manual, workflow/projection) recorded in
+#: refunds/reversals, FX, networth/CAS/manual, transfers) recorded in
 #: the manifest and policed by verify; multiple CC + bank statement uploads
 #: across paid/partial/unpaid/parse-error statuses; distinct merchant refund /
 #: cashback / fee-reversal / CC-refund-credit / card-side-payment / transfer-in
@@ -44,37 +44,20 @@ import uuid
 #: snapshots for the net-worth trend; count_rows no longer swallows table
 #: errors.
 #:
-#: 1.3.1 — projection-realism pass: truthful opening-balance snapshots at the
-#: documented ``PROJECTION_CUTOVER`` (2025-07-01) for every selected
-#: asset/liability account, replayed from the scenario's tracked balances so the
-#: projected running balance never goes negative; economically-ordered
-#: investment contributions (monthly) ahead of a smaller redemption so
-#: ``Assets:Investments:Unallocated`` never goes negative; at least one
-#: bank-side card payment carries an explicit ``card_id`` resolving to a
-#: selected card liability (plus a deliberately unresolved one); the alleged
-#: invalid ``XXX`` edge replaced with a genuinely projection-invalid token
-#: (``000``, digit-first → ``invalid_currency``); the complete CAS lot's
-#: instrument no longer carries a redemption (so it is no longer suppressed and
-#: ``investment_lot_count`` >= 1).
+#: 1.3.1 — opening-balance snapshots replayed from tracked balances;
+#: monthly investment contributions ahead of a smaller redemption; a bank-side
+#: card payment with an explicit ``card_id``; a numeric ``000`` currency edge.
 #:
-#: 1.4.0 — extension_sync_state: the offline seed now carries one pristine
-#: Paisa sync-state singleton (``desired_revision=1``, ``applied_revision=0``,
-#: ``force_reload=1``, ``failure_count=0``, every hash/retry/diagnosis/lease
-#: field NULL), mirroring production ``init_db``'s seed. The loader re-stamps
-#: it to canonical values as the final write so the row stays deterministic
-#: even if ``init_db``'s SQLite triggers were installed on the synthetic DB
-#: (the loader itself uses ``create_all``, which installs no triggers). The
-#: manifest's ``expected`` block gains ``extension_sync_state: 1``; the table
-#: is wiped on shape-upgrade reset so no stale lease/hash/revision survives.
+#: 1.4.0 — seed one extension sync-state row.
 #:
-#: 1.4.1 — taxonomy and ledger-polarity pass: add the ``tax_refund`` category
-#: from the production vocabulary; preserve source-side signs when synthetic
-#: rows put either the source or category account first; identify both-source
-#: transfer and card-payment rows from their transaction shape.
-GENERATOR_VERSION = "1.4.1"
+#: 1.4.1 — add the ``tax_refund`` category.
+#:
+#: 1.5.0 — drop the ledger corpus, FX rates, ledger hints and the sync-state
+#: row; the generator now writes only the scenario and manifest.
+GENERATOR_VERSION = "1.5.0"
 
 #: Bumped when the on-disk manifest JSON schema changes.
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 #: Stable UUID namespace for UUIDv5 stable ids. Hard-coded so two runs on two
 #: machines produce identical ids for the same ``(seed, profile, as_of)``.
@@ -92,18 +75,12 @@ DEFAULT_PROFILE = "smoke"
 #: is reproducible.
 DEFAULT_SEED = 4242
 
-#: The canonical projection cutover the synthetic corpus is shaped for. The
-#: scenario seeds truthful opening-balance snapshots at this date (one per
-#: selected asset/liability account, value = the account's replayed balance at
-#: the cutover) so a projection run with ``cutover_date = PROJECTION_CUTOVER``
-#: never drives any account's running balance negative.
-PROJECTION_CUTOVER = _dt.date(2025, 7, 1)
+#: The scenario seeds one balance snapshot per asset/liability account on the
+#: day before this date, valued at the account's replayed balance.
+OPENING_SNAPSHOT_DATE = _dt.date(2025, 7, 1)
 
-#: A currency token the projection genuinely invalidates (its sanitizer rejects
-#: a value whose cleaned form does not start with a letter — see
-#: ``projection._normalize_fx_currency``). Used in place of ``XXX`` (which is a
-#: valid ISO 4217 placeholder and so reports ``missing_fx_rate`` rather than
-#: ``invalid_currency``). ``"000"`` cleans to ``"000"`` (digit-first) → invalid.
+#: A numeric currency token, as a parser that puts a number in the currency
+#: field would emit.
 INVALID_CURRENCY_TOKEN = "000"
 
 #: The literal confirmation flag the destructive ``reset`` command requires.

@@ -50,9 +50,17 @@ cc-parser = { git = "https://github.com/akhilnarang/cc-parser" }
 
 [dependency-groups]
 dev = [
-    "beancount>=3.2.3",
     "pytest>=9.0,<10",
     "pytest-anyio>=0.0.0",
+    "pytest-xdist>=3.8,<4",
     "ruff>=0.15.12",
     "ty>=0.0.34",
+]
+
+[tool.pytest.ini_options]
+addopts = ["-n", "auto"]
+filterwarnings = [
+    "error",
+    # pymupdf 1.28 reads typing.ByteString at import. pymupdf-lite 2.2 does not.
+    "ignore:'typing.ByteString' and 'collections.abc.ByteString' are deprecated:DeprecationWarning:pymupdf",
 ]

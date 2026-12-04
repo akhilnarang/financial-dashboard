@@ -382,8 +382,7 @@ async def apply_transaction_changes(
     """
     # Python's sqlite3 legacy mode does not BEGIN for SELECT, so a first
     # SAVEPOINT can otherwise become the outermost transaction. A no-op write
-    # against this non-projection setting opens the caller-owned transaction
-    # without dirtying Paisa's transaction/account revision triggers.
+    # against this setting opens the caller-owned transaction.
     await session.execute(
         update(Setting)
         .where(Setting.key == "category_vocab_version")

@@ -70,6 +70,11 @@ def _mf_purchase(**overrides) -> dict:
         ({"nav": None}, "missing_lot_facts"),
         # inconsistent cost basis: amount != units*nav
         ({"amount": "40000.00"}, "cost_basis_inconsistent"),
+        # a discrepancy of exactly one paisa is already inconsistent
+        (
+            {"units": "1", "nav": "100.01", "amount": "100.00"},
+            "cost_basis_inconsistent",
+        ),
     ],
 )
 def test_incomplete_or_excluded_transactions_are_reported_not_fabricated(
@@ -86,73 +91,18 @@ def test_incomplete_or_excluded_transactions_are_reported_not_fabricated(
 
 
 # ---------------------------------------------------------------------------
-# 1-paisa lot boundary: agreement gate + exact renderer consistency
+# 1-paisa lot boundary
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("units", "nav", "amount", "accepted", "label"),
-    [
-        # difference 0.009 (sub-penny) -> accepted
-        ("1", "100.009", "100.00", True, "diff_subpenny"),
-        # difference exactly 0.01 -> REJECTED (the former 1-paisa grey zone)
-        ("1", "100.01", "100.00", False, "diff_exactly_one_paisa"),
-    ],
-)
-def test_lot_agreement_boundary(units, nav, amount, accepted, label):
-    """The agreement gate accepts sub-penny disagreement (< 0.01, exclusive)
-    and rejects a discrepancy of a full paisa or more, with a stable reason."""
+def test_accepted_lot_cost_basis_is_quantized_product():
+    """A sub-paisa discrepancy is accepted. The lot stores the quantized
+    units x NAV product as its cost basis, not the printed amount."""
     lots, excluded = extract_lots_from_payload(
-        {"transactions": [_mf_purchase(units=units, nav=nav, amount=amount)]}
-    )
-    if accepted:
-        assert len(lots) == 1, label
-        assert excluded == [], label
-    else:
-        assert lots == [], label
-        assert len(excluded) == 1, label
-        # Rejected reason is stable across every boundary case.
-        assert excluded[0].reason == "cost_basis_inconsistent", label
-        assert excluded[0].detail, label
-
-
-def test_accepted_lot_cost_basis_is_quantized_product_and_renders_balanced():
-    """An accepted lot stores cost_basis == (quantity*unit_cost).quantize(0.01),
-    not the printed amount. The renderer's lot guard then sees a zero diff in
-    every backend."""
-    units, nav, amount = "1", "100.009", "100.00"
-    from financial_dashboard.services.paisa.renderers import render_document
-    from financial_dashboard.services.paisa.renderers.base import (
-        InvestmentLotEntry,
-        LedgerDocument,
-    )
-
-    lots, excluded = extract_lots_from_payload(
-        {"transactions": [_mf_purchase(units=units, nav=nav, amount=amount)]}
+        {"transactions": [_mf_purchase(units="1", nav="100.009", amount="100.00")]}
     )
     assert excluded == []
-    lot = lots[0]
-    # cost_basis is exactly the quantized product -> renderer guard is exact.
-    assert lot.cost_basis == (lot.quantity * lot.unit_cost).quantize(Decimal("0.01"))
-    entry = InvestmentLotEntry(
-        instrument=lot.instrument_id,
-        instrument_name=lot.instrument_name,
-        quantity=lot.quantity,
-        unit_cost=lot.unit_cost,
-        cost_basis=lot.cost_basis,
-        currency=lot.currency,
-        acquired_on=lot.acquired_on,
-    )
-    doc = LedgerDocument(
-        cutover_date=lot.acquired_on,
-        openings=(),
-        entries=(),
-        accounts_declared=(),
-        lot_postings=(entry,),
-    )
-    for backend in ("ledger", "hledger", "beancount"):
-        # Rendering exercises check_lot_consistent; no UnbalancedEntry raised.
-        assert render_document(doc, backend)
+    assert lots[0].cost_basis == Decimal("100.01")
 
 
 # ---------------------------------------------------------------------------

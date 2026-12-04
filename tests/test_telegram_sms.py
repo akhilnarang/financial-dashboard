@@ -1,6 +1,7 @@
 """Tests for Telegram notifications, prompts, callbacks, and send retries."""
 
 import asyncio
+import warnings
 from contextlib import contextmanager
 from datetime import date, time
 from decimal import Decimal
@@ -11,6 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
+from telegram.warnings import PTBDeprecationWarning
 
 from financial_dashboard.db import Account, Base, TelegramMessageContext, Transaction
 from financial_dashboard.services.sms_duplicate_resolution import (
@@ -28,11 +30,6 @@ from financial_dashboard.services.telegram import (
     send_transaction_notification,
 )
 from financial_dashboard.services.txn_merge import EnrichmentDiff
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @contextmanager
@@ -189,8 +186,12 @@ async def test_send_retry_after_does_not_consume_attempts(monkeypatch):
     sleep_mock = AsyncMock()
     monkeypatch.setattr("asyncio.sleep", sleep_mock)
 
+    # PTB's own RetryAfter constructor warns about the int retry_after.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PTBDeprecationWarning)
+        flood_waits = [RetryAfter(2), RetryAfter(1)]
     # Two RetryAfters do not count. One TimedOut uses one attempt.
-    app = _mock_app([RetryAfter(2), RetryAfter(1), TimedOut(), None])
+    app = _mock_app([*flood_waits, TimedOut(), None])
     await _send_with_retry(app, chat_id=1, text="hi")
 
     assert app.bot.send_message.await_count == 4

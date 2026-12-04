@@ -10,15 +10,16 @@ import html
 import logging
 import re
 import time
+import warnings
 from collections.abc import Iterable
 from decimal import Decimal
 from typing import Literal, NamedTuple, TypedDict
 
 from datetime import timedelta
-from typing import cast
 
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import NetworkError, RetryAfter, TelegramError
+from telegram.warnings import PTBDeprecationWarning
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -263,16 +264,15 @@ async def _send_with_retry(
                 kwargs["reply_markup"] = reply_markup
             return await app.bot.send_message(**kwargs)
         except RetryAfter as e:
-            retry_after = e.retry_after
-            # PTB v22.2+ will switch retry_after from float seconds to
-            # timedelta. The stub already widens the field to `object`,
-            # so handle both shapes explicitly with isinstance.
-            if isinstance(retry_after, timedelta):
-                delay = retry_after.total_seconds()
-            else:
-                # Runtime is a float/int today (pre-v22.2). Cast keeps
-                # ty quiet without silencing.
-                delay = float(cast(float, retry_after))
+            # PTB warns on every int read until the env opt-in is set.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", PTBDeprecationWarning)
+                retry_after = e.retry_after
+            match retry_after:
+                case timedelta():
+                    delay = retry_after.total_seconds()
+                case _:
+                    delay = float(retry_after)
             await asyncio.sleep(delay + 0.5)
             continue
         except NetworkError as e:

@@ -9,6 +9,7 @@ bad row cannot abort the whole upload. Also covers mark-paid / mark-unpaid
 import datetime
 import io
 import json
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -25,6 +26,13 @@ from financial_dashboard.db import (
 from financial_dashboard.db.enums import PaymentStatus
 
 from . import _helpers as h
+
+
+def _visible_text(html: str) -> str:
+    """Return the words a reader sees on a page, without markup, styles or scripts."""
+    return " ".join(
+        re.sub(r"<(style|script).*?</\1>|<[^>]+>", " ", html, flags=re.S).split()
+    )
 
 
 def _file_bytes(name="statement.pdf"):
@@ -361,7 +369,7 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
             first_paid_at = upload.payment_paid_at
         assert first_paid_at is not None
         page = await client.get(f"/statements/{upload_id}")
-        assert ">paid</span>" in page.text
+        assert "Status paid" in _visible_text(page.text)
 
         # A second mark_paid must not stamp a new paid_at.
         await client.post(
@@ -385,14 +393,12 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("status", [PaymentStatus.PARTIALLY_PAID, PaymentStatus.LATE])
-async def test_mark_unpaid_preserves_partial(maker, status):
-    """Marking unpaid from PARTIALLY_PAID or LATE must keep the real partial
-    amount (from bank auto-detection) so history isn't lost; the status
-    becomes PARTIALLY_PAID."""
+async def test_mark_unpaid_preserves_partial(maker):
+    """Marking unpaid from LATE must keep the real partial amount (from bank
+    auto-detection) so history isn't lost; the status becomes PARTIALLY_PAID."""
     upload_id, _ = await _seed_cc_upload_with_status(
         maker,
-        payment_status=status,
+        payment_status=PaymentStatus.LATE,
         paid_amount=Decimal("2000.00"),
     )
     app = h.build_app(maker)

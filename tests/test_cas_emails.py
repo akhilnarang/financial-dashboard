@@ -79,12 +79,16 @@ async def test_ensure_cas_fetch_rules_tracks_sources_cooldown_and_toggle(session
     assert gone_rule.enabled is False
 
     # SQLite reads the poll stamp back naive. The cooldown must still apply.
-    src.cas_last_polled_at = dt.datetime.utcnow() - dt.timedelta(hours=2)
+    src.cas_last_polled_at = dt.datetime.now(dt.UTC).replace(
+        tzinfo=None
+    ) - dt.timedelta(hours=2)
     await session.flush()
     await cas_emails.ensure_cas_fetch_rules(session)
     assert not any(rule.enabled for rule in rules)
 
-    src.cas_last_polled_at = dt.datetime.utcnow() - dt.timedelta(hours=25)
+    src.cas_last_polled_at = dt.datetime.now(dt.UTC).replace(
+        tzinfo=None
+    ) - dt.timedelta(hours=25)
     await cas_emails.ensure_cas_fetch_rules(session)
     assert all(rule.enabled for rule in rules)
     _set_cas_cache(enabled=False, pan="ABCDE1234F")

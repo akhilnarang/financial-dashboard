@@ -14,11 +14,6 @@ from tests.conftest import new_test_engine
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def maker(monkeypatch):
     """In-memory SQLite session factory wired into every module that owns a
     ``process_*`` / retry / reminder pipeline via its module-level

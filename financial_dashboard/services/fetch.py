@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
 
 from financial_dashboard.integrations.email import orchestrator as fetch_orchestrator
 from financial_dashboard.db import async_session
@@ -22,9 +21,6 @@ from financial_dashboard.services.screenshot_transactions import (
 )
 from financial_dashboard.services.settings import get_setting_int
 from financial_dashboard.services.assistant.delivery import recover_assistant_work
-
-if TYPE_CHECKING:
-    from financial_dashboard.services.extensions import ExtensionManager
 
 logger = logging.getLogger(__name__)
 
@@ -92,12 +88,11 @@ def make_poll_status() -> dict:
 
 
 class FetchService:
-    def __init__(self, extension_manager: ExtensionManager) -> None:
+    def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self.status = make_poll_status()
         self._poll_loop_task: asyncio.Task | None = None
         self._active_poll_task: asyncio.Task | None = None
-        self._extension_manager = extension_manager
 
     def get_poll_status(self) -> dict:
         return fetch_orchestrator.get_poll_status(self.status)
@@ -164,16 +159,6 @@ class FetchService:
                 raise
             except Exception:
                 logger.exception("Categorization sweep failed")
-
-            # Extension after-fetch-cycle hooks run ONCE per cycle, after native
-            # polling/reminders/categorization, then the loop sleeps. The manager
-            # isolates per-extension failures, so this can never break polling.
-            try:
-                await self._extension_manager.after_fetch_cycle_all()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Extension after-fetch-cycle hooks failed")
 
             interval = max(1, get_setting_int("poll_interval_minutes", 15)) * 60
             await asyncio.sleep(interval)

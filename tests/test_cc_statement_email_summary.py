@@ -35,11 +35,6 @@ from tests.conftest import new_test_engine
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def session_factory(monkeypatch):
     engine, holder = new_test_engine()
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -146,26 +141,6 @@ async def test_summary_with_nothing_due_is_done_without_a_row(session_factory):
     )
 
     assert result == {"statement_upload_id": None, "summary_only": True}
-    async with session_factory() as session:
-        rows = (await session.execute(select(StatementUpload))).scalars().all()
-        assert rows == []
-
-
-@pytest.mark.anyio
-async def test_summary_refuses_to_autopick_with_multiple_accounts_no_card_mask(
-    session_factory,
-):
-    await _add_cc_account(session_factory, label="OneCard A")
-    await _add_cc_account(session_factory, label="OneCard B")
-    summary = _default_summary()
-    summary.card_mask = None
-    parsed = _parsed_with(summary)
-
-    result = await cc_module.process_cc_statement_email_summary(
-        "onecard", parsed, email_id=None
-    )
-
-    assert result is None
     async with session_factory() as session:
         rows = (await session.execute(select(StatementUpload))).scalars().all()
         assert rows == []

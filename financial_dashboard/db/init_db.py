@@ -14,90 +14,21 @@ _CARD_HOLDER_MARKER = "migrations.card_holder_backfill"
 _ADDON_LABEL_MARKER = "migrations.card_holder_addon_labels"
 
 
-#: Core tables whose changes dirty an extension's reconciled projection.
-#: Every INSERT/UPDATE/DELETE on each bumps ``extension_sync_state.desired_revision``
-#: so a coordinator can detect drift without re-deriving the projection.
-_EXTENSION_SYNC_TRIGGER_TABLES = (
-    "transactions",
-    "accounts",
-    "cards",
-    "balance_snapshots",
-    "investment_lots",
-    "cas_uploads",
+#: Old databases carry these triggers. They bumped a sync-state row for the
+#: removed Paisa integration on every write.
+_RETIRED_TRIGGERS = tuple(
+    f"ext_sync_dirty_{table}_{verb}"
+    for table in (
+        "transactions",
+        "accounts",
+        "cards",
+        "balance_snapshots",
+        "investment_lots",
+        "cas_uploads",
+        "settings",
+    )
+    for verb in ("insert", "update", "delete")
 )
-
-
-def _extension_sync_trigger_names() -> tuple[str, ...]:
-    table_triggers = tuple(
-        f"ext_sync_dirty_{table}_{verb}"
-        for table in _EXTENSION_SYNC_TRIGGER_TABLES
-        for verb in ("insert", "update", "delete")
-    )
-    settings_triggers = tuple(
-        f"ext_sync_dirty_settings_{verb}" for verb in ("insert", "update", "delete")
-    )
-    return table_triggers + settings_triggers
-
-
-def _extension_sync_bump_body(*, reset_backoff: bool) -> str:
-    """SQL fragment that bumps desired_revision + manages dirty timestamps.
-
-    ``reset_backoff`` additionally clears the retry fields so a Paisa config
-    change is retried immediately rather than waiting out a stale backoff.
-    """
-    fragment = (
-        "UPDATE extension_sync_state "
-        "SET desired_revision = desired_revision + 1, "
-        "first_dirty_at = COALESCE(first_dirty_at, CURRENT_TIMESTAMP), "
-        "last_dirty_at = CURRENT_TIMESTAMP, "
-        "updated_at = CURRENT_TIMESTAMP"
-    )
-    if reset_backoff:
-        fragment += (
-            ", failure_count = 0, next_attempt_at = NULL, last_remote_attempt_at = NULL"
-        )
-    return fragment
-
-
-def _build_extension_sync_state_trigger_ddl() -> list[str]:
-    """Return the CREATE TRIGGER statements that keep extension_sync_state dirty.
-
-    Each statement is ``CREATE TRIGGER IF NOT EXISTS`` so re-running ``init_db``
-    is safe (re-boot is the common path). Every trigger is an AFTER row trigger,
-    so:
-
-    * the bump runs inside the triggering statement's transaction and rolls
-      back with it (and with any enclosing SAVEPOINT) — a rolled-back write
-      leaves ``desired_revision`` untouched;
-    * ``INSERT ... ON CONFLICT DO NOTHING`` / ``INSERT OR IGNORE`` that inserts
-      no row does not fire the AFTER trigger, so a conflict-no-op never bumps;
-    * the singleton row is updated in-place; if it is missing the UPDATE
-      matches zero rows (no failure, no recursion).
-
-    No trigger is installed on ``extension_sync_state`` or ``extension_runs``
-    themselves, so a coordinator's direct writes to this row never recurse.
-    The settings trigger additionally filters to ``paisa.%`` keys via a
-    NEW/OLD reference, so non-Paisa settings writes never dirty the state —
-    and a settings change also resets the retry backoff so a config fix is
-    retried immediately. SQLite only: on other dialects the table still
-    exists (built by ``create_all``) but no triggers are installed.
-    """
-    statements: list[str] = []
-    bump = _extension_sync_bump_body(reset_backoff=False)
-    for table in _EXTENSION_SYNC_TRIGGER_TABLES:
-        for verb in ("INSERT", "UPDATE", "DELETE"):
-            statements.append(
-                f"CREATE TRIGGER IF NOT EXISTS ext_sync_dirty_{table}_{verb.lower()} "
-                f"AFTER {verb} ON {table} BEGIN {bump} WHERE extension_id = 'paisa'; END"
-            )
-    bump_settings = _extension_sync_bump_body(reset_backoff=True)
-    for verb, ref in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
-        statements.append(
-            f"CREATE TRIGGER IF NOT EXISTS ext_sync_dirty_settings_{verb.lower()} "
-            f"AFTER {verb} ON settings BEGIN {bump_settings} "
-            f"WHERE extension_id = 'paisa' AND {ref}.key LIKE 'paisa.%'; END"
-        )
-    return statements
 
 
 async def _ensure_investment_lot_occurrence(conn) -> None:
@@ -293,16 +224,13 @@ async def _label_addon_card_holders(conn: AsyncConnection) -> None:
     )
 
 
-async def init_db(engine, *, paisa_enabled: bool = True) -> None:
+async def init_db(engine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     async with engine.begin() as conn:
-        # Remove triggers from a prior enabled deployment before migrations or
-        # normal writes run. Enabled deployments reinstall them after all
-        # backfills; disabled deployments leave them absent.
         if conn.dialect.name == "sqlite":
-            for trigger_name in _extension_sync_trigger_names():
+            for trigger_name in _RETIRED_TRIGGERS:
                 await conn.execute(text(f"DROP TRIGGER IF EXISTS {trigger_name}"))
 
         # ``settings`` predates its ORM bookkeeping column on deployed
@@ -941,18 +869,7 @@ async def init_db(engine, *, paisa_enabled: bool = True) -> None:
         # per-asset-class aggregated rows; the columns are added so a future
         # instrument-level holding can record them. The new investment_lots
         # table is created by ``create_all`` (it only creates missing tables),
-        # then upgraded/backfilled below before dirty triggers are installed.
-        # A prior boot may already have installed the lot triggers, so remove
-        # those three inside this same migration transaction. They are recreated
-        # LAST below; the upgrade's own row copies/inserts therefore do not look
-        # like user data changes, while rollback restores the prior trigger set.
-        if conn.dialect.name == "sqlite":
-            for _verb in ("insert", "update", "delete"):
-                await conn.execute(
-                    text(
-                        f"DROP TRIGGER IF EXISTS ext_sync_dirty_investment_lots_{_verb}"
-                    )
-                )
+        # then upgraded/backfilled below.
         await _ensure_investment_lot_occurrence(conn)
         for _col, _type in (
             ("instrument_id", "VARCHAR"),
@@ -976,52 +893,6 @@ async def init_db(engine, *, paisa_enabled: bool = True) -> None:
         # no-fabrication service. The service skips existing fact/occurrence rows
         # and isolates malformed uploads; the marker makes later boots O(1).
         await _backfill_legacy_investment_lots(conn)
-
-        if paisa_enabled:
-            # The optional projection uses a keyed token rather than exposing a
-            # portfolio PAN in generated journals. Seed it only for deployments
-            # that opted into Paisa; preserve an existing value when later off.
-            from financial_dashboard.services.paisa.portfolio_identity import (
-                PORTFOLIO_TOKEN_SECRET_KEY,
-                new_portfolio_token_secret,
-            )
-
-            await conn.execute(
-                text(
-                    "INSERT INTO settings (key, value, updated_at) "
-                    "VALUES (:key, :value, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT(key) DO NOTHING"
-                ),
-                {
-                    "key": PORTFOLIO_TOKEN_SECRET_KEY,
-                    "value": new_portfolio_token_secret(),
-                },
-            )
-
-            # Seed the singleton dirty so the first enabled coordinator performs
-            # one complete reconciliation. Existing coordinator state wins.
-            await conn.execute(
-                text(
-                    "INSERT INTO extension_sync_state "
-                    "(extension_id, desired_revision, applied_revision, "
-                    " first_dirty_at, last_dirty_at, force_reload, failure_count, "
-                    " created_at, updated_at) "
-                    "VALUES ('paisa', 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                    "        1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT(extension_id) DO NOTHING"
-                )
-            )
-
-            # Install dirty tracking only after all migrations/backfills.
-            if conn.dialect.name == "sqlite":
-                for _ddl in _build_extension_sync_state_trigger_ddl():
-                    await conn.execute(text(_ddl))
-        else:
-            # Switching the deployment flag off removes live bookkeeping while
-            # preserving settings and audit history for a future re-enable.
-            await conn.execute(
-                text("DELETE FROM extension_sync_state WHERE extension_id = 'paisa'")
-            )
 
     async with engine.begin() as conn:
         # Seed the generic built-in merchant rules (INSERT OR IGNORE, idempotent).

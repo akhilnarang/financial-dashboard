@@ -2,7 +2,7 @@
 
 These DTOs contain only source-derived CAS facts.  Keeping them independent of
 SQLAlchemy lets transaction classification stay pure
-and reusable by ingestion, diagnostics, and projection code.
+and reusable by ingestion and diagnostics.
 """
 
 import datetime

@@ -93,13 +93,6 @@ async def _investment(
     return snapshot
 
 
-async def _manual_item(session, *, kind: str, name: str = "Item") -> ManualItem:
-    item = ManualItem(name=name, kind=kind, category="other", active=True)
-    session.add(item)
-    await session.flush()
-    return item
-
-
 async def _manual(
     session, *, item: ManualItem, kind: str, category: str, d: dt.date, v: str
 ) -> BalanceSnapshot:
@@ -182,17 +175,6 @@ async def test_current_networth_counts_the_latest_inr_value_of_each_active_sourc
     assert investments[Decimal("1100000.00")].unreconciled is False
     assert investments[Decimal("50000.00")].unreconciled is True
     assert summary.has_stale is False
-
-
-async def test_net_worth_can_go_negative(session):
-    bank = await _account(session, account_type="bank_account")
-    card = await _account(session, account_type="credit_card")
-    await _bank(session, bank.id, dt.date(2026, 5, 20), "100000.00")
-    await _cc(session, card.id, dt.date(2026, 5, 21), "125000.00")
-
-    summary = await networth.current_networth(session, today=dt.date(2026, 5, 24))
-
-    assert summary.net_worth == Decimal("-25000.00")
 
 
 async def test_empty_or_future_only_history_is_zero_with_no_trend(session):

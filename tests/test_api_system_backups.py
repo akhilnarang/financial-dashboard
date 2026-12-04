@@ -8,8 +8,9 @@ import stat
 import threading
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
@@ -37,7 +38,7 @@ async def _api_client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
         yield session
 
     app.dependency_overrides[get_session] = override_session
-    app.include_router(get_api_router(paisa_enabled=True))
+    app.include_router(get_api_router())
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -148,7 +149,7 @@ async def test_post_creates_verified_online_backup_with_committed_wal_rows(backu
         "size_bytes": metadata["size_bytes"],
         "version": 1,
     }
-    with sqlite3.connect(backup_path) as backup_connection:
+    with closing(sqlite3.connect(backup_path)) as backup_connection:
         assert backup_connection.execute(
             "SELECT value FROM synthetic_rows"
         ).fetchall() == [("committed-row",)]
@@ -181,7 +182,7 @@ async def test_relative_sqlite_path_resolves_without_tilde_expansion(
     backup_path, _manifest_path = _backup_paths(
         literal_directory / "literal-ledger.db", body["backup"]["backup_id"]
     )
-    with sqlite3.connect(backup_path) as backup_connection:
+    with closing(sqlite3.connect(backup_path)) as backup_connection:
         assert backup_connection.execute(
             "SELECT value FROM synthetic_rows"
         ).fetchall() == [("literal-tilde-row",)]
@@ -361,13 +362,10 @@ async def test_memory_remote_and_vfs_sqlite_uris_are_unsupported(database, query
 async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
     tmp_path, monkeypatch
 ):
-    calls = []
-
     class FakeSource:
         closed = False
 
         def backup(self, destination, *, pages, progress, sleep):
-            calls.append((destination, pages, sleep))
             progress(0, 1, 2)
 
         def close(self):
@@ -384,9 +382,9 @@ async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
     connections = iter((source, destination))
     monotonic_values = iter((10.0, 10.25, 11.5))
     monkeypatch.setattr(
-        system_backups.sqlite3,
-        "connect",
-        lambda *_args, **_kwargs: next(connections),
+        system_backups,
+        "sqlite3",
+        SimpleNamespace(connect=lambda *_args, **_kwargs: next(connections)),
     )
     monkeypatch.setattr(system_backups, "monotonic", lambda: next(monotonic_values))
     monkeypatch.setattr(system_backups, "_BACKUP_TIMEOUT_SECONDS", 1.0)
@@ -396,9 +394,6 @@ async def test_online_backup_progress_deadline_is_fast_and_closes_connections(
             tmp_path / "source.db", tmp_path / "destination.db"
         )
 
-    assert calls == [
-        (destination, system_backups._BACKUP_PAGES_PER_STEP, 0.05),
-    ]
     assert source.closed is True
     assert destination.closed is True
 

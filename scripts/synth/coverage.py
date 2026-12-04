@@ -4,7 +4,7 @@ The scenario is a graph of deliberately-shaped edges, each standing for a
 dashboard behaviour the corpus exists to exercise. This module names every one
 of those edges as a stable *branch id* grouped by concern (merge/link,
 categorization, statement reconciliation, refunds/reversals, FX, net-worth/CAS/
-manual, workflow/projection), and :func:`compute_coverage` walks a built
+manual, transfers), and :func:`compute_coverage` walks a built
 :class:`~scripts.synth.models.Scenario` to report which branch ids are present.
 
 The set of *required* branch ids (:data:`REQUIRED_BRANCH_IDS`) is what the
@@ -79,10 +79,9 @@ _RAW_BRANCHES: tuple[tuple[str, str, str], ...] = (
     ("txn", "transfer_in_repayment", "transfer-in repayment credit"),
     ("txn", "investment_redemption", "investment redemption credit"),
     # --- FX -----------------------------------------------------------------
-    ("fx", "usd_covered", "USD txn with a covering FX rate"),
-    ("fx", "usd_missing", "USD txn before the first configured rate"),
-    ("fx", "eur_covered", "EUR txn with a covering FX rate"),
-    ("fx", "gbp_missing", "GBP txn with no configured rate"),
+    ("fx", "usd", "a USD txn on a bank account"),
+    ("fx", "eur", "a EUR txn"),
+    ("fx", "gbp", "a GBP txn"),
     ("fx", "invalid_currency", "a txn carrying an invalid currency code"),
     ("fx", "blank_currency", "a txn whose currency is blank (None read as INR)"),
     # --- net-worth / CAS / manual ------------------------------------------
@@ -102,13 +101,10 @@ _RAW_BRANCHES: tuple[tuple[str, str, str], ...] = (
         "trend_multiple_months",
         "snapshots spanning multiple months for the trend",
     ),
-    # --- workflow / projection --------------------------------------------
-    ("proj", "self_transfer_paired", "a paired (debit+credit) self-transfer"),
-    ("proj", "self_transfer_unmatched", "an unmatched single-leg self-transfer"),
-    ("proj", "card_side_payment", "a card-side CC payment (skipped by projection)"),
-    ("proj", "fx_priced", "a non-INR txn the projection can price"),
-    ("proj", "fx_missing_rate", "a non-INR txn with no FX rate"),
-    ("proj", "long_account_name", "a long, spaced ledger account name"),
+    # --- transfers -----------------------------------------------------------
+    ("xfer", "self_transfer_paired", "a paired (debit+credit) self-transfer"),
+    ("xfer", "self_transfer_unmatched", "an unmatched single-leg self-transfer"),
+    ("xfer", "card_side_payment", "a card-side CC payment"),
     # --- transaction edges -------------------------------------------------
     ("edge", "undated", "a transaction with no transaction_date"),
     ("edge", "blank_counterparty", "a transaction with a blank counterparty"),
@@ -276,22 +272,12 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
         present.add("txn.investment_redemption")
 
     # --- FX -----------------------------------------------------------------
-    fx_currencies = {fx.currency for fx in scenario.fx_rates}
     if has(lambda t: t.currency == "USD" and t.account_pk in bank_account_pks):
-        present.add("fx.usd_covered")
-    if has(
-        lambda t: (
-            t.currency == "USD"
-            and t.transaction_date is not None
-            and t.transaction_date
-            < min((fx.date for fx in scenario.fx_rates), default=t.transaction_date)
-        )
-    ):
-        present.add("fx.usd_missing")
-    if "EUR" in currencies and "EUR" in fx_currencies:
-        present.add("fx.eur_covered")
-    if has(lambda t: t.currency == "GBP"):
-        present.add("fx.gbp_missing")
+        present.add("fx.usd")
+    if "EUR" in currencies:
+        present.add("fx.eur")
+    if "GBP" in currencies:
+        present.add("fx.gbp")
     if has(lambda t: t.currency == C.INVALID_CURRENCY_TOKEN):
         present.add("fx.invalid_currency")
     if has(lambda t: t.currency is None or t.currency == ""):
@@ -362,15 +348,15 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
     if len(snap_months) >= 2:
         present.add("net.trend_multiple_months")
 
-    # --- workflow / projection --------------------------------------------
+    # --- transfers -----------------------------------------------------------
     st_refs: dict[str, int] = {}
     for t in txns:
         if t.category == "self_transfer" and t.reference_number:
             st_refs[t.reference_number] = st_refs.get(t.reference_number, 0) + 1
     if any(n >= 2 for n in st_refs.values()):
-        present.add("proj.self_transfer_paired")
+        present.add("xfer.self_transfer_paired")
     if any(n == 1 for n in st_refs.values()):
-        present.add("proj.self_transfer_unmatched")
+        present.add("xfer.self_transfer_unmatched")
     if has(
         lambda t: (
             t.category == "credit_card_payment"
@@ -378,26 +364,7 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
             and t.account_pk in cc_account_pks
         )
     ):
-        present.add("proj.card_side_payment")
-    if has(
-        lambda t: (
-            t.currency in fx_currencies
-            and t.transaction_date is not None
-            and any(
-                fx.currency == t.currency and fx.date <= t.transaction_date
-                for fx in scenario.fx_rates
-            )
-        )
-    ):
-        present.add("proj.fx_priced")
-    if has(
-        lambda t: (
-            t.currency not in ("INR", None, "") and t.currency not in fx_currencies
-        )
-    ):
-        present.add("proj.fx_missing_rate")
-    if any(t.ledger_account and len(t.ledger_account) >= 47 for t in txns):
-        present.add("proj.long_account_name")
+        present.add("xfer.card_side_payment")
 
     # --- transaction edges -------------------------------------------------
     if has(lambda t: t.transaction_date is None):

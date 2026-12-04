@@ -11,7 +11,6 @@ from financial_dashboard.web import (
     cashflow,
     dashboard,
     emails,
-    extensions,
     polling,
     receivables,
     rules,
@@ -24,7 +23,7 @@ from financial_dashboard.web import (
 )
 
 
-def get_router(*, paisa_enabled: bool = True) -> APIRouter:
+def get_router() -> APIRouter:
     router = APIRouter()
     router.include_router(auth.router)
     router.include_router(dashboard.router)
@@ -40,7 +39,6 @@ def get_router(*, paisa_enabled: bool = True) -> APIRouter:
     router.include_router(rules.router)
     router.include_router(settings.router)
     router.include_router(sms.router)
-    router.include_router(extensions.get_router(paisa_enabled=paisa_enabled))
     # Preserve route ordering: bank statement detail paths must precede the
     # generic statement detail route.
     router.include_router(bank_statements.router)
