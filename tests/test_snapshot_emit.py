@@ -12,6 +12,7 @@ from financial_dashboard.db.models import (
     BankStatementUpload,
     StatementUpload,
 )
+from financial_dashboard.services.networth import current_networth, monthly_trend
 from financial_dashboard.services.snapshots import emit_bank_snapshot, emit_cc_snapshot
 
 pytestmark = pytest.mark.anyio
@@ -71,6 +72,21 @@ async def test_emit_cc_snapshot_matches_dashboard_outstanding_logic(session):
     # Dated by statement generation (created_at), not latest txn (30/04).
     assert snapshot.as_of_date == dt.date(2026, 5, 10)
     assert snapshot.value == Decimal("7500.00")
+    # No newer statement within 32 days of the bill: nothing is due from the
+    # 33rd day on. No snapshot row is dated after the statement.
+    for today, owed in (
+        (dt.date(2026, 6, 11), Decimal("7500.00")),
+        (dt.date(2026, 6, 12), Decimal("0.00")),
+    ):
+        summary = await current_networth(session, today=today)
+        assert summary.total_liabilities == owed
+    dates = (await session.scalars(select(BalanceSnapshot.as_of_date))).all()
+    assert max(dates) == dt.date(2026, 5, 10)
+    trend = await monthly_trend(session, today=dt.date(2026, 6, 30))
+    assert [(p.month, p.value) for p in trend] == [
+        ("2026-05", Decimal("-7500.00")),
+        ("2026-06", Decimal("0.00")),
+    ]
 
     # A backfilled older bill loads later but is not active. It writes no
     # liability, and a stale later snapshot of the account goes.

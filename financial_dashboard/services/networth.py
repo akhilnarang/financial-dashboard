@@ -9,6 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import month_end
+from financial_dashboard.db.active_statement import nothing_due_from
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind
 from financial_dashboard.db.models import (
     Account,
@@ -16,6 +17,7 @@ from financial_dashboard.db.models import (
     CasUpload,
     ManualItem,
     SnapshotHolding,
+    StatementUpload,
 )
 from financial_dashboard.schemas.networth import (
     CategoryGroup,
@@ -59,6 +61,57 @@ def _latest_per_source(
     return list(best.values())
 
 
+async def _card_nothing_due_from(
+    session: AsyncSession, snapshots: list[BalanceSnapshot]
+) -> dict[int, datetime.date]:
+    """Map each card liability snapshot to the day its bill stops being due.
+
+    A card snapshot is dated by the load date of its statement. The bank
+    skipped a cycle when no newer statement came within the window of that
+    bill, so the card has nothing due from the returned day on.
+
+    Args:
+        session: Open session.
+        snapshots: The snapshots that the caller reads.
+
+    Returns:
+        Per snapshot id, the first day with nothing due. A snapshot without
+        a statement of that load date is absent.
+    """
+    cards = [
+        s
+        for s in snapshots
+        if s.category == SnapshotCategory.cc_outstanding.value
+        and s.account_id is not None
+    ]
+    if not cards:
+        return {}
+    by_load_date: dict[tuple[int, datetime.date], datetime.date] = {}
+    for upload in await session.scalars(
+        select(StatementUpload)
+        .where(StatementUpload.account_id.in_({s.account_id for s in cards}))
+        .order_by(StatementUpload.is_active, StatementUpload.id)
+    ):
+        if upload.created_at is not None and (zero_on := nothing_due_from(upload)):
+            by_load_date[(upload.account_id, upload.created_at.date())] = zero_on
+    return {
+        s.id: zero_on
+        for s in cards
+        if (zero_on := by_load_date.get((s.account_id, s.as_of_date))) is not None
+    }
+
+
+def _value_on(
+    snapshot: BalanceSnapshot,
+    day: datetime.date,
+    nothing_due: dict[int, datetime.date],
+) -> Decimal:
+    """Return the value of a snapshot on ``day``. A skipped card cycle is 0."""
+    if (zero_on := nothing_due.get(snapshot.id)) is not None and day >= zero_on:
+        return Decimal("0.00")
+    return Decimal(snapshot.value)
+
+
 def _label(snapshot: BalanceSnapshot) -> str:
     if snapshot.account is not None:
         return snapshot.account.label
@@ -99,6 +152,7 @@ async def current_networth(
     )
 
     current = _latest_per_source(list(snapshots), as_of)
+    nothing_due = await _card_nothing_due_from(session, current)
     total_assets = Decimal("0.00")
     total_liabilities = Decimal("0.00")
     grouped: dict[tuple[str, str], list[SourceBalance]] = defaultdict(list)
@@ -107,7 +161,7 @@ async def current_networth(
     for snapshot in current:
         if snapshot.currency != "INR":
             continue
-        value = Decimal(snapshot.value)
+        value = _value_on(snapshot, as_of, nothing_due)
         if snapshot.kind == SnapshotKind.asset.value:
             total_assets += value
         elif snapshot.kind == SnapshotKind.liability.value:
@@ -246,6 +300,7 @@ async def monthly_trend(
     # across month boundaries — last write wins per key, matching the
     # `_latest_per_source` semantics but O(snapshots + months) instead of
     # O(snapshots * months).
+    nothing_due = await _card_nothing_due_from(session, snapshots)
     best: dict[tuple, BalanceSnapshot] = {}
     snap_idx = 0
     points: list[TrendPoint] = []
@@ -262,7 +317,7 @@ async def monthly_trend(
         for snapshot in best.values():
             if snapshot.currency != "INR":
                 continue
-            value = Decimal(snapshot.value)
+            value = _value_on(snapshot, cutoff, nothing_due)
             if snapshot.kind == SnapshotKind.asset.value:
                 assets += value
             elif snapshot.kind == SnapshotKind.liability.value:
