@@ -1,6 +1,8 @@
 """Bank statement HTML routes."""
 
 import logging
+from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import (
     APIRouter,
@@ -29,6 +31,12 @@ from financial_dashboard.services.statements.bank import (
     reconciliation_from_json,
     upload_bank_statement,
 )
+from financial_dashboard.exceptions import ApiException
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
+from financial_dashboard.services.statements.held_rows import HeldRowAction
 from financial_dashboard.services.statements.shared import (
     retry_bank_statement_upload,
 )
@@ -141,6 +149,32 @@ async def bank_statement_import_held(upload_id: int) -> RedirectResponse:
     return RedirectResponse(
         url=f"/statements/bank/{upload_id}?error=Reparse+failed", status_code=303
     )
+
+
+@router.post("/statements/bank/{upload_id}/held-rows")
+async def bank_statement_decide_held_row(
+    upload_id: int,
+    key: Annotated[str, Form(max_length=64)],
+    action: Annotated[HeldRowAction, Form()],
+    session: AsyncSession = Depends(get_session),
+) -> RedirectResponse:
+    """Import, ignore or unhold one held row of the statement.
+
+    Args:
+        upload_id: The bank statement upload.
+        key: The row key.
+        action: ``import``, ``ignore`` or ``unhold``.
+        session: Request session.
+
+    Returns:
+        A redirect to the statement page, with an error when the action fails.
+    """
+    url = f"/statements/bank/{upload_id}"
+    try:
+        await review_held_rows(session, "bank", upload_id, [HeldRowChoice(key, action)])
+    except ApiException as exc:
+        url += "?" + urlencode({"error": str(exc.detail)})
+    return RedirectResponse(url=url, status_code=303)
 
 
 @router.post("/statements/bank/{upload_id}/delete")

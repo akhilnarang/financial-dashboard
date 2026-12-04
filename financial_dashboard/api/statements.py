@@ -3,7 +3,7 @@
 import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Body, File, Form, Path, Query, Response, UploadFile
 
 from financial_dashboard.api.query import inclusive_datetime_bounds
 from financial_dashboard.core.uploads import read_bounded_pdf
@@ -32,6 +32,13 @@ from financial_dashboard.services.statement_reads import (
     list_cc_statements,
 )
 from financial_dashboard.services.statements.bank import upload_bank_statement
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    StatementKind,
+    held_row_state,
+    review_held_rows,
+    stored_reconciliation,
+)
 from financial_dashboard.services.statements.shared import (
     retry_bank_statement_upload,
     retry_cc_statement_upload,
@@ -345,3 +352,70 @@ async def bank_statement_detail(
         return statement
 
     raise NotFoundException(detail="Bank statement not found")
+
+
+def _held_rows_response(
+    kind: StatementKind, statement_id: int, recon: dict
+) -> statement_schemas.HeldRowsResponse:
+    """Build the review state of the new rows from a stored reconciliation."""
+    rows = [
+        statement_schemas.HeldRowRead(
+            key=entry["row_key"],
+            state=state,
+            date=entry["date"],
+            amount=entry["amount"],
+            direction=entry["direction"],
+            narration=entry.get("narration"),
+            transaction_id=entry.get("imported_txn_id"),
+        )
+        for entry in recon["missing"]
+        if "row_key" in entry and (state := held_row_state(entry)) is not None
+    ]
+    return statement_schemas.HeldRowsResponse(
+        statement_id=statement_id,
+        kind=kind,
+        unreconciled=bool(recon.get("unreconciled")),
+        held_count=sum(1 for row in rows if row.state == "held"),
+        ignored_count=sum(1 for row in rows if row.state == "ignored"),
+        rows=rows,
+    )
+
+
+@router.get("/statements/{kind}/{statement_id}/held-rows")
+async def statement_held_rows(
+    kind: Annotated[StatementKind, Path()],
+    statement_id: Annotated[DatabaseId, Path()],
+    response: Response,
+    session: AsyncSessionDep,
+) -> statement_schemas.HeldRowsResponse:
+    """Return the held, ignored and imported new rows of one statement."""
+    response.headers["Cache-Control"] = "no-store"
+    recon = await stored_reconciliation(session, kind, statement_id)
+    return _held_rows_response(kind, statement_id, recon)
+
+
+@router.post("/statements/{kind}/{statement_id}/held-rows")
+async def statement_decide_held_rows(
+    kind: Annotated[StatementKind, Path()],
+    statement_id: Annotated[DatabaseId, Path()],
+    decisions: Annotated[
+        list[statement_schemas.HeldRowDecision],
+        Body(min_length=1, max_length=500),
+    ],
+    response: Response,
+    session: AsyncSessionDep,
+) -> statement_schemas.HeldRowsResponse:
+    """Import, ignore or unhold the held rows of one statement.
+
+    The decisions apply together or not at all. An unknown key gives 404. A
+    row whose state does not allow the action gives 409. A decision already
+    in effect does nothing, so a repeated import creates no second row.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    review = await review_held_rows(
+        session,
+        kind,
+        statement_id,
+        [HeldRowChoice(d.key, d.action) for d in decisions],
+    )
+    return _held_rows_response(kind, statement_id, review.recon)

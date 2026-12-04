@@ -74,6 +74,12 @@ from financial_dashboard.services.statements.cc import (
     reconciliation_from_json as cc_reconciliation_from_json,
     reconciliation_to_json,
 )
+from financial_dashboard.exceptions import ApiException
+from financial_dashboard.services.statements.held_row_review import (
+    HeldRowChoice,
+    review_held_rows,
+)
+from financial_dashboard.services.statements.held_rows import HeldRowAction
 from financial_dashboard.services.statements.shared import (
     decrypt_statement_password,
     retry_cc_statement_upload,
@@ -484,6 +490,32 @@ async def statement_import_held(upload_id: int) -> RedirectResponse:
         url=f"/statements/{upload_id}?{urlencode({'error': 'Reparse failed'})}",
         status_code=303,
     )
+
+
+@router.post("/statements/{upload_id}/held-rows")
+async def statement_decide_held_row(
+    upload_id: int,
+    key: Annotated[str, Form(max_length=64)],
+    action: Annotated[HeldRowAction, Form()],
+    session: AsyncSession = Depends(get_session),
+) -> RedirectResponse:
+    """Import, ignore or unhold one held row of the statement.
+
+    Args:
+        upload_id: The CC statement upload.
+        key: The row key.
+        action: ``import``, ``ignore`` or ``unhold``.
+        session: Request session.
+
+    Returns:
+        A redirect to the statement page, with an error when the action fails.
+    """
+    url = f"/statements/{upload_id}"
+    try:
+        await review_held_rows(session, "cc", upload_id, [HeldRowChoice(key, action)])
+    except ApiException as exc:
+        url += "?" + urlencode({"error": str(exc.detail)})
+    return RedirectResponse(url=url, status_code=303)
 
 
 @router.post("/statements/{upload_id}/delete")

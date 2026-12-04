@@ -179,6 +179,8 @@ class StatementUpload(Base):
     missing_count: Mapped[int | None] = mapped_column(Integer, default=0)
     imported_count: Mapped[int | None] = mapped_column(Integer, default=0)
     reconciliation_data: Mapped[str | None] = mapped_column(Text)
+    # JSON of held_rows.IgnoredRows. A reparse keeps it.
+    ignored_rows: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime, default=utc_now
@@ -233,6 +235,8 @@ class BankStatementUpload(Base):
     missing_count: Mapped[int | None] = mapped_column(Integer, default=0)
     imported_count: Mapped[int | None] = mapped_column(Integer, default=0)
     reconciliation_data: Mapped[str | None] = mapped_column(Text)
+    # JSON of held_rows.IgnoredRows. A reparse keeps it.
+    ignored_rows: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime, default=utc_now

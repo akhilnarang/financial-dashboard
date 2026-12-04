@@ -12,10 +12,15 @@ email, and account builders so the test modules stay tiny and offline.
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import FastAPI
+
 import financial_dashboard.services.statements.bank as bank_module
 import financial_dashboard.services.telegram as telegram_module
 
+from financial_dashboard.api import get_router as get_api_router
+from financial_dashboard.core.deps import get_session
 from financial_dashboard.db.models import Account, Card
+from financial_dashboard.web import get_router
 
 # cc_parser exposes its Pydantic models under ``parsers.models``.
 from cc_parser.parsers.models import (
@@ -301,3 +306,17 @@ def capture_balance_notes(monkeypatch) -> list[str]:
     monkeypatch.setattr(bank_module, "is_telegram_configured", lambda: True)
     monkeypatch.setattr(bank_module, "get_telegram_chat_id", lambda: 1)
     return notes
+
+
+def build_app(maker):
+    """App with the HTML and JSON routers on sessions from ``maker``."""
+    app = FastAPI()
+    app.include_router(get_router())
+    app.include_router(get_api_router(paisa_enabled=False))
+
+    async def _override():
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = _override
+    return app

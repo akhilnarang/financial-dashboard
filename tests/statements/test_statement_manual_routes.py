@@ -12,34 +12,17 @@ import json
 from decimal import Decimal
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from financial_dashboard.core.deps import get_session
 from financial_dashboard.db import (
     BankStatementUpload,
     StatementUpload,
     Transaction,
 )
 from financial_dashboard.db.enums import PaymentStatus
-from financial_dashboard.api import get_router as get_api_router
-from financial_dashboard.web import get_router
 
 from . import _helpers as h
-
-
-def _build_app(maker):
-    app = FastAPI()
-    app.include_router(get_router())
-    app.include_router(get_api_router(paisa_enabled=False))
-
-    async def _override():
-        async with maker() as s:
-            yield s
-
-    app.dependency_overrides[get_session] = _override
-    return app
 
 
 def _file_bytes(name="statement.pdf"):
@@ -63,7 +46,7 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
     )
     monkeypatch.setattr(cc_routes, "parse_statement", lambda *a, **kw: parsed)
 
-    app = _build_app(maker)
+    app = h.build_app(maker)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -152,7 +135,7 @@ async def test_manual_bank_upload_imports_clean_rows_only(
     monkeypatch.setattr(bank_module, "link_transaction", _flaky)
     notes = h.capture_balance_notes(monkeypatch)
 
-    app = _build_app(maker)
+    app = h.build_app(maker)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -217,7 +200,7 @@ async def test_api_bank_upload_dry_run_writes_nothing_then_real_run_imports(
 
     async def _post(**extra):
         async with AsyncClient(
-            transport=ASGITransport(app=_build_app(maker)), base_url="http://test"
+            transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
         ) as client:
             return await client.post(
                 "/api/statements/bank/upload",
@@ -292,7 +275,7 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
     upload_id, _ = await _seed_cc_upload_with_status(
         maker, payment_status=PaymentStatus.UNPAID
     )
-    app = _build_app(maker)
+    app = h.build_app(maker)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -338,7 +321,7 @@ async def test_mark_unpaid_preserves_partial(maker):
         payment_status=PaymentStatus.PARTIALLY_PAID,
         paid_amount=Decimal("2000.00"),
     )
-    app = _build_app(maker)
+    app = h.build_app(maker)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -395,7 +378,7 @@ async def test_reprocess_resets_tracking_when_due_changes(
     )
     monkeypatch.setattr(cc_routes, "parse_statement", lambda *a, **kw: parsed)
 
-    app = _build_app(maker)
+    app = h.build_app(maker)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:

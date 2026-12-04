@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Bank Statement #{{ upload.id }} - Ledger{% endblock %}
 {% block content %}
+{% from "partials/held_rows.html" import held_review %}
 
 {# ── Macros ─────────────────────────────────────────────────────────── #}
 
@@ -207,15 +208,7 @@
 
 {% elif recon %}
 
-{% set held_unreconciled = recon.missing|selectattr("held_unreconciled")|list %}
-{% if held_unreconciled %}
-<article class="card" style="margin-bottom: 1.5rem; border-left: 3px solid var(--clr-debit);">
-    <p><strong>This statement does not reconcile.</strong> {{ held_unreconciled|length }} new rows are held. Check them below, then import them.</p>
-    <form method="post" action="/statements/bank/{{ upload.id }}/import-held" style="margin-top: 0.75rem;">
-        <button type="submit" style="margin-block-end: 0;">Import held rows</button>
-    </form>
-</article>
-{% endif %}
+{{ held_review("/statements/bank/" ~ upload.id, recon) }}
 
 {# ── Statement Summary ─────────────────────────────────────────────── #}
 
@@ -285,7 +278,7 @@
 {# ── Imported Transactions ──────────────────────────────────────────── #}
 
 {% set imported = recon.missing|selectattr("imported")|list %}
-{% set unimported = recon.missing|rejectattr("imported")|list %}
+{% set unimported = recon.missing|rejectattr("imported")|rejectattr("held_unreconciled")|rejectattr("ignored")|list %}
 
 {% if imported %}
 <section style="margin-bottom: 2rem;">

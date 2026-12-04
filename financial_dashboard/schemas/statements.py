@@ -110,6 +110,42 @@ class StatementReparseRequest(BaseModel):
     import_unreconciled: bool = False
 
 
+class HeldRowDecision(BaseModel):
+    """One decision on one held statement row.
+
+    ``import`` creates the row. ``ignore`` marks it as not a real transaction.
+    ``unhold`` undoes an ignore.
+    """
+
+    key: Annotated[str, Field(min_length=1, max_length=64)]
+    action: Literal["import", "ignore", "unhold"]
+
+
+class HeldRowRead(BaseModel):
+    key: str
+    state: Literal["held", "ignored", "imported"]
+    date: str
+    amount: str
+    direction: str
+    narration: str | None
+    transaction_id: int | None
+
+
+class HeldRowsResponse(BaseModel):
+    """Review state of the new rows of one statement.
+
+    ``unreconciled`` is true when the parsed rows do not reconcile the
+    statement totals. ``held_count`` counts rows still to decide.
+    """
+
+    statement_id: int
+    kind: Literal["cc", "bank"]
+    unreconciled: bool
+    held_count: int
+    ignored_count: int
+    rows: Annotated[list[HeldRowRead], Field(max_length=5_000)]
+
+
 class CcStatementBatchResponse(BaseModel):
     items: Annotated[list[CcStatementRead], Field(max_length=100)]
     missing_ids: Annotated[list[int], Field(max_length=100)]

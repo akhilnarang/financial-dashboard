@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Statement #{{ upload.id }} - Ledger{% endblock %}
 {% block content %}
+{% from "partials/held_rows.html" import held_review %}
 
 {# ── Macros ─────────────────────────────────────────────────────────── #}
 
@@ -512,16 +513,7 @@
 
 {% elif recon %}
 
-{% set held_unreconciled = recon.missing|selectattr("held_unreconciled")|list %}
-{% if held_unreconciled %}
-<article class="card" style="margin-bottom: 1.5rem; border-left: 3px solid var(--clr-debit);">
-    <p><strong>This statement does not reconcile.</strong> {{ held_unreconciled|length }} new rows are held. Check them, then import them.</p>
-    {{ missing_table(held_unreconciled) }}
-    <form method="post" action="/statements/{{ upload.id }}/import-held" style="margin-top: 0.75rem;">
-        <button type="submit" style="margin-block-end: 0;">Import held rows</button>
-    </form>
-</article>
-{% endif %}
+{{ held_review("/statements/" ~ upload.id, recon) }}
 
 {# ── Statement Summary ─────────────────────────────────────────────── #}
 
@@ -821,7 +813,7 @@
 
 {% set txn_matched = recon.matched|selectattr("stmt_list", "equalto", "transactions")|list %}
 {% set txn_imported = recon.missing|selectattr("imported")|selectattr("stmt_list", "equalto", "transactions")|list %}
-{% set txn_unimported = recon.missing|rejectattr("imported")|rejectattr("held_unreconciled")|selectattr("stmt_list", "equalto", "transactions")|list %}
+{% set txn_unimported = recon.missing|rejectattr("imported")|rejectattr("held_unreconciled")|rejectattr("ignored")|selectattr("stmt_list", "equalto", "transactions")|list %}
 
 {% if person_groups %}
     {# ── Grouped by Person ────────────────────────────────────────── #}

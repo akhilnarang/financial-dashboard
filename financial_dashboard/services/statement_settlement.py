@@ -4,13 +4,11 @@ It asks users whether to merge the row into a stored purchase. It then updates t
 database records with the chosen action.
 """
 
-import hashlib
-import json
 import logging
 from decimal import Decimal, InvalidOperation
 from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
@@ -25,6 +23,10 @@ from financial_dashboard.services.receivables import move_receivable_links
 from financial_dashboard.services.reminders import (
     _latest_active_cycle,
     resync_tracked_cc_payment_state,
+)
+from financial_dashboard.services.statements.held_rows import (
+    lock_statement_upload,
+    row_digest,
 )
 from financial_dashboard.services.statements.cc import (
     parse_cc_amount,
@@ -77,24 +79,6 @@ class SettlementError(Exception):
     """Raised when an answer names no row it can act on."""
 
 
-def row_digest(entry: HeldRow) -> str:
-    """Returns a stable hash of key statement row fields.
-
-    Callbacks carry this value to detect changes to the row.
-    """
-    payload = json.dumps(
-        [
-            entry["date"],
-            entry["amount"],
-            entry["direction"],
-            entry["narration"] or "",
-            entry["card_number"] or "",
-            entry.get("person") or "",
-        ]
-    )
-    return hashlib.sha256(payload.encode()).hexdigest()[:12]
-
-
 def held_rows(recon: Reconciliation) -> list[HeldRow]:
     """Returns the recorded statement rows that still wait for an answer."""
     return [
@@ -115,22 +99,6 @@ def _find_row(recon: Reconciliation, stmt_idx: int, digest: str) -> HeldRow:
                 raise SettlementError("The statement row changed")
             return entry
     raise SettlementError("That row no longer awaits an answer")
-
-
-async def _lock_upload(session: AsyncSession, upload_id: int) -> StatementUpload | None:
-    """Locks the statement upload record for update.
-
-    This lock prevents concurrent tasks from modifying reconciliation data.
-    """
-    if session.get_bind().dialect.name == "sqlite":
-        await session.execute(text("BEGIN IMMEDIATE"))
-    return (
-        await session.scalars(
-            select(StatementUpload)
-            .where(StatementUpload.id == upload_id)
-            .with_for_update()
-        )
-    ).one_or_none()
 
 
 def _claimed(recon: Reconciliation) -> set[int]:
@@ -188,7 +156,7 @@ async def answer(
     changed or has an answer already.
     """
     async with session.begin():
-        upload = await _lock_upload(session, upload_id)
+        upload = await lock_statement_upload(session, StatementUpload, upload_id)
         if upload is None or not upload.reconciliation_data:
             raise SettlementError("That statement is gone")
 
