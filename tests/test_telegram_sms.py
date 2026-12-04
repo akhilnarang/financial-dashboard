@@ -250,7 +250,7 @@ async def test_cc_pay_pick_links_only_an_offered_card(
 ):
     session.add_all(
         [
-            Account(id=1, bank="samplebank", label="Card A", type="credit_card"),
+            Account(id=1, bank="SampleBank", label="Card A", type="credit_card"),
             Account(id=2, bank="otherbank", label="Card B", type="credit_card"),
             Account(id=3, bank="samplebank", label="Card C", type="credit_card"),
             Account(id=4, bank="samplebank", label="Savings", type="savings"),

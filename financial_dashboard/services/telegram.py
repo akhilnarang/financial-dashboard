@@ -1382,9 +1382,9 @@ async def _apply_cc_pay_pick(txn_id: int, account_id: int) -> str:
         ):
             return "not a card payment"
         account = await session.get(Account, account_id)
-        if account is None or (account.type, account.bank) != (
+        if account is None or (account.type, account.bank.strip().lower()) != (
             "credit_card",
-            txn.bank,
+            txn.bank.strip().lower(),
         ):
             return "that card was not offered"
         await relink_transaction(session, txn_id, account_id=account_id, card_id=None)

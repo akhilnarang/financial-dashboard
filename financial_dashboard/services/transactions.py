@@ -443,7 +443,7 @@ async def relink_transaction(
         account_obj = await session.get(Account, account_id)
         if account_obj is None:
             raise RelinkError("account_not_found", f"Account #{account_id} not found.")
-        if account_obj.bank != txn.bank:
+        if account_obj.bank.strip().lower() != txn.bank.strip().lower():
             raise RelinkError(
                 "bank_mismatch",
                 f"Account #{account_id} is bank {account_obj.bank!r}; "
