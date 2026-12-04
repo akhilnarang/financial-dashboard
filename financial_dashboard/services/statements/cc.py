@@ -60,7 +60,6 @@ from financial_dashboard.db import (
 )
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.core.dates import parse_date
 from financial_dashboard.core.uploads import safe_upload_filename, save_statement_pdf
 from financial_dashboard.core.masks import (
     mask_digits,
@@ -83,6 +82,11 @@ from financial_dashboard.services.categorization.self_transfer import (
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.txn_merge import _normalized_currency
+from financial_dashboard.services.statements.cycle import (
+    find_cycle_upload,
+    parse_cc_amount,
+    parse_cc_date,
+)
 from financial_dashboard.services.statements.contention import (
     candidate_evidence,
     contended_miss,
@@ -233,11 +237,6 @@ def parse_statement(pdf_path: Path, password: str | None = None, bank: str = "au
     return parse_cc_statement_pdf(pdf_path, password, bank=bank)
 
 
-def parse_cc_amount(amount_str: str) -> Decimal:
-    """Convert cc-parser amount string '25,000.00' to Decimal."""
-    return Decimal(amount_str.replace(",", ""))
-
-
 def format_cc_amount(amount: Decimal) -> str:
     """Render a ``Decimal`` in cc-parser's comma-grouped string shape.
 
@@ -251,14 +250,6 @@ def format_cc_amount(amount: Decimal) -> str:
         indistinguishable to downstream consumers.
     """
     return f"{amount:,.2f}"
-
-
-def parse_cc_date(date_str: str) -> date_type:
-    """Convert cc-parser date 'DD/MM/YYYY' to date object."""
-    parsed = parse_date(date_str, dayfirst=True)
-    if parsed is None:
-        raise ValueError(f"Could not parse CC statement date: {date_str!r}")
-    return parsed
 
 
 def last4_from_card(card_str: str | None) -> str | None:
@@ -2380,53 +2371,6 @@ def _parse_pdf_bytes_sync(
         return parse_statement(tmp_path, password, bank=bank)
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-async def find_cycle_upload(
-    session: AsyncSession,
-    account_id: int,
-    due_date: str | None,
-    *,
-    exclude_id: int | None = None,
-) -> StatementUpload | None:
-    """Find the statement row that already holds a billing cycle.
-
-    A cycle is one account and one due date. The dates are compared as
-    dates, so "05/05/2026" and "5/5/2026" are one cycle. Only a real date
-    identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on every zero-due
-    statement, so that text identifies no cycle. Call this in the
-    transaction that writes the row. A check after the flush of a new row
-    holds the write lock, so two ingests of one statement cannot both pass.
-
-    Args:
-        session: The session that writes the new row.
-        account_id: The card account.
-        due_date: The parsed due date text.
-        exclude_id: The new row itself, when it is already flushed.
-
-    Returns:
-        The oldest other row with the same due date, or None.
-    """
-    if not due_date:
-        return None
-    try:
-        due = parse_cc_date(due_date)
-    except ValueError, OverflowError:
-        return None
-    query = (
-        select(StatementUpload)
-        .where(StatementUpload.account_id == account_id)
-        .order_by(StatementUpload.id)
-    )
-    if exclude_id is not None:
-        query = query.where(StatementUpload.id != exclude_id)
-    for upload in (await session.execute(query)).scalars():
-        try:
-            if upload.due_date and parse_cc_date(upload.due_date) == due:
-                return upload
-        except ValueError, OverflowError:
-            continue
-    return None
 
 
 async def _find_account(bank: str, parsed) -> Account | None:

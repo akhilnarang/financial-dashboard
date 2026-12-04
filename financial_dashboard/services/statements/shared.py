@@ -4,10 +4,8 @@ import asyncio
 import logging
 from datetime import timedelta
 from pathlib import Path
-from typing import NamedTuple
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
 from financial_dashboard.core.uploads import unlink_statement_pdf
@@ -35,26 +33,21 @@ from financial_dashboard.services.statement_settlement import (
 )
 from financial_dashboard.services.statements.cc import (
     enrich_matched_transactions,
-    find_cycle_upload,
     import_missing_cc_txns,
     load_account_card_masks,
     parse_statement,
     reconcile_statement,
     reconciliation_to_json,
 )
-from financial_dashboard.services.statements.cycle import apply_statement_facts
+from financial_dashboard.services.statements.cycle import (
+    apply_statement_facts,
+    hand_to_cycle_holder,
+)
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 
 logger = logging.getLogger(__name__)
 
 STMT_RECONCILE_DATE_BUFFER_DAYS = 7
-
-
-class CycleRow(NamedTuple):
-    """The statement row that takes a parse, and a PDF path it dropped."""
-
-    upload: StatementUpload
-    replaced_path: str | None
 
 
 def decrypt_statement_password(account: Account | None) -> str | None:
@@ -76,41 +69,6 @@ def decrypt_statement_password(account: Account | None) -> str | None:
             "Could not decrypt statement password for account %d", account.id
         )
         return None
-
-
-async def _hand_to_cycle_holder(
-    session: AsyncSession, upload: StatementUpload, due_date: str | None
-) -> CycleRow:
-    """Give a first parse of an upload to the row that already holds its cycle.
-
-    An upload with no due date yet, such as a password-locked one, can be a
-    re-send of a cycle that another row holds. That row takes this PDF and
-    this upload is deleted, so one cycle keeps one row.
-
-    Args:
-        session: The session that writes the parse.
-        upload: The upload that was parsed.
-        due_date: The parsed due date text.
-
-    Returns:
-        The row to write the parse to, and the PDF path it no longer uses.
-    """
-    if (
-        upload.due_date is not None
-        or (
-            holder := await find_cycle_upload(
-                session, upload.account_id, due_date, exclude_id=upload.id
-            )
-        )
-        is None
-    ):
-        return CycleRow(upload, None)
-    replaced_path = holder.file_path
-    holder.filename = upload.filename
-    holder.file_path = upload.file_path
-    holder.source_kind = "pdf"
-    await session.delete(upload)
-    return CycleRow(holder, replaced_path)
 
 
 async def retry_cc_statement_upload(
@@ -196,7 +154,7 @@ async def retry_cc_statement_upload(
             # first transaction and this one. Bail; nothing safe to
             # reconcile against.
             return None
-        upload, replaced_path = await _hand_to_cycle_holder(
+        upload, replaced_path = await hand_to_cycle_holder(
             session, upload, parsed.due_date
         )
         upload.status = "parsed"

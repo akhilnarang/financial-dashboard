@@ -1,9 +1,34 @@
 """Rules for one CC statement cycle: its parsed facts and its single row."""
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from financial_dashboard.core.dates import parse_date
 from financial_dashboard.db import StatementUpload
-from financial_dashboard.services.statements.cc import parse_cc_amount
+
+
+class CycleRow(NamedTuple):
+    """The statement row that takes a parse, and a PDF path it dropped."""
+
+    upload: StatementUpload
+    replaced_path: str | None
+
+
+def parse_cc_amount(amount_str: str) -> Decimal:
+    """Convert cc-parser amount string '25,000.00' to Decimal."""
+    return Decimal(amount_str.replace(",", ""))
+
+
+def parse_cc_date(date_str: str) -> date:
+    """Convert cc-parser date 'DD/MM/YYYY' to date object."""
+    parsed = parse_date(date_str, dayfirst=True)
+    if parsed is None:
+        raise ValueError(f"Could not parse CC statement date: {date_str!r}")
+    return parsed
 
 
 def _total_value(text: str | None) -> Decimal | str | None:
@@ -42,3 +67,85 @@ def apply_statement_facts(
         upload.payment_paid_at = None
         upload.payment_sent_offsets = "[]"
         upload.payment_last_reminded_at = None
+
+
+async def find_cycle_upload(
+    session: AsyncSession,
+    account_id: int,
+    due_date: str | None,
+    *,
+    exclude_id: int | None = None,
+) -> StatementUpload | None:
+    """Find the statement row that already holds a billing cycle.
+
+    A cycle is one account and one due date. The dates are compared as
+    dates, so "05/05/2026" and "5/5/2026" are one cycle. Only a real date
+    identifies a cycle. SBI prints "NO PAYMENT REQUIRED" on every zero-due
+    statement, so that text identifies no cycle. Call this in the
+    transaction that writes the row. A check after the flush of a new row
+    holds the write lock, so two ingests of one statement cannot both pass.
+
+    Args:
+        session: The session that writes the new row.
+        account_id: The card account.
+        due_date: The parsed due date text.
+        exclude_id: The new row itself, when it is already flushed.
+
+    Returns:
+        The oldest other row with the same due date, or None.
+    """
+    if not due_date:
+        return None
+    try:
+        due = parse_cc_date(due_date)
+    except ValueError, OverflowError:
+        return None
+    query = (
+        select(StatementUpload)
+        .where(StatementUpload.account_id == account_id)
+        .order_by(StatementUpload.id)
+    )
+    if exclude_id is not None:
+        query = query.where(StatementUpload.id != exclude_id)
+    for upload in (await session.execute(query)).scalars():
+        try:
+            if upload.due_date and parse_cc_date(upload.due_date) == due:
+                return upload
+        except ValueError, OverflowError:
+            continue
+    return None
+
+
+async def hand_to_cycle_holder(
+    session: AsyncSession, upload: StatementUpload, due_date: str | None
+) -> CycleRow:
+    """Give a first parse of an upload to the row that already holds its cycle.
+
+    An upload with no due date yet, such as a password-locked one, can be a
+    re-send of a cycle that another row holds. That row takes this PDF and
+    this upload is deleted, so one cycle keeps one row.
+
+    Args:
+        session: The session that writes the parse.
+        upload: The upload that was parsed.
+        due_date: The parsed due date text.
+
+    Returns:
+        The row to write the parse to, and the PDF path it no longer uses.
+    """
+    if (
+        upload.due_date is not None
+        or (
+            holder := await find_cycle_upload(
+                session, upload.account_id, due_date, exclude_id=upload.id
+            )
+        )
+        is None
+    ):
+        return CycleRow(upload, None)
+    replaced_path = holder.file_path
+    holder.filename = upload.filename
+    holder.file_path = upload.file_path
+    holder.source_kind = "pdf"
+    await session.delete(upload)
+    return CycleRow(holder, replaced_path)
