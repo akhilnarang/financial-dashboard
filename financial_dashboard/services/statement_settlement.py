@@ -51,6 +51,7 @@ class HeldRow(TypedDict):
     amount: str
     direction: str
     narration: str | None
+    counterparty: NotRequired[str | None]
     card_number: str | None
     person: NotRequired[str | None]
     imported: bool
@@ -140,8 +141,8 @@ def _merge(
     except ValueError, InvalidOperation:
         raise SettlementError("The statement row is unreadable") from None
 
-    if entry["narration"]:
-        target.counterparty = entry["narration"]
+    if name := entry.get("counterparty") or entry["narration"]:
+        target.counterparty = name
     if holder:
         target.card_holder = holder
     target.statement_upload_id = upload_id

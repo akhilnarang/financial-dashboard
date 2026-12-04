@@ -205,7 +205,7 @@ async def test_a_fold_states_what_the_statement_states(maker):
     Without this merge, stored records retain outdated amounts, dates, and merchant
     descriptions. An add-on number takes the label of the account's card.
     """
-    addon = _row(person="ADDON 0000")
+    addon = _row(person="ADDON 0000") | {"counterparty": "SAMPLE FUEL STATION"}
     upload_id = await _seed(maker, recon=_recon([addon]))
     async with maker() as session:
         session.add(
@@ -346,7 +346,13 @@ async def test_a_fold_states_what_the_statement_states(maker):
         row.transaction_date,
         row.counterparty,
         row.card_holder,
-    ) == (1, Decimal("2529.00"), datetime.date(2026, 4, 7), NARRATION, "Sample Person")
+    ) == (
+        1,
+        Decimal("2529.00"),
+        datetime.date(2026, 4, 7),
+        "SAMPLE FUEL STATION",
+        "Sample Person",
+    )
     # SQLite can reuse id 2. A reply to the old message must reach the survivor.
     async with maker() as session:
         context = await session.scalar(select(TelegramMessageContext))

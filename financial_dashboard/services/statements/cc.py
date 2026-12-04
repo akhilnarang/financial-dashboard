@@ -168,6 +168,7 @@ _LINE_KEYS = (
     "amount",
     "direction",
     "narration",
+    "counterparty",
     "card_number",
     "person",
 )
@@ -1201,6 +1202,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1244,6 +1246,7 @@ def reconcile_statement(
                         "amount": txn.amount,
                         "direction": direction,
                         "narration": txn.narration,
+                        "counterparty": txn.counterparty,
                         "card_number": txn.card_number,
                         "person": txn.person,
                         "db_txn_id": db_txn.id,
@@ -1279,6 +1282,7 @@ def reconcile_statement(
                     "amount": txn.amount,
                     "direction": direction,
                     "narration": txn.narration,
+                    "counterparty": txn.counterparty,
                     "card_number": txn.card_number,
                     "person": txn.person,
                     "imported": False,
@@ -1372,6 +1376,7 @@ def reconcile_statement(
                 "amount": entry["amount"],
                 "direction": entry["direction"],
                 "narration": entry["narration"],
+                "counterparty": entry["counterparty"],
                 "card_number": entry["card_number"],
                 "person": entry["person"],
                 "imported": False,
@@ -1582,6 +1587,33 @@ def takes_narration(txn: Transaction, narration: str) -> bool:
     )
 
 
+def statement_name(txn: Transaction, entry: dict) -> str | None:
+    """Return the name that a matched statement line gives the row.
+
+    The name is the parsed counterparty, else the narration. The row takes it
+    when ``takes_narration`` accepts the name. The row also takes it when
+    ``takes_narration`` accepts the narration: a row from an older parser can
+    hold a cut form of the narration with its rail prefix, such as
+    "Upi-sample Sto" for "UPI-SAMPLE STORE".
+
+    Args:
+        txn: The matched row.
+        entry: The statement line from the reconciliation.
+
+    Returns:
+        The name to write, or None when the row keeps its counterparty.
+    """
+    narration = (entry.get("narration") or "").strip()
+    name = (entry.get("counterparty") or "").strip() or narration
+    if txn.counterparty == name:
+        return None
+    if takes_narration(txn, name) or (
+        name != narration and takes_narration(txn, narration)
+    ):
+        return name
+    return None
+
+
 async def enrich_matched_transactions(recon: dict) -> int:
     """Update matched DB transactions from their statement lines.
 
@@ -1624,9 +1656,8 @@ async def enrich_matched_transactions(recon: dict) -> int:
             was_paid_in_full = await payment_state(session, [txn.id])
             if converted := _take_statement_rupees(txn, entry):
                 await sync_statuses(session, was_paid_in_full)
-            narration = (entry.get("narration") or "").strip()
-            if named := takes_narration(txn, narration):
-                txn.counterparty = narration
+            if named := (name := statement_name(txn, entry)) is not None:
+                txn.counterparty = name
                 txn.counterparty_source = "bank"
             holder = await statement_card_holder(
                 session, txn.account_id, entry.get("person")
@@ -1752,7 +1783,7 @@ async def _recorded_by_a_statement(
             Decimal(str(txn.amount)),
             txn.transaction_date,
             txn.direction,
-            _normalize_narration(txn.counterparty),
+            _normalize_narration(txn.raw_description or txn.counterparty),
         )
         by_key.setdefault(key, []).append(txn)
     return by_key
@@ -1852,7 +1883,7 @@ async def import_cc_row(
         amount=amount,
         currency="INR",
         transaction_date=txn_date,
-        counterparty=entry.get("narration"),
+        counterparty=entry.get("counterparty") or entry.get("narration"),
         card_mask=await resolve_cc_card_mask(
             session, account, entry.get("card_number")
         ),
@@ -2179,11 +2210,14 @@ async def process_cc_statement_email_summary(
             function returns). See comment in ``parse_email_by_kind``.
 
     Returns:
-        ``{"statement_upload_id": int, "summary_only": True}`` on success, or
-        ``None`` when the summary was refused. Refusal happens for any of:
-        missing ``total_amount_due``/``due_date`` on the parsed summary, no
-        active credit_card ``Account`` for ``bank``, or an ambiguous match
-        across multiple accounts. Each refusal is logged at INFO or WARNING.
+        ``{"statement_upload_id": int, "summary_only": True}`` on success.
+        ``{"statement_upload_id": None, "summary_only": True}`` for a summary
+        with nothing due and no due date: the email is done, and no row is
+        stored. ``None`` when the summary was refused. Refusal happens for
+        any of: missing ``total_amount_due``/``due_date`` on the parsed
+        summary, no active credit_card ``Account`` for ``bank``, or an
+        ambiguous match across multiple accounts. Each refusal is logged at
+        INFO or WARNING.
     """
     summary = parsed_email.statement
     if summary is None:
@@ -2195,7 +2229,15 @@ async def process_cc_statement_email_summary(
     # parsers that only extract subsets), but persisting a summary row
     # without ``total_amount_due`` + ``due_date`` would create a phantom
     # entry that the dashboard/reminder pipeline can't act on and that
-    # the user can't fix via reprocess.
+    # the user can't fix via reprocess. A zero-due summary has no due date
+    # and nothing to pay or track, so the email is done without a row.
+    if (
+        summary.total_amount_due is not None
+        and summary.total_amount_due.amount == 0
+        and summary.due_date is None
+    ):
+        logger.info("statement summary for bank=%s has nothing due", bank)
+        return {"statement_upload_id": None, "summary_only": True}
     if summary.total_amount_due is None or summary.due_date is None:
         logger.info(
             "incomplete statement summary for bank=%s "
