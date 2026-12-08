@@ -225,6 +225,16 @@ async def _label_addon_card_holders(conn: AsyncConnection) -> None:
 
 
 async def init_db(engine: AsyncEngine) -> None:
+    """Bring the database to the current schema and load the startup caches.
+
+    The function creates the missing tables. Then it adds the columns, indexes and data
+    fixes that older databases lack. Each step first checks if it is necessary, so a
+    repeated start changes nothing. Last, it loads the settings, the merchant rules and
+    the user categories into memory.
+
+    Args:
+        engine: The engine of the database to prepare.
+    """
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

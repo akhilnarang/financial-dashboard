@@ -31,7 +31,20 @@ def build_manifest(
     ``coverage`` is the set of scenario-branch ids the generator exercised (see
     :mod:`scripts.synth.coverage`). It is recorded grouped-by-concern so a
     reader can see which shapes the corpus covers, and policed by
-    :func:`verify_manifest` against the required set."""
+    :func:`verify_manifest` against the required set.
+
+    Args:
+        scenario_counts: The expected row count per table.
+        invariants: The facts about the scenario that a reader can check.
+        seed: The seed of the scenario.
+        as_of: The reference date of the scenario.
+        profile: The size profile of the scenario.
+        coverage: The IDs of the scenario branches that the generator exercised. None
+            leaves the coverage block out.
+
+    Returns:
+        The manifest, ready to write as JSON.
+    """
     manifest = {
         "schema_version": C.SCHEMA_VERSION,
         "generator_version": C.GENERATOR_VERSION,
@@ -52,10 +65,26 @@ def build_manifest(
 
 
 def manifest_filename() -> str:
+    """Give the file name of the manifest in a profile directory.
+
+    Returns:
+        The file name.
+    """
     return "manifest.json"
 
 
 def write_manifest(manifest: dict, out_dir: Path) -> Path:
+    """Write the manifest as sorted, indented JSON.
+
+    The function creates the directory when it does not exist.
+
+    Args:
+        manifest: The manifest from ``build_manifest``.
+        out_dir: The profile directory.
+
+    Returns:
+        The path of the written file.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / manifest_filename()
     with path.open("w", encoding="utf-8") as f:
@@ -65,6 +94,14 @@ def write_manifest(manifest: dict, out_dir: Path) -> Path:
 
 
 def read_manifest(out_dir: Path) -> dict:
+    """Read the manifest of a profile directory.
+
+    Args:
+        out_dir: The profile directory.
+
+    Returns:
+        The manifest. The function raises an error when the file does not exist.
+    """
     path = out_dir / manifest_filename()
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
@@ -76,7 +113,12 @@ def verify_manifest(
     db_counts: dict[str, int] | None = None,
 ) -> None:
     """Check the manifest versions and (optional) DB counts against the
-    manifest on disk. Raise :class:`TamperError` on any divergence."""
+    manifest on disk. Raise :class:`TamperError` on any divergence.
+
+    Args:
+        out_dir: The profile directory.
+        db_counts: The row count per table in the database. None skips the count check.
+    """
     out_dir = Path(out_dir)
     manifest = read_manifest(out_dir)
 

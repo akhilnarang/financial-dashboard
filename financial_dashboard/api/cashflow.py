@@ -35,6 +35,14 @@ async def get_summary(
     describes a concrete range and echoes back the one it actually used. The
     range it echoes is authoritative — a caller that typed a bad bound should
     read its range from the response, not from what it sent.
+
+    Args:
+        date_from: The first day of the range, as ``YYYY-MM-DD``.
+        date_to: The last day of the range, as ``YYYY-MM-DD``.
+        session: The database session of the request.
+
+    Returns:
+        The cashflow figures and the range that they cover.
     """
     start, end = resolve_range(date_from, date_to)
     return await cashflow_summary(session, start, end)
@@ -50,6 +58,14 @@ async def get_bridge(
 
     The bounds resolve as for ``/cashflow/summary``. The flow terms are the
     summary's figures for the same range.
+
+    Args:
+        date_from: The first day of the range, as ``YYYY-MM-DD``.
+        date_to: The last day of the range, as ``YYYY-MM-DD``.
+        session: The database session of the request.
+
+    Returns:
+        The opening balance, the flow terms and the closing balance.
     """
     start, end = resolve_range(date_from, date_to)
     return await cash_bridge(session, await cashflow_summary(session, start, end))
@@ -68,6 +84,13 @@ async def get_trend(
 
     ``months`` is clamped to 1..``MAX_TREND_MONTHS`` rather than rejected, so an
     out-of-range widget value still renders a chart instead of a 422.
+
+    Args:
+        months: The number of months in the window.
+        session: The database session of the request.
+
+    Returns:
+        One point per month, oldest first.
     """
     months = max(1, min(months, MAX_TREND_MONTHS))
     return await cashflow_trend(session, months)
