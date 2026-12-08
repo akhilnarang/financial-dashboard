@@ -24,21 +24,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy import text as sql_text
 
 from financial_dashboard.db.enums import PaymentStatus
+from financial_dashboard.db.timestamps import as_utc as as_utc, utc_now as utc_now
 
 
 class Base(DeclarativeBase):
     pass
-
-
-def utc_now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.UTC)
-
-
-def as_utc(value: datetime.datetime) -> datetime.datetime:
-    """Restore UTC awareness lost by SQLite's timezone-naive DateTime adapter."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=datetime.UTC)
-    return value.astimezone(datetime.UTC)
 
 
 class EmailSource(Base):
