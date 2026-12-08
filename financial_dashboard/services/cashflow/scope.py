@@ -72,5 +72,11 @@ def scope_predicate(scope: Scope | None) -> ColumnElement[bool] | None:
     ``None`` — no scope asked for — returns ``None`` rather than a
     true-for-everything clause, so a caller can tell "every account" apart from
     "one of the three scopes" and leave its query untouched.
+
+    Args:
+        scope: The account scope, or None for all accounts.
+
+    Returns:
+        The SQL expression of the scope, or None when no scope is given.
     """
     return None if scope is None else SCOPE_PREDICATES[scope]

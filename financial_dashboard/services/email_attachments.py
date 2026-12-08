@@ -39,6 +39,13 @@ async def lock_email_for_attachment(
     with row-lock support serialize on ``SELECT ... FOR UPDATE``. SQLite ignores
     that clause, so it instead takes a reserved write lock before reading the
     email and its current attachments.
+
+    Args:
+        session: The database session, at the start of a transaction.
+        email_id: The id of the email to lock.
+
+    Returns:
+        The locked email row, or None when it does not exist.
     """
     if session.get_bind().dialect.name == "sqlite":
         await session.execute(text("BEGIN IMMEDIATE"))
@@ -64,6 +71,12 @@ async def claim_transaction_source_slot(
     A different owner already visible to the matcher is preserved for historical
     same-channel deduplication; if an apparently open slot loses the atomic
     claim, the helper raises before any enrichment is applied.
+
+    Args:
+        session: The database session.
+        transaction: The transaction whose slot is claimed.
+        channel: The source channel, which selects the SMS slot or the email slot.
+        source_id: The id of the source row. None means there is nothing to claim.
     """
     if source_id is None:
         return

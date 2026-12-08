@@ -189,7 +189,11 @@ class TransactionMergePair(BaseModel):
 
     @model_validator(mode="after")
     def require_override_reason(self) -> Self:
-        """Refuse an override that gives no reason."""
+        """Refuse an override that gives no reason.
+
+        Returns:
+            The validated pair.
+        """
         if self.override and not self.reason:
             raise ValueError("an override needs a reason")
         return self
@@ -280,7 +284,11 @@ class TransactionApplyChange(BaseModel):
 
     @model_validator(mode="after")
     def require_a_field(self) -> Self:
-        """Refuse a change that sets no field, or sets a non-note field to null."""
+        """Refuse a change that sets no field, or sets a non-note field to null.
+
+        Returns:
+            The validated change.
+        """
         fields = self.model_fields_set - {"id"}
         if not fields:
             raise ValueError("a change must set at least one field")
@@ -299,7 +307,11 @@ class TransactionApplyRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_unique_ids(self) -> Self:
-        """Refuse a request that names one row twice."""
+        """Refuse a request that names one row twice.
+
+        Returns:
+            The validated request.
+        """
         ids = [change.id for change in self.changes]
         if len(ids) != len(set(ids)):
             raise ValueError("ids must be unique")

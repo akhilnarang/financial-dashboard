@@ -47,6 +47,20 @@ _MAX_NOTIFY_ATTEMPTS = 5
 _DETAILS_PREVIEW_CHARS = 300
 
 
+class ImportKey(NamedTuple):
+    """The statement upload that created a row, by its dashboard page path."""
+
+    path: str
+    upload_id: int
+
+
+class PromptBatch(NamedTuple):
+    """Rows to prompt one by one, and the imports that went over the cap."""
+
+    prompt: list[Transaction]
+    overflow: list[ImportKey]
+
+
 def _needs_llm(txn: Transaction) -> bool:
     """Whether a row is still eligible for the LLM pass at write time.
 
@@ -64,7 +78,14 @@ def _needs_llm(txn: Transaction) -> bool:
 async def run_rule_sweep(*, batch_limit: int = 500) -> int:
     """Run the rule pass over never-evaluated rows. Returns the number of rows
     PROCESSED (each becomes 'rule' or 'pending_llm'), so a backfill loop can
-    terminate when the never-touched set is empty (0 processed)."""
+    terminate when the never-touched set is empty (0 processed).
+
+    Args:
+        batch_limit: The maximum number of rows to process in one call.
+
+    Returns:
+        The number of rows processed.
+    """
     async with async_session() as session:
         await load_user_buckets(session)
         stmt = select_needs_work_stmt(llm=False, limit=batch_limit)
@@ -80,6 +101,12 @@ async def run_llm_sweep(*, batch_limit: int = 100) -> int:
 
     Returns the number categorized this batch, so a backfill loop stops at 0.
     No-op (0) when LLM categorization is disabled or no provider is configured.
+
+    Args:
+        batch_limit: The maximum number of rows to process in one call.
+
+    Returns:
+        The number of rows categorized.
     """
     if (
         not get_setting_bool("categorization.enabled", False)
@@ -125,20 +152,6 @@ async def run_llm_sweep(*, batch_limit: int = 100) -> int:
                 break
             await asyncio.sleep(1.0)
     return count
-
-
-class ImportKey(NamedTuple):
-    """The statement upload that created a row, by its dashboard page path."""
-
-    path: str
-    upload_id: int
-
-
-class PromptBatch(NamedTuple):
-    """Rows to prompt one by one, and the imports that went over the cap."""
-
-    prompt: list[Transaction]
-    overflow: list[ImportKey]
 
 
 def _import_key(txn: Transaction) -> ImportKey | None:
@@ -457,6 +470,9 @@ async def run_review_notify() -> int:
     so a transient send failure never strands it. One statement import sends at
     most ``telegram.bulk_threshold`` prompts and one summary line for the rest.
     Returns the number of prompts sent; no-op (0) when Telegram isn't configured.
+
+    Returns:
+        The number of prompts sent.
     """
     from financial_dashboard.services import telegram
 

@@ -48,6 +48,22 @@ async def claim_interaction(
 
     Telegram normally supplies an update id.  Deterministic internal callers
     may omit it; those callers cannot use this helper for idempotency.
+
+    Args:
+        session: The database session. The function flushes but does not commit.
+        telegram_update_id: The Telegram update id that makes the insert idempotent.
+            None always inserts a new row.
+        chat_id: The chat that sent the message.
+        message_id: The id of the inbound message, or None.
+        reply_to_message_id: The id of the message that the user replied to, or None.
+        trigger: The kind of entry point, such as a command, a reply or a button.
+        user_text: The text of the user, or None.
+        inbound_payload_json: Extra inbound data as JSON, such as an attachment
+            description.
+
+    Returns:
+        The interaction row and a flag. The flag is True when this call
+        inserted the row and False when an earlier call did.
     """
     if telegram_update_id is None:
         row = AuditInteraction(
@@ -106,6 +122,16 @@ async def claim_processing(
 
     A turn that used all its attempts is marked failed instead. The caller must
     commit when the claim returns no row.
+
+    Args:
+        session: The database session.
+        interaction_id: The id of the interaction to claim.
+        lease: How long the claim stays valid without a renewal.
+
+    Returns:
+        The claimed interaction and the worker token that fences later writes.
+        The interaction is None when another worker holds a live lease or the
+        turn has no attempts left.
     """
     token = secrets.token_urlsafe(24)
     now = utc_now()
@@ -173,7 +199,18 @@ async def renew_processing_lease(
     *,
     lease: datetime.timedelta = PROCESSING_LEASE,
 ) -> bool:
-    """Extend a processing lease only while the same worker still owns it."""
+    """Extend a processing lease only while the same worker still owns it.
+
+    Args:
+        session: The database session. The caller commits.
+        interaction_id: The id of the interaction in processing.
+        worker_token: The token that the claim returned.
+        lease: How long the lease stays valid from now.
+
+    Returns:
+        True when the lease is extended. False when the worker no longer owns
+        the interaction.
+    """
     result = cast(
         CursorResult,
         await session.execute(
@@ -211,7 +248,32 @@ async def finalize_interaction(
     output_tokens: int | None = None,
     latency_ms: int | None = None,
 ) -> bool:
-    """Fenced final write; a stolen lease cannot commit stale work."""
+    """Fenced final write; a stolen lease cannot commit stale work.
+
+    Args:
+        session: The database session. The caller commits.
+        interaction_id: The id of the interaction to finish.
+        worker_token: The token that the claim returned.
+        status: The new status of the interaction.
+        outcome: The outcome of the turn.
+        assistant_text: The reply text.
+        model_input_json: The prompts sent to the model, as JSON.
+        model_output_json: The outputs of the model, as JSON.
+        model_explanation: The explanation that the model gave.
+        provider: The name of the model provider.
+        model: The name of the model.
+        prompt_version: The version of the prompt.
+        output_mode: The structured-output mode that the provider used.
+        error_code: A short code for a failure.
+        error_detail: The detail of a failure.
+        input_tokens: The number of input tokens.
+        output_tokens: The number of output tokens.
+        latency_ms: The model latency in milliseconds.
+
+    Returns:
+        True when the row is written. False when the worker lost its lease, in
+        which case nothing changes.
+    """
     result = cast(
         CursorResult,
         await session.execute(
@@ -249,7 +311,17 @@ async def finalize_interaction(
 async def mark_authorization_changed(
     session: AsyncSession, interaction_id: int
 ) -> bool:
-    """Apply the plan's pre/post-output authorization state transitions."""
+    """Apply the plan's pre/post-output authorization state transitions.
+
+    Args:
+        session: The database session. The caller commits.
+        interaction_id: The id of the interaction whose chat lost its authorization.
+
+    Returns:
+        True when the interaction is stopped. A turn with no output fails. A
+        turn with output not yet delivered has its deliveries cancelled. False
+        when the interaction is already final.
+    """
     result = cast(
         CursorResult,
         await session.execute(

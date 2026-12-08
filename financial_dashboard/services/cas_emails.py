@@ -47,6 +47,10 @@ async def ensure_cas_fetch_rules(session: AsyncSession) -> None:
 
     Called inside poll_all() before the enabled-rules query. Never deletes
     rules — only toggles `enabled` — so audit history is preserved.
+
+    Args:
+        session: The database session. The function flushes its changes but does not
+            commit.
     """
     auto_rules = (
         (
@@ -145,6 +149,17 @@ async def process_cas_email(
 
     Returns a ``CasEmailProcessResult`` NamedTuple of (upload_result,
     error_message); positional unpacking is still supported.
+
+    Args:
+        session: The database session. The caller commits or rolls back.
+        raw_bytes: The raw email message.
+        source_id: The id of the email source, used in the saved file name.
+        log_ref: A short reference to the email for log lines.
+
+    Returns:
+        The upload result and no error on success. No result and an error
+        message when the PAN is not set, the email has no PDF, or the ingest
+        fails. Only the first PDF of the email is ingested.
     """
     from financial_dashboard.services.statements.cc import extract_pdf_from_email
 
@@ -187,6 +202,13 @@ async def process_cas_email(
 async def link_cas_upload_email(
     session: AsyncSession, cas_upload_id: int, email_id: int
 ) -> None:
+    """Record which email delivered a CAS upload.
+
+    Args:
+        session: The database session. The caller commits.
+        cas_upload_id: The id of the CAS upload. An unknown id is ignored.
+        email_id: The id of the email row.
+    """
     upload = await session.get(CasUpload, cas_upload_id)
     if upload is not None:
         upload.email_id = email_id

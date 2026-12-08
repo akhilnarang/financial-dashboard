@@ -54,7 +54,29 @@ async def emails_list(
     date_to: datetime.date | None = None,
     query: Annotated[str | None, Query(alias="q", min_length=1, max_length=128)] = None,
 ) -> email_schemas.EmailListResponse:
-    """List a bounded page of email metadata without raw message bodies."""
+    """List a bounded page of email metadata without raw message bodies.
+
+    Args:
+        session: The database session of the request.
+        limit: The maximum number of rows in the page.
+        offset: The number of rows to skip before the page starts.
+        email_id: Keep only the email with this ID.
+        source_id: Keep only the emails of this email source.
+        rule_id: Keep only the emails that this fetch rule matched.
+        provider: Keep only the emails of this mail provider.
+        status: Keep only the emails with this processing status.
+        bank: Keep only the emails of this bank.
+        email_kind: Keep only the emails of this kind, such as transaction or statement.
+        transaction_id: Keep only the email that is linked to this transaction.
+        parser_type: Keep only the emails whose transaction has this parser type.
+        direction: Keep only the emails whose transaction has this direction.
+        date_from: The first day of the received-date range.
+        date_to: The last day of the received-date range.
+        query: Text to find in the sender or the subject. The match ignores case.
+
+    Returns:
+        One page of email summaries.
+    """
     date_bounds = inclusive_datetime_bounds(date_from, date_to)
 
     return await list_emails(
@@ -82,7 +104,15 @@ async def emails_batch(
     payload: email_schemas.EmailBatchRequest,
     session: AsyncSessionDep,
 ) -> email_schemas.EmailBatchResponse:
-    """Return email summaries for an ordered, explicit set of IDs."""
+    """Return email summaries for an ordered, explicit set of IDs.
+
+    Args:
+        payload: The IDs of the emails to load.
+        session: The database session of the request.
+
+    Returns:
+        The summaries of the requested emails.
+    """
     return await get_emails_by_ids(session, payload.ids)
 
 
@@ -92,7 +122,16 @@ async def email_raw(
     response: Response,
     session: AsyncSessionDep,
 ) -> email_schemas.EmailRawResponse:
-    """Load one bounded raw email body without allowing response caching."""
+    """Load one bounded raw email body without allowing response caching.
+
+    Args:
+        email_id: The ID of the email.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The raw body of the email.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         return await get_email_raw(session, email_id)
@@ -106,7 +145,16 @@ async def email_detail(
     response: Response,
     session: AsyncSessionDep,
 ) -> email_schemas.EmailDetailResponse:
-    """Return one email's bounded metadata and linked provenance."""
+    """Return one email's bounded metadata and linked provenance.
+
+    Args:
+        email_id: The ID of the email.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The email. The route answers 404 when the email does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     if email := await get_email_detail(session, email_id):
         return email
@@ -120,7 +168,16 @@ async def email_parse_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> email_schemas.EmailParsePreviewResponse:
-    """Refetch and parse one stored email without database or notification writes."""
+    """Refetch and parse one stored email without database or notification writes.
+
+    Args:
+        email_id: The ID of the email.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The result of the parse. The route answers 404 when the email does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         if preview := await preview_email_parse(session, email_id):
@@ -142,6 +199,15 @@ async def email_reparse(
 
     ``refresh_from_email=true`` writes the email's parse over the row that
     the email owns, even when a statement or a manual edit touched it.
+
+    Args:
+        email_id: The ID of the email.
+        session: The database session of the request.
+        force_new: Create a new transaction instead of a merge into a matching one.
+        refresh_from_email: Write the parse over the transaction that the email owns.
+
+    Returns:
+        The outcome of the reparse.
     """
     return await reparse_email_service(
         email_id, force_new, session, refresh_from_email=refresh_from_email
@@ -154,7 +220,16 @@ async def resolve_duplicate(
     payload: DuplicateResolutionRequest,
     session: AsyncSessionDep,
 ) -> DuplicateResolutionResponse:
-    """Preview or apply explicit enrichment of a deferred duplicate email."""
+    """Preview or apply explicit enrichment of a deferred duplicate email.
+
+    Args:
+        email_id: The ID of the deferred duplicate email.
+        payload: The target transaction and the choice to preview or to apply.
+        session: The database session of the request.
+
+    Returns:
+        The preview or the applied result.
+    """
     try:
         return await resolve_email_duplicate(session, email_id, payload)
     except DuplicateResolutionError as exc:

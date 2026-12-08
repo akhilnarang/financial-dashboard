@@ -80,6 +80,62 @@ class TimeWindow(NamedTuple):
     hi: datetime
 
 
+class MatchDecision(NamedTuple):
+    action: MatchAction
+    # Only set when action == "match".
+    transaction: Transaction | None = None
+    kind: MatchKind | None = None
+    deferral_reason: DeferralReason | None = None
+    resolution_candidate_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class EnrichmentDiff:
+    """What changed when a second source enriched an existing Transaction."""
+
+    filled: dict[str, object] = field(default_factory=dict)
+    """Fields that were NULL before and now have a value. {field_name: new_value}"""
+    overwritten: dict[str, tuple[object, object]] = field(default_factory=dict)
+    """Fields that had a value and were overwritten. {field_name: (old, new)}"""
+    deferral_reason: DeferralReason | None = None
+    resolution_candidate_ids: tuple[int, ...] = ()
+
+    @property
+    def changed_fields(self) -> list[str]:
+        """List the fields that the second source changed.
+
+        Returns:
+            The names of the filled fields, then the names of the overwritten
+            fields.
+        """
+        return list(self.filled.keys()) + list(self.overwritten.keys())
+
+
+class MergeTransactionResult(NamedTuple):
+    outcome: MergeOutcome
+    # None only when outcome == "deferred" (no row created).
+    transaction: Transaction | None
+    diff: EnrichmentDiff
+
+    @property
+    def deferral_reason(self) -> DeferralReason | None:
+        """Read why the matcher deferred.
+
+        Returns:
+            The reason from the diff, or None when the merge was not deferred.
+        """
+        return self.diff.deferral_reason
+
+    @property
+    def resolution_candidate_ids(self) -> tuple[int, ...]:
+        """Read the transactions that a deferred merge could belong to.
+
+        Returns:
+            The candidate ids from the diff. Empty when the merge was not deferred.
+        """
+        return self.diff.resolution_candidate_ids
+
+
 def _record_match_evidence(
     evidence: MatchEvidence | None,
     *,
@@ -97,15 +153,6 @@ def _record_match_evidence(
     evidence.candidate_ids_truncated = len(candidates) > _MATCH_EVIDENCE_LIMIT
     evidence.gates = list(gates)
     evidence.reason = reason
-
-
-class MatchDecision(NamedTuple):
-    action: MatchAction
-    # Only set when action == "match".
-    transaction: Transaction | None = None
-    kind: MatchKind | None = None
-    deferral_reason: DeferralReason | None = None
-    resolution_candidate_ids: tuple[int, ...] = ()
 
 
 # Sentinel prefix on the channel-specific error note for a deferred row, so
@@ -138,37 +185,6 @@ def _slot_open(candidate: Transaction, channel: Channel) -> bool:
     if channel == "sms":
         return candidate.sms_message_id is None
     return candidate.email_id is None
-
-
-@dataclass(frozen=True)
-class EnrichmentDiff:
-    """What changed when a second source enriched an existing Transaction."""
-
-    filled: dict[str, object] = field(default_factory=dict)
-    """Fields that were NULL before and now have a value. {field_name: new_value}"""
-    overwritten: dict[str, tuple[object, object]] = field(default_factory=dict)
-    """Fields that had a value and were overwritten. {field_name: (old, new)}"""
-    deferral_reason: DeferralReason | None = None
-    resolution_candidate_ids: tuple[int, ...] = ()
-
-    @property
-    def changed_fields(self) -> list[str]:
-        return list(self.filled.keys()) + list(self.overwritten.keys())
-
-
-class MergeTransactionResult(NamedTuple):
-    outcome: MergeOutcome
-    # None only when outcome == "deferred" (no row created).
-    transaction: Transaction | None
-    diff: EnrichmentDiff
-
-    @property
-    def deferral_reason(self) -> DeferralReason | None:
-        return self.diff.deferral_reason
-
-    @property
-    def resolution_candidate_ids(self) -> tuple[int, ...]:
-        return self.diff.resolution_candidate_ids
 
 
 # Fields considered for enrichment. Match key fields (bank, direction,
@@ -235,6 +251,11 @@ def sync_counterparty_source(txn: Transaction, incoming: dict) -> None:
     same text as a stored label still proves the text is a bank name, so the
     column must stop claiming the label. If it keeps the claim, the next
     label overwrites a name the bank has confirmed.
+
+    Args:
+        txn: The stored transaction. The function can change its
+            ``counterparty_source``.
+        incoming: The incoming transaction fields.
     """
     incoming_name = incoming.get("counterparty")
     if not incoming_name or incoming_name != txn.counterparty:
@@ -292,6 +313,14 @@ def compute_enrichment_diff(
       observation. (The am_pm_alias path in merge_transaction handles the
       12h-off correction separately by force-overwriting.)
     - existing != incoming AND channel == "sms" → keep (SMS does NOT overwrite email).
+
+    Args:
+        existing: The stored transaction.
+        incoming: The transaction fields from the second source.
+        channel: The channel of the second source.
+
+    Returns:
+        The fields to fill and the fields to overwrite.
     """
     filled: dict[str, object] = {}
     overwritten: dict[str, tuple[object, object]] = {}
@@ -342,7 +371,18 @@ def compute_applied_enrichment_diff(
     channel: Channel,
     match_kind: MatchKind | None = "standard",
 ) -> EnrichmentDiff:
-    """Project the exact enrichment diff, including AM/PM alias correction."""
+    """Project the exact enrichment diff, including AM/PM alias correction.
+
+    Args:
+        existing: The stored transaction.
+        incoming: The transaction fields from the second source.
+        channel: The channel of the second source.
+        match_kind: How the matcher found the row. An AM/PM alias match always
+            overwrites the time.
+
+    Returns:
+        The fields to fill and the fields to overwrite.
+    """
     diff = compute_enrichment_diff(existing, incoming, channel)
     if match_kind == "am_pm_alias":
         new_time = incoming.get("transaction_time")
@@ -533,6 +573,16 @@ async def _gather_fuzzy_candidates(
     if incoming_time is not None:
         # Filter candidates to those within the time window too.
         def in_window(c) -> bool:
+            """Tell if the time of a candidate is close enough to the incoming time.
+
+            Args:
+                c: The candidate transaction.
+
+            Returns:
+                True when the candidate has no time, or its time is inside the search
+                window. A candidate whose time is a message arrival time must also be
+                inside the small window around the incoming time.
+            """
             if c.transaction_time is None:
                 # Other side lacks time — date-only gate applies below.
                 return True
@@ -828,6 +878,14 @@ async def qualifies_as_explicit_match(
     defer. A prefix- or suffix-truncated reference is also accepted when the
     same event window agrees, because alerts can shorten a reference that the
     corresponding email carries in full.
+
+    Args:
+        session: The database session to read from.
+        target: The stored transaction that the user chose.
+        txn_data: The incoming transaction fields.
+
+    Returns:
+        True when the target can be the same event as the incoming data.
     """
     if (
         target.bank != txn_data.get("bank")
@@ -895,6 +953,19 @@ async def find_match(
     3. AM/PM alias retry — when the fuzzy pass found no candidates, retry
        with the incoming time shifted ±12h for known-ambiguous email_types,
        then apply the same balance filter (differing balances → insert).
+
+    Args:
+        session: The database session to read from.
+        txn_data: The incoming transaction fields.
+        channel: The channel of the incoming source.
+        evidence: An object that the function fills with the path, the candidates and
+            the reason. None records nothing.
+        source_id: The id of the incoming source row, or None. A row that this source
+            already owns is recognized by it.
+
+    Returns:
+        The action, with the matched transaction for a match and the reason
+        and candidate ids for a defer.
     """
     ref = (txn_data.get("reference_number") or "").strip()
     if ref:
@@ -1160,6 +1231,17 @@ async def _find_am_pm_alias_match(
     rows = list(result.scalars().all())
 
     def matches_minus(c) -> bool:
+        """Tell if a candidate is the incoming event stored 12 hours earlier.
+
+        This is the case of a PM time that was stored as AM.
+
+        Args:
+            c: The candidate transaction.
+
+        Returns:
+            True when the hour of the candidate is from 1 to 11 and its time is
+            inside the shifted window.
+        """
         # PM-stored-as-AM: candidate's hour must be in 1..11.
         if not search_minus or minus_lo is None or minus_hi is None:
             return False
@@ -1169,6 +1251,17 @@ async def _find_am_pm_alias_match(
         return minus_lo <= c_dt <= minus_hi
 
     def matches_plus(c) -> bool:
+        """Tell if a candidate is the incoming event stored 12 hours later.
+
+        This is the case of a midnight time that was stored as noon.
+
+        Args:
+            c: The candidate transaction.
+
+        Returns:
+            True when the hour of the candidate is 12 and its time is inside the
+            shifted window.
+        """
         # midnight-stored-as-noon: candidate's hour must be exactly 12.
         if not search_plus or plus_lo is None or plus_hi is None:
             return False
@@ -1217,6 +1310,12 @@ def is_duplicate_transaction_error(exc: IntegrityError) -> bool:
     columns: ``UNIQUE constraint failed: transactions.…``. The ref index is
     the only unique constraint on the transactions table, so this text can
     only come from it.
+
+    Args:
+        exc: The integrity error from the database.
+
+    Returns:
+        True when the error is a unique violation on the transactions table.
     """
     message = str(exc.orig)
     return "UNIQUE constraint failed:" in message and "transactions." in message
@@ -1249,6 +1348,17 @@ async def merge_transaction(
     ``email_id`` already owns a row, that row is returned untouched. A row
     that already holds the reference blocks the insert. Then the matcher
     decides, as for a plain parse.
+
+    Args:
+        session: The database session. The caller commits.
+        channel: The channel of the incoming source.
+        txn_data: The incoming transaction fields.
+        sms_message_id: The id of the SMS row, for an SMS source.
+        email_id: The id of the email row, for an email source.
+        force_new: True to skip the matcher and insert a new row.
+
+    Returns:
+        The outcome, the transaction or None, and the enrichment diff.
     """
     if force_new:
         existing = await _existing_for_source(session, sms_message_id, email_id)
@@ -1342,6 +1452,18 @@ async def apply_transaction_enrichment(
     merging and explicit duplicate resolution call it after choosing a target,
     so field precedence, provenance, timestamp behavior, and self-transfer
     follow-ups cannot drift between those paths.
+
+    Args:
+        session: The database session. The caller commits.
+        match: The stored transaction to enrich.
+        txn_data: The transaction fields from the second source.
+        channel: The channel of the second source.
+        sms_message_id: The id of the SMS row, for an SMS source.
+        email_id: The id of the email row, for an email source.
+        match_kind: How the matcher found the row.
+
+    Returns:
+        The fields that were filled and the fields that were overwritten.
     """
     source_id = sms_message_id if channel == "sms" else email_id
     await claim_transaction_source_slot(session, match, channel, source_id)

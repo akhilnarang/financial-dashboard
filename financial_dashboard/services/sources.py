@@ -12,6 +12,10 @@ from financial_dashboard.integrations.email.jmap_fastmail import open_jmap_sessi
 from financial_dashboard.schemas.sources import SourceTestResponse
 
 
+class SourceNotFoundError(Exception):
+    """Raised when a source_id doesn't resolve to a row."""
+
+
 def _test_gmail(user: str, password: str) -> str:
     conn = imaplib.IMAP4_SSL("imap.gmail.com", timeout=NETWORK_TIMEOUT_SECONDS)
     conn.login(user, password)
@@ -24,14 +28,23 @@ def _test_fastmail(token: str) -> str:
     return f"Fastmail JMAP session OK (account: {session.account_id})"
 
 
-class SourceNotFoundError(Exception):
-    """Raised when a source_id doesn't resolve to a row."""
-
-
 async def test_source_connectivity(
     session: AsyncSession,
     source_id: int,
 ) -> SourceTestResponse:
+    """Check that the stored credentials of an email source can log in.
+
+    Args:
+        session: The database session to read the source from.
+        source_id: The id of the email source.
+
+    Returns:
+        A success flag with a message from the provider, or an error text. A
+        failed login is a result, not an exception.
+
+    Raises:
+        SourceNotFoundError: The source does not exist.
+    """
     source = await session.get(EmailSource, source_id)
     if not source:
         raise SourceNotFoundError(f"Source {source_id} not found")

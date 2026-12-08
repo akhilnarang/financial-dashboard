@@ -53,6 +53,13 @@ async def load_or_fetch_raw_email(email_row: Email) -> RawEmailResult:
     The failed spool is a short-lived debugging cache, not a permanent archive;
     callers must therefore tolerate provider fallback whenever cleanup has
     removed the local copy.
+
+    Args:
+        email_row: The stored email.
+
+    Returns:
+        The raw bytes and where they came from. When the load fails, the bytes are None
+        and the error says why.
     """
     spool_path = _spool_path_for(email_row.provider, email_row.message_id)
     if spool_path.exists():

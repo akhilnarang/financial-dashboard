@@ -33,7 +33,14 @@ def _normalize(path: str | Path) -> Path:
 
 
 def is_synthetic_path(path: str | Path) -> bool:
-    """True iff ``path`` resolves somewhere under a ``synthetic`` directory."""
+    """True iff ``path`` resolves somewhere under a ``synthetic`` directory.
+
+    Args:
+        path: The path to check.
+
+    Returns:
+        True when a directory in the resolved path has the synthetic marker name.
+    """
     resolved = _normalize(path)
     parts = {p.lower() for p in resolved.parts}
     return any(marker in parts for marker in _SYNTH_MARKERS)
@@ -47,6 +54,12 @@ def assert_synthetic_db_path(path: str | Path) -> Path:
     * a path that does not contain a ``synthetic`` directory component,
     * a bare ``:memory:`` URL (the loader needs a file so reruns are
       idempotent and verifiable).
+
+    Args:
+        path: A file path or a SQLite URL.
+
+    Returns:
+        The resolved path of the database file.
     """
     raw = str(path)
     if raw.startswith("sqlite"):
@@ -75,7 +88,11 @@ def assert_synthetic_db_path(path: str | Path) -> Path:
 
 
 def confirm_reset(provided: str | None) -> None:
-    """Raise unless ``provided`` is the exact confirmation flag."""
+    """Raise unless ``provided`` is the exact confirmation flag.
+
+    Args:
+        provided: The value of ``--confirm-reset``, or None.
+    """
     from scripts.synth.constants import RESET_CONFIRMATION_FLAG
 
     if provided != RESET_CONFIRMATION_FLAG:
@@ -91,6 +108,9 @@ def ensure_env_allowed(env_var: str) -> None:
     The loader never reads DB_URL from the environment, but if a test/helper
     sets it to a non-synthetic value we bail loudly rather than risk a stray
     production target.
+
+    Args:
+        env_var: The name of the environment variable to check.
     """
     value = os.environ.get(env_var)
     if not value:

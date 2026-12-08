@@ -15,6 +15,11 @@ from financial_dashboard.services.snapshots import emit_bank_snapshot, emit_cc_s
 
 
 async def main() -> None:
+    """Emit a balance snapshot for each stored bank and credit-card statement.
+
+    The net-worth pages read these snapshots. The script is safe to run again. It prints
+    the number of snapshots that it emits.
+    """
     await init_db()
     bank_count = 0
     cc_count = 0

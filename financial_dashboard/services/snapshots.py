@@ -37,6 +37,21 @@ async def upsert_account_snapshot(
     source: str | StrEnum,
     currency: str = "INR",
 ) -> None:
+    """Store the balance of an account on a date.
+
+    One snapshot exists per account, category and date. A second write for the
+    same three replaces the value.
+
+    Args:
+        session: The database session. The caller commits.
+        account_id: The id of the account.
+        kind: Whether the balance is an asset or a liability.
+        category: The snapshot category, such as a bank balance.
+        as_of_date: The date of the balance.
+        value: The balance.
+        source: Where the balance comes from, such as a bank statement.
+        currency: The currency code of the balance.
+    """
     category_value = _enum_value(category)
     stmt = sqlite_insert(BalanceSnapshot).values(
         account_id=account_id,
@@ -71,6 +86,21 @@ async def upsert_manual_snapshot(
     source: str | StrEnum,
     currency: str = "INR",
 ) -> None:
+    """Store the value of a manual item on a date.
+
+    One snapshot exists per manual item and date. A second write for the same
+    two replaces the value.
+
+    Args:
+        session: The database session. The caller commits.
+        manual_item_id: The id of the manual item.
+        kind: Whether the value is an asset or a liability.
+        category: The snapshot category.
+        as_of_date: The date of the value.
+        value: The value.
+        source: Where the value comes from.
+        currency: The currency code of the value.
+    """
     stmt = sqlite_insert(BalanceSnapshot).values(
         manual_item_id=manual_item_id,
         kind=_enum_value(kind),
@@ -97,6 +127,16 @@ async def upsert_manual_snapshot(
 async def emit_bank_snapshot(
     session: AsyncSession, upload: BankStatementUpload
 ) -> bool:
+    """Store the closing balance of a bank statement as a snapshot.
+
+    Args:
+        session: The database session. The caller commits.
+        upload: The bank statement upload.
+
+    Returns:
+        True when a snapshot is stored. False when the statement has no closing
+        balance or period end that can be read.
+    """
     from financial_dashboard.services.statements.bank import _parse_amount, _parse_date
 
     if not upload.closing_balance or not upload.statement_period_end:

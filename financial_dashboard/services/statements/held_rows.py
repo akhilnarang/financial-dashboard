@@ -83,14 +83,22 @@ def load_ignored(raw: str | None) -> IgnoredRows:
 
 
 def hold_row(entry: dict) -> None:
-    """Mark a missing entry as held until the owner decides it."""
+    """Mark a missing entry as held until the owner decides it.
+
+    Args:
+        entry: The missing entry of a reconciliation. The function changes it in place.
+    """
     entry.pop("ignored", None)
     entry["held_unreconciled"] = True
     entry["import_error"] = UNRECONCILED_HOLD_ERROR
 
 
 def ignore_row(entry: dict) -> None:
-    """Mark a missing entry as reviewed and not a real transaction."""
+    """Mark a missing entry as reviewed and not a real transaction.
+
+    Args:
+        entry: The missing entry of a reconciliation. The function changes it in place.
+    """
     entry.pop("held_unreconciled", None)
     entry["ignored"] = True
     entry["import_error"] = None

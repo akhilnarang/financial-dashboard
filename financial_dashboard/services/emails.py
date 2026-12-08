@@ -67,6 +67,25 @@ logger = logging.getLogger(__name__)
 NON_TRANSACTION_EMAIL_TYPES = frozenset({"icici_cc_usage_control_notice"})
 
 
+class ProcessedEmailParse(NamedTuple):
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    parsed_email: ParsedEmail | None
+
+
+class EmailDispatchResult(NamedTuple):
+    """Outcome of dispatching one raw email to the parse+route pipeline."""
+
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    stmt_result: dict | None
+    recognized_non_transaction: bool
+    # Kept out of txn_data, which is unpacked into a Transaction row.
+    ledger_role: str = "primary"
+
+
 def _serialize_datetime(value: datetime.datetime | None) -> str | None:
     if value is None:
         return None
@@ -152,13 +171,6 @@ def _disambiguate_am_pm(
         if best is None or gap < best[0]:
             best = (gap, cand_time)
     return best[1] if best is not None else parsed_time
-
-
-class ProcessedEmailParse(NamedTuple):
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    parsed_email: ParsedEmail | None
 
 
 def _process_email_full(bank: str, raw_bytes: bytes) -> ProcessedEmailParse:
@@ -308,18 +320,6 @@ _STATEMENT_KINDS = {
 }
 
 
-class EmailDispatchResult(NamedTuple):
-    """Outcome of dispatching one raw email to the parse+route pipeline."""
-
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    stmt_result: dict | None
-    recognized_non_transaction: bool
-    # Kept out of txn_data, which is unpacked into a Transaction row.
-    ledger_role: str = "primary"
-
-
 async def _dispatch_email_summary(
     *,
     bank: str,
@@ -393,6 +393,18 @@ async def parse_email_by_kind(
     Transaction and statement successes populate their respective result field.
     Recognized no-ledger notices instead set ``recognized_non_transaction``;
     all other result-less outcomes retain an error so they remain retryable.
+
+    Args:
+        bank: The bank of the fetch rule.
+        email_kind: The email kind of the fetch rule. None lets the content decide.
+        raw_bytes: The raw email message.
+        subject: The subject line of the email.
+        source_id: The id of the email source, or None.
+        log_ref: A short reference to the email for log lines.
+
+    Returns:
+        The dispatch result. It holds transaction data, a statement result, a
+        recognized-notice flag, or an error.
     """
     # CAS emails short-circuit: the bank/CC HTML parser doesn't apply, and we
     # don't want statement-fallback routing to run on them.
@@ -560,6 +572,24 @@ async def handle_polled_email(
     link_context: LinkContext,
     stats: dict,
 ) -> None:
+    """Process one newly fetched email from end to end.
+
+    Parse the email, store its row, and create or enrich the transaction or
+    statement that it describes. Then send the notifications.
+
+    Args:
+        rule: The fetch rule that matched the email.
+        provider: The name of the email provider.
+        source_id: The id of the email source.
+        msg_id: The Message-ID of the email.
+        remote_id: The id of the email at the provider.
+        raw_bytes: The raw email message.
+        should_notify: True to send Telegram notifications for this email.
+        link_context: The preloaded accounts and cards used to link the
+            transaction.
+        stats: The poll counters. The function adds to ``parsed``, ``skipped``
+            or ``failed``.
+    """
     metadata = _extract_message_metadata(raw_bytes)
     received_at = _parse_email_date(raw_bytes)
 

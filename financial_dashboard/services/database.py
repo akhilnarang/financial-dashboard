@@ -63,7 +63,15 @@ _quick_check_cache: WeakKeyDictionary[Engine, _QuickCheckCacheState] = (
 
 
 def database_engine(session: AsyncSession) -> Engine:
-    """Return the synchronous Engine behind an async request session."""
+    """Return the synchronous Engine behind an async request session.
+
+    Args:
+        session: The request session.
+
+    Returns:
+        The engine that the session is bound to. When the bind is a
+        connection, the engine of that connection.
+    """
     bind = session.get_bind()
     if isinstance(bind, Engine):
         return bind
@@ -128,7 +136,17 @@ async def get_system_foreign_key_check(
     *,
     limit: int,
 ) -> system_schemas.ForeignKeyCheckResponse:
-    """Return a bounded, redacted summary of SQLite foreign-key violations."""
+    """Return a bounded, redacted summary of SQLite foreign-key violations.
+
+    Args:
+        session: The database session to run the check on.
+        limit: The maximum number of violations to return.
+
+    Returns:
+        The violations, a flag that tells if more exist, and the check status.
+        The status is ``unavailable`` when the check fails or returns metadata
+        that cannot be read.
+    """
     with session.no_autoflush:
         try:
             result = await session.execute(
@@ -395,7 +413,15 @@ async def _run_system_health_checks(
 async def get_system_health(
     session: AsyncSession,
 ) -> system_schemas.SystemHealthResponse:
-    """Return connectivity and cached SQLite integrity diagnostics."""
+    """Return connectivity and cached SQLite integrity diagnostics.
+
+    Args:
+        session: The database session to check.
+
+    Returns:
+        The connectivity result and the SQLite quick-check result. The quick
+        check is slow, so a recent result per engine is reused.
+    """
     # get_bind() resolves the sync Engine without checking out a connection.
     try:
         engine = database_engine(session)

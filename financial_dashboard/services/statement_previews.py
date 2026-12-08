@@ -95,6 +95,39 @@ class StatementCandidateIndex(NamedTuple):
     uncertain_all_directions: bool
 
 
+class StatementRef(NamedTuple):
+    """The stored statement that imported a row."""
+
+    kind: Literal["cc", "bank"]
+    id: int
+
+
+class StoredReconciliation(NamedTuple):
+    """The bounded preview and every extra row id, untruncated.
+
+    Attributes:
+        preview: The bounded API response.
+        extra_ids: Every row in the statement period that no line can claim.
+        candidate_ids: Every row that a line matched or named as a candidate,
+            or ``None`` when a line has more candidates than it lists.
+        matched_ids: Every row that a line matched.
+    """
+
+    preview: statement_schemas.StatementReconciliationPreviewResponse
+    extra_ids: list[int]
+    candidate_ids: set[int] | None
+    matched_ids: set[int]
+
+
+class ParsedStoredStatement(NamedTuple):
+    """Today's parse of one stored statement."""
+
+    kind: Literal["cc", "bank"]
+    statement_id: int
+    account_id: int
+    parsed: ParsedBankStatement | ParsedStatement
+
+
 def _bounded(value: object | None, limit: int = _TEXT_LIMIT) -> str | None:
     """Convert an optional parser value to bounded response text.
 
@@ -465,13 +498,6 @@ def could_be_statement_candidate(
 STATEMENT_UPLOADS = {"bank": BankStatementUpload, "cc": StatementUpload}
 
 
-class StatementRef(NamedTuple):
-    """The stored statement that imported a row."""
-
-    kind: Literal["cc", "bank"]
-    id: int
-
-
 def statement_of(row: Transaction) -> StatementRef | None:
     """Return the statement that imported the row.
 
@@ -517,23 +543,6 @@ async def parse_shortfall(
     return None
 
 
-class StoredReconciliation(NamedTuple):
-    """The bounded preview and every extra row id, untruncated.
-
-    Attributes:
-        preview: The bounded API response.
-        extra_ids: Every row in the statement period that no line can claim.
-        candidate_ids: Every row that a line matched or named as a candidate,
-            or ``None`` when a line has more candidates than it lists.
-        matched_ids: Every row that a line matched.
-    """
-
-    preview: statement_schemas.StatementReconciliationPreviewResponse
-    extra_ids: list[int]
-    candidate_ids: set[int] | None
-    matched_ids: set[int]
-
-
 async def preview_statement_reconciliation(
     session: AsyncSession,
     kind: Literal["cc", "bank"],
@@ -554,15 +563,6 @@ async def preview_statement_reconciliation(
     """
     stored = await reconcile_stored_statement(session, kind, statement_id)
     return stored.preview if stored else None
-
-
-class ParsedStoredStatement(NamedTuple):
-    """Today's parse of one stored statement."""
-
-    kind: Literal["cc", "bank"]
-    statement_id: int
-    account_id: int
-    parsed: ParsedBankStatement | ParsedStatement
 
 
 async def parse_stored_statement(

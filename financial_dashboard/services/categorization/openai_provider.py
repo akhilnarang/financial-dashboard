@@ -86,6 +86,27 @@ async def classify(
     name_tokens: Sequence[str] = (),
     confidence_threshold: float = 0.6,
 ) -> LlmResult:
+    """Categorize one transaction with an OpenAI-compatible model.
+
+    On the official OpenAI API only, an unsure first answer can ask for a web
+    search of a public merchant. The model then reconsiders with the search
+    result. Other endpoints get one plain request.
+
+    Args:
+        fields: The fields of the transaction to categorize.
+        examples: The past categorizations to show as guidance.
+        active_slugs: The category slugs that the model can choose from.
+        api_key: The API key.
+        model: The model id.
+        base_url: The API endpoint. Empty means the official OpenAI API.
+        reasoning_effort: The reasoning effort for a reasoning model, or empty.
+        name_tokens: The personal names to redact from the text.
+        confidence_threshold: The confidence from which an answer needs no merchant
+            lookup.
+
+    Returns:
+        The validated result. It carries the search evidence when a lookup ran.
+    """
     prompt = build_prompt(
         fields=fields,
         examples=examples,

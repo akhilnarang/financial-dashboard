@@ -8,7 +8,14 @@ from fastapi.templating import Jinja2Templates
 
 
 def currency_symbol(code: str | None) -> str:
-    """Return a safe amount prefix without mislabelling foreign currencies."""
+    """Return a safe amount prefix without mislabelling foreign currencies.
+
+    Args:
+        code: The ISO currency code. None or blank means INR.
+
+    Returns:
+        The symbol for INR and USD. For any other currency, the code and a space.
+    """
     normalized = (code or "").strip().upper() or "INR"
     if normalized == "INR":
         return "₹"
@@ -18,6 +25,17 @@ def currency_symbol(code: str | None) -> str:
 
 
 def format_inr_compact(value: Decimal | float | None) -> str:
+    """Render a rupee amount in a short form for cards and charts.
+
+    The function scales the amount to thousands (K), lakhs (L) or crores (Cr). An amount
+    below one thousand shows in full with two decimals.
+
+    Args:
+        value: The amount. None counts as zero.
+
+    Returns:
+        The text, such as ``₹1.5L`` or ``₹12.3Cr``.
+    """
     amount = value or 0
     abs_amount = abs(float(amount))
     if abs_amount >= 1_00_00_000:
@@ -46,6 +64,12 @@ def format_inr_exact(value: Decimal | int | None) -> str:
     is supposed to round up is not there by the time this function sees it, and
     the rendered paisa comes out a unit low. Passing a float would make the
     output silently wrong rather than merely imprecise, so it is a type error.
+
+    Args:
+        value: The amount. None counts as zero. A float raises ``TypeError``.
+
+    Returns:
+        The text with two decimals and a leading minus sign for a negative amount.
     """
     if isinstance(value, float):
         raise TypeError(
@@ -70,6 +94,14 @@ def format_inr_exact(value: Decimal | int | None) -> str:
 
 @lru_cache
 def get_templates() -> Jinja2Templates:
+    """Return the shared Jinja template environment.
+
+    The environment reads the ``templates`` directory of the package and has the money
+    filters. The function builds it once.
+
+    Returns:
+        The template environment.
+    """
     templates = Jinja2Templates(
         directory=Path(__file__).resolve().parent.parent / "templates"
     )

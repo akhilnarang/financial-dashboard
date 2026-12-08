@@ -24,6 +24,14 @@ from financial_dashboard.web import (
 
 
 def get_router() -> APIRouter:
+    """Build the router of the HTML pages.
+
+    The order of the sub-routers matters. The bank statement routes must come before the
+    generic statement routes.
+
+    Returns:
+        The combined router. The application mounts it once.
+    """
     router = APIRouter()
     router.include_router(auth.router)
     router.include_router(dashboard.router)

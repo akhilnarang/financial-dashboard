@@ -4,7 +4,16 @@ TELEGRAM_MESSAGE_LIMIT = 4096
 
 
 def split_plain_text(text: str, *, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
-    """Split plain text at useful boundaries."""
+    """Split plain text at useful boundaries.
+
+    Args:
+        text: The text to send.
+        limit: The maximum length of one chunk.
+
+    Returns:
+        The chunks in order. A split falls at a line break when one is in the
+        second half of the chunk, else at a space, else at the limit.
+    """
     remaining = text.strip()
     chunks: list[str] = []
     while len(remaining) > limit:

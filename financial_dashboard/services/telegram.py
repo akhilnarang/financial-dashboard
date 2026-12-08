@@ -132,7 +132,14 @@ class SmsDuplicateCallback(NamedTuple):
 
 
 def is_sms_duplicate_prompt(text: str) -> bool:
-    """Identify the exact deferred-SMS prompt in Bot API or rendered form."""
+    """Identify the exact deferred-SMS prompt in Bot API or rendered form.
+
+    Args:
+        text: The text of a Telegram message.
+
+    Returns:
+        True when the first line is the header of a duplicate-SMS prompt.
+    """
     first_line = text.splitlines()[0] if text else ""
     return bool(_SMS_DUPLICATE_HEADER.fullmatch(first_line))
 
@@ -150,6 +157,10 @@ async def init_telegram(token: str, base_url: str | None = None) -> None:
 
     ``base_url`` overrides the Bot API server (e.g. a self-hosted local Bot
     API server). When None, PTB defaults to https://api.telegram.org/bot.
+
+    Args:
+        token: The token of the bot.
+        base_url: The base URL of the Bot API server, or None for the default.
     """
     global tg_app
     builder = Application.builder().token(token)
@@ -249,6 +260,14 @@ def build_account_label(account: Account | None, card: Card | None) -> str:
     Pure function — callers pass already-loaded Account / Card ORM rows (both
     relationships are ``lazy="joined"``) so the notification path doesn't open
     a DB session per send.
+
+    Args:
+        account: The account of the transaction, or None.
+        card: The card of the transaction, or None.
+
+    Returns:
+        The account label, then the card label when there is a card. Empty when
+        both are None.
     """
     if card:
         card_label = card.label or card.card_mask
@@ -316,7 +335,16 @@ async def _send_with_retry(
 
 def format_money(amount: Decimal | float, currency: str | None) -> str:
     """Render an amount with its currency: "\u20b91,234.00" for INR, "USD 12.34"
-    for any other currency. A foreign amount must never wear the rupee sign."""
+    for any other currency. A foreign amount must never wear the rupee sign.
+
+    Args:
+        amount: The amount to show.
+        currency: The ISO currency code. None means INR.
+
+    Returns:
+        The amount with two decimals and thousands separators, after the
+        rupee sign or the currency code.
+    """
     amount_str = f"{amount:,.2f}"
     code = (currency or "INR").strip().upper()
     if code == "INR":
@@ -331,7 +359,15 @@ async def send_transaction_notification(
     *,
     source: Literal["sms", "email"] | None = None,
 ) -> None:
-    """Send a transaction notification. Includes #txn_id for reply matching."""
+    """Send a transaction notification. Includes #txn_id for reply matching.
+
+    Args:
+        txn_id: The id of the transaction. 0 means the alert has no ledger row.
+        txn_info: The fields to show, such as bank, direction, amount and counterparty.
+        chat_id: The chat to send to.
+        source: The channel that delivered the alert, shown as a badge. None shows no
+            badge.
+    """
     app = tg_app
     if not app:
         return
@@ -430,7 +466,16 @@ async def send_bulk_summary(
     source: str | None = None,
     txns: list[NotifiedTransaction] | None = None,
 ) -> None:
-    """Send a single summary when too many transactions arrive at once."""
+    """Send a single summary when too many transactions arrive at once.
+
+    Args:
+        count: The number of imported transactions.
+        chat_id: The chat to send to.
+        account_label: The label of the account, or None.
+        source: The import source, such as a statement or an email. None shows no
+            source.
+        txns: The imported transactions to list by direction, or None.
+    """
     app = tg_app
     if not app:
         return
@@ -559,7 +604,16 @@ def _reply_markup_from_json(raw: str | None) -> InlineKeyboardMarkup | None:
 
 
 async def dispatch_saved_delivery(delivery_id: int) -> bool:
-    """Send one already committed outbox row without repeating its owner work."""
+    """Send one already committed outbox row without repeating its owner work.
+
+    Args:
+        delivery_id: The id of the outbound delivery row.
+
+    Returns:
+        True when the delivery is delivered, by this call or by an earlier one.
+        False when the bot is off, the delivery cannot be claimed, or the send
+        fails.
+    """
     app = tg_app
     if app is None or not is_telegram_assistant_enabled():
         return False
@@ -688,7 +742,14 @@ async def dispatch_saved_delivery(delivery_id: int) -> bool:
 
 
 async def dispatch_pending_deliveries(*, limit: int = 50) -> int:
-    """Replay pending outbox rows through the same idempotent dispatcher."""
+    """Replay pending outbox rows through the same idempotent dispatcher.
+
+    Args:
+        limit: The maximum number of deliveries to try in one call.
+
+    Returns:
+        The number of deliveries that are now delivered.
+    """
     from sqlalchemy import select
 
     from financial_dashboard.db import TelegramOutboundDelivery
@@ -908,6 +969,13 @@ async def send_enrichment_notification(
         🔄 HDFC #1234 -₹500.00 Zomato — filled transaction_time
 
     Otherwise it falls back to the txn-id-only form.
+
+    Args:
+        txn_id: The id of the enriched transaction.
+        diff: The fields that the second source filled or changed.
+        chat_id: The chat to send to.
+        source: The channel of the second source.
+        txn_info: The fields of the transaction for the one-line form, or None.
     """
     app = tg_app
     if not app:
@@ -998,7 +1066,13 @@ def _parse_sms_duplicate_callback(
 
 
 async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) -> None:
-    """Send the deferred SMS duplicate decision keyboard."""
+    """Send the deferred SMS duplicate decision keyboard.
+
+    Args:
+        payload: The SMS id, its transaction fields, and the ids of the candidate
+            transactions.
+        chat_id: The chat to send to.
+    """
     app = tg_app
     if not app:
         return
@@ -1204,6 +1278,10 @@ async def send_settlement_prompt(payload: SettlementPrompt, chat_id: int) -> Non
     """Sends a Telegram prompt asking the user to resolve a held statement row.
 
     Includes row details and inline buttons for each candidate stored transaction.
+
+    Args:
+        payload: The held statement row and its candidate transactions.
+        chat_id: The chat to send to.
     """
     if not tg_app:
         return
@@ -1316,6 +1394,10 @@ async def send_disambiguation_prompt(payload: dict, chat_id: int) -> None:
 
     payload shape (built by sms_pipeline._build_disambiguation):
       {txn_id, candidate_account_ids, candidate_labels, amount, bank}
+
+    Args:
+        payload: The transaction and the candidate accounts.
+        chat_id: The chat to send to.
     """
     app = tg_app
     if not app:

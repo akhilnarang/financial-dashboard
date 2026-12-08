@@ -290,7 +290,23 @@ async def list_cc_statements(
     date_from: datetime.datetime | None,
     date_to: datetime.datetime | None,
 ) -> statement_schemas.CcStatementListResponse:
-    """Return one stable page of CC statement summaries."""
+    """Return one stable page of CC statement summaries.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of statements in the page.
+        offset: The number of matching statements to skip.
+        statement_id: Keep only the statement with this id.
+        account_id: Keep only statements of this account.
+        email_id: Keep only statements that this email delivered.
+        bank: Keep only statements of this bank.
+        status: Keep only statements with this processing status.
+        date_from: Keep only statements created at or after this time.
+        date_to: Keep only statements created at or before this time.
+
+    Returns:
+        The page of statement summaries with the total count of matches.
+    """
     clauses = _filters(
         StatementUpload,
         statement_id=statement_id,
@@ -332,7 +348,23 @@ async def list_bank_statements(
     date_from: datetime.datetime | None,
     date_to: datetime.datetime | None,
 ) -> statement_schemas.BankStatementListResponse:
-    """Return one stable page of bank statement summaries."""
+    """Return one stable page of bank statement summaries.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of statements in the page.
+        offset: The number of matching statements to skip.
+        statement_id: Keep only the statement with this id.
+        account_id: Keep only statements of this account.
+        email_id: Keep only statements that this email delivered.
+        bank: Keep only statements of this bank.
+        status: Keep only statements with this processing status.
+        date_from: Keep only statements created at or after this time.
+        date_to: Keep only statements created at or before this time.
+
+    Returns:
+        The page of statement summaries with the total count of matches.
+    """
     clauses = _filters(
         BankStatementUpload,
         statement_id=statement_id,
@@ -482,7 +514,16 @@ async def get_cc_statement_detail(
     session: AsyncSession,
     statement_id: int,
 ) -> statement_schemas.CcStatementDetailResponse | None:
-    """Return one CC statement with bounded reconciliation evidence."""
+    """Return one CC statement with bounded reconciliation evidence.
+
+    Args:
+        session: The database session to read from.
+        statement_id: The id of the credit card statement.
+
+    Returns:
+        The statement summary with a summary of its reconciliation. None when
+        the statement does not exist.
+    """
     with session.no_autoflush:
         row = await _statement_detail_row(
             session,
@@ -512,7 +553,16 @@ async def get_bank_statement_detail(
     session: AsyncSession,
     statement_id: int,
 ) -> statement_schemas.BankStatementDetailResponse | None:
-    """Return one bank statement with bounded reconciliation evidence."""
+    """Return one bank statement with bounded reconciliation evidence.
+
+    Args:
+        session: The database session to read from.
+        statement_id: The id of the bank statement.
+
+    Returns:
+        The statement summary with a summary of its reconciliation. None when
+        the statement does not exist.
+    """
     with session.no_autoflush:
         row = await _statement_detail_row(
             session,
@@ -542,7 +592,15 @@ async def get_cc_statements_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> statement_schemas.CcStatementBatchResponse:
-    """Return CC summaries in requested ID order and report missing IDs."""
+    """Return CC summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The statement ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the statements that exist, and the ids that do not.
+    """
     rows = await _statement_batch_rows(
         session,
         StatementUpload,
@@ -560,7 +618,15 @@ async def get_bank_statements_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> statement_schemas.BankStatementBatchResponse:
-    """Return bank summaries in requested ID order and report missing IDs."""
+    """Return bank summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The statement ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the statements that exist, and the ids that do not.
+    """
     rows = await _statement_batch_rows(
         session,
         BankStatementUpload,

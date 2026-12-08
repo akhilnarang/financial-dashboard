@@ -36,7 +36,22 @@ async def list_audit_interactions(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
 ) -> list[AuditInteraction]:
-    """Return the newest matching accepted interactions with a fixed bound."""
+    """Return the newest matching accepted interactions with a fixed bound.
+
+    Args:
+        session: The database session to read from.
+        offset: The number of matching interactions to skip. A negative value counts as
+            zero.
+        status: Keep only interactions with this status.
+        trigger: Keep only interactions with this trigger.
+        transaction_id: Keep only interactions about this transaction.
+        action_type: Keep only interactions that have an action of this type.
+        date_from: Keep only interactions created on or after this date.
+        date_to: Keep only interactions created on or before this date.
+
+    Returns:
+        One page of interactions, newest first. The page size is fixed.
+    """
     clauses = []
     if status:
         clauses.append(AuditInteraction.status == status)
@@ -73,7 +88,16 @@ async def list_audit_interactions(
 async def list_terminal_proactive_deliveries(
     session: AsyncSession, *, limit: int = 50
 ) -> list[TelegramOutboundDelivery]:
-    """Expose abandoned/cancelled decision notifications without interactions."""
+    """Expose abandoned/cancelled decision notifications without interactions.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of deliveries to return.
+
+    Returns:
+        The category-review notifications that were abandoned or cancelled,
+        newest first.
+    """
     rows = await session.scalars(
         select(TelegramOutboundDelivery)
         .where(
@@ -89,6 +113,16 @@ async def list_terminal_proactive_deliveries(
 async def get_audit_detail(
     session: AsyncSession, interaction_id: int
 ) -> AuditDetail | None:
+    """Load one audit interaction with all records that belong to it.
+
+    Args:
+        session: The database session to read from.
+        interaction_id: The id of the interaction to read.
+
+    Returns:
+        The interaction with its actions, outbound deliveries, message
+        contexts and conversation. None when the interaction does not exist.
+    """
     interaction = await session.get(AuditInteraction, interaction_id)
     if interaction is None:
         return None

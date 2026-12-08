@@ -50,6 +50,20 @@ async def dashboard(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the home page.
+
+    The page shows the email and rule counts, the latest transactions, the net worth and
+    the bill of each active credit card. Each card shows its current bill. The page
+    splits the bills into paid and outstanding, and totals the outstanding amounts. An
+    overpaid bill counts as zero in the total.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The home page.
+    """
     fetch_service = getattr(request.app.state, "fetch_service", None)
     today = date.today()
 

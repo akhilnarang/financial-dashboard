@@ -38,6 +38,18 @@ class ToolResult(BaseModel):
 
 
 def bounded_history(history: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+    """Prepare the conversation history for a model prompt.
+
+    Keep only the last turns, redact personal data, and cut each text to a
+    fixed length. Names are redacted in the turns that the user did not write.
+
+    Args:
+        history: The turns of the conversation, oldest first. Each turn has a
+            ``role`` and a ``text``.
+
+    Returns:
+        The bounded and redacted turns, oldest first.
+    """
     result = []
     name_tokens = get_redact_name_tokens()
     for turn in history[-MAX_HISTORY_TURNS:]:
