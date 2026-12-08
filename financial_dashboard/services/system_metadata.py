@@ -146,7 +146,12 @@ def _parser_packages() -> list[system_schemas.ParserPackageInfo]:
 
 
 def collect_runtime_metadata() -> system_schemas.SystemRuntimeMetadata:
-    """Collect blocking process/package metadata for thread-pool execution."""
+    """Collect blocking process/package metadata for thread-pool execution.
+
+    Returns:
+        The package version, the application revision, the runtime data and
+        the parser package versions.
+    """
     app_distribution_metadata = _distribution_metadata(APP_DISTRIBUTION)
     return system_schemas.SystemRuntimeMetadata(
         package_version=app_distribution_metadata.version,

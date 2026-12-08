@@ -101,6 +101,14 @@ async def create_investment_lots(
     plus ``source_occurrence`` and inserts only absent rows. Re-ingestion is
     also handled by the caller (``ingest_cas_payload``) deleting the prior
     upload — and its lots — before creating a new one.
+
+    Args:
+        session: The database session. The caller commits.
+        cas_upload_id: The id of the CAS upload that owns the lots.
+        payload: The parsed CAS statement of that upload.
+
+    Returns:
+        The number of lots created and the number of transactions excluded.
     """
     lots, exclusions = extract_lots_from_payload(payload)
     existing_rows = (
@@ -183,6 +191,13 @@ async def backfill_investment_lots(session: AsyncSession) -> LotBackfillResult:
     one bad historical row cannot prevent valid uploads from being backfilled.
     The persister is fact-and-occurrence idempotent, so existing lots and a
     direct rerun are never duplicated.
+
+    Args:
+        session: The database session. The caller commits.
+
+    Returns:
+        The number of uploads scanned, the number of lots created, and the ids
+        of the uploads whose payload could not be read.
     """
     uploads = (
         (await session.execute(select(CasUpload).order_by(CasUpload.id)))
@@ -315,6 +330,12 @@ async def get_current_valuations(session: AsyncSession) -> list[CurrentValuation
     It carries statement-date NAV/value/quantity facts, not acquisition cost. A
     malformed latest payload is logged and isolated to its portfolio; an older
     valuation is not silently relabelled as current.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        One valuation per holding in the latest statement of each portfolio.
     """
     uploads = (
         (

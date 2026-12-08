@@ -67,6 +67,13 @@ def parsed_sms_to_txn_data(parsed: ParsedSms, sms_row: SmsMessage) -> dict | Non
     Falls back to ``sms_row.received_at`` (converted IST) for
     ``transaction_date`` and ``transaction_time`` when the parsed body
     didn't extract them — matches bank-sms-parser §10 date fallback.
+
+    Args:
+        parsed: The result of the SMS parser.
+        sms_row: The stored SMS, for the fallback date and time.
+
+    Returns:
+        The transaction fields, or None when the SMS has no transaction.
     """
     txn = parsed.transaction
     if txn is None:
@@ -270,6 +277,17 @@ async def process_sms_row(
     bank's own settlement message never arrived; the user asserts the payment
     is real. Every downstream step (merge, link, account resolution, paid-amount
     recompute) is the same as for a bank-sent settlement.
+
+    Args:
+        session: The database session. The caller commits.
+        sms_row: The SMS to process. The function sets its status.
+        link_context: The preloaded accounts and cards used to link the transaction.
+        force_new: True to skip the duplicate matcher and create a new transaction.
+        settle_provisional: True to turn a provisional payment SMS into a transaction.
+
+    Returns:
+        The status, the transaction id, and the notifications to send after the
+        commit.
     """
     now = datetime.datetime.now(datetime.UTC)
     sms_row.parsed_at = now

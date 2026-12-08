@@ -41,7 +41,15 @@ async def _schema_state(session: AsyncSession) -> system_schemas.SchemaState:
 
 
 async def get_system_info(session: AsyncSession) -> system_schemas.SystemInfoResponse:
-    """Return deployment, runtime, parser-package, and schema metadata."""
+    """Return deployment, runtime, parser-package, and schema metadata.
+
+    Args:
+        session: The database session used to read the schema state.
+
+    Returns:
+        The package version, the revision, the runtime data, the schema state
+        and the parser package versions.
+    """
     runtime = await asyncio.to_thread(system_metadata.collect_runtime_metadata)
     return system_schemas.SystemInfoResponse(
         package_name=system_metadata.APP_DISTRIBUTION,

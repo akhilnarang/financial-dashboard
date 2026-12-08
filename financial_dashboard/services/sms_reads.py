@@ -116,7 +116,23 @@ async def list_sms(
     date_from: datetime.datetime | None,
     date_to: datetime.datetime | None,
 ) -> sms_schemas.SmsListResponse:
-    """Return one stable SMS metadata page without raw bodies."""
+    """Return one stable SMS metadata page without raw bodies.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of messages in the page.
+        offset: The number of matching messages to skip.
+        sms_id: Keep only the message with this id.
+        bank: Keep only messages of this bank.
+        status: Keep only messages with this processing status.
+        transaction_id: Keep only messages linked to this transaction.
+        parser_type: Keep only messages with this parser type.
+        date_from: Keep only messages received at or after this time.
+        date_to: Keep only messages received at or before this time.
+
+    Returns:
+        The page of SMS summaries with the total count of matches.
+    """
     clauses = _filters(
         sms_id=sms_id,
         bank=bank,
@@ -161,7 +177,16 @@ async def get_sms_detail(
     session: AsyncSession,
     sms_id: int,
 ) -> sms_schemas.SmsDetailResponse | None:
-    """Return one SMS with bounded body, error, and transaction links."""
+    """Return one SMS with bounded body, error, and transaction links.
+
+    Args:
+        session: The database session to read from.
+        sms_id: The id of the SMS to read.
+
+    Returns:
+        The SMS with its body and error cut to a fixed length. None when the
+        SMS does not exist.
+    """
     base_join = SmsMessage.__table__.outerjoin(
         Transaction.__table__, Transaction.id == SmsMessage.transaction_id
     )
@@ -207,7 +232,15 @@ async def get_sms_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> sms_schemas.SmsBatchResponse:
-    """Return summaries in requested ID order and report missing IDs."""
+    """Return summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The SMS ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the messages that exist, and the ids that do not.
+    """
     base_join = SmsMessage.__table__.outerjoin(
         Transaction.__table__, Transaction.id == SmsMessage.transaction_id
     )

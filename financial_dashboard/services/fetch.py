@@ -33,15 +33,33 @@ class FetchService:
         self._active_poll_task: asyncio.Task | None = None
 
     def get_poll_status(self) -> dict:
+        """Read the status of the email poll.
+
+        Returns:
+            The poll state, its start and finish times, and the stats or the error
+            of the last poll.
+        """
         return fetch_orchestrator.get_poll_status(self.status)
 
     async def poll_all(self) -> dict:
+        """Run one poll of all enabled fetch rules now.
+
+        The service lock lets only one poll run at a time.
+
+        Returns:
+            The stats of the poll.
+        """
         return await fetch_orchestrator.poll_all(
             poll_lock=self._lock,
             poll_status=self.status,
         )
 
     async def trigger_poll(self) -> bool:
+        """Start a poll in the background, unless one is in progress.
+
+        Returns:
+            True when a poll is started. False when a poll is already in progress.
+        """
         status = self.get_poll_status()
         if status["state"] == "polling" or (
             self._active_poll_task and not self._active_poll_task.done()
@@ -52,11 +70,16 @@ class FetchService:
         return True
 
     async def start_poll_loop(self) -> None:
+        """Start the background loop that polls at each interval.
+
+        A second call does nothing while the loop is alive.
+        """
         if self._poll_loop_task and not self._poll_loop_task.done():
             return
         self._poll_loop_task = asyncio.create_task(self._poll_loop())
 
     async def stop_poll_loop(self) -> None:
+        """Cancel the background poll loop and wait until it ends."""
         if self._poll_loop_task is not None:
             self._poll_loop_task.cancel()
             try:
@@ -103,6 +126,13 @@ class FetchService:
 
 
 async def run_categorization_cycle() -> None:
+    """Run the periodic work that follows an email poll.
+
+    Recover stale assistant work, categorize new transactions with the rules
+    and the model, send the review prompts, run the match and flag sweeps, and
+    resume interrupted assistant turns and deliveries. A failure of a side task
+    is logged and does not stop the rest.
+    """
     # Reuse the existing fetch-cycle lifecycle for assistant lease recovery;
     # this avoids introducing a second process-wide polling loop.
     try:
@@ -154,6 +184,12 @@ async def run_categorization_cycle() -> None:
 
 
 def make_poll_status() -> dict:
+    """Build the status record of a service that has not polled yet.
+
+    Returns:
+        A status dict in the idle state, with no times, stats, error or
+        progress.
+    """
     return {
         "state": "idle",
         "started_at": None,

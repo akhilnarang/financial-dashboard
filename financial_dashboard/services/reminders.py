@@ -150,6 +150,10 @@ async def check_and_send_reminders() -> int:
     """Check all active statements and send Telegram reminder notifications.
 
     Called from the poll loop after poll_all(). Returns count of messages sent.
+
+    Returns:
+        The number of reminder messages sent. 0 when Telegram or the reminders
+        are not enabled.
     """
     if not is_telegram_configured() or not get_setting_bool(
         "telegram.notify_reminders"
@@ -318,7 +322,12 @@ async def _send_reminder_notification(
 
 
 async def handle_mark_paid_callback(update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle the 'Mark as Paid' inline button callback."""
+    """Handle the 'Mark as Paid' inline button callback.
+
+    Args:
+        update: The Telegram update that carries the button press.
+        context: The handler context of the Telegram library.
+    """
     query = update.callback_query
     if not query or not query.data:
         return
@@ -468,6 +477,18 @@ async def recompute_cc_payment_state(
 
     Precondition: ``upload.total_amount_due`` is set and parseable — callers
     must check this first (all in-tree callers do).
+
+    Args:
+        session: The database session. The caller commits.
+        upload: The credit card statement to recompute.
+        unpaid_when_zero: True to read a zero sum as unpaid. False reads it as partially
+            paid.
+
+    Returns:
+        The recomputed sum of the payment credits.
+
+    Raises:
+        ValueError: The statement has no total amount due.
     """
     if upload.total_amount_due is None:
         raise ValueError("recompute_cc_payment_state requires a total_amount_due")
@@ -528,6 +549,14 @@ async def resync_tracked_cc_payment_state(
     "Mark as Paid" — which sets PAID with no backing credit — is never silently
     reverted to unpaid by a recompute that finds zero qualifying credits.
     Returns True if it recomputed. The caller owns the commit.
+
+    Args:
+        session: The database session. The caller commits.
+        upload: The credit card statement to bring up to date.
+
+    Returns:
+        True when the state was recomputed. False when the statement is paid,
+        is not the active one, or has no amount due that can be read.
     """
     if upload.payment_status not in ACTIVE_STATUSES:
         return False
@@ -556,6 +585,14 @@ async def check_payment_received(txn_id: int, account_id: int, amount: Decimal) 
     ONLY for the notification text — it is no longer added to the running
     total, so double-taps / two-channel / force-parse-dup re-fires can't
     inflate the paid amount.
+
+    Args:
+        txn_id: The id of the new credit transaction.
+        account_id: The account that received the credit.
+        amount: The amount of the credit, for the notification text.
+
+    Returns:
+        True when the statement is now fully paid.
     """
     amount = Decimal(str(amount))
 

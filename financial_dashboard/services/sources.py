@@ -32,6 +32,19 @@ async def test_source_connectivity(
     session: AsyncSession,
     source_id: int,
 ) -> SourceTestResponse:
+    """Check that the stored credentials of an email source can log in.
+
+    Args:
+        session: The database session to read the source from.
+        source_id: The id of the email source.
+
+    Returns:
+        A success flag with a message from the provider, or an error text. A
+        failed login is a result, not an exception.
+
+    Raises:
+        SourceNotFoundError: The source does not exist.
+    """
     source = await session.get(EmailSource, source_id)
     if not source:
         raise SourceNotFoundError(f"Source {source_id} not found")
