@@ -51,6 +51,7 @@ from financial_dashboard.services.statements.cc import (
 )
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_disambiguation_prompt,
     send_enrichment_notification,
@@ -601,7 +602,7 @@ async def handle_polled_email(
         except Exception as save_err:
             logger.warning("Could not save failed email to spool: %s", save_err)
 
-    pending_notifications: list[tuple[int, dict]] = []
+    pending_notifications: list[NotifiedTransaction] = []
     pending_enrichment_notifications: list[tuple[int, object, dict]] = []
     pending_payment_checks: list[tuple[int, int, object]] = []
     pending_disambiguations: list[dict] = []
@@ -684,7 +685,9 @@ async def handle_polled_email(
                                 if gate == "declined"
                                 else {"_ledger_role": dispatch_result.ledger_role}
                             )
-                            pending_notifications.append((0, {**txn_data, **flag}))
+                            pending_notifications.append(
+                                NotifiedTransaction(0, {**txn_data, **flag})
+                            )
                     elif txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
                         if await complete_email_reference(session, email_row, txn_data):
                             stats["parsed"] += 1
@@ -823,7 +826,7 @@ async def handle_polled_email(
                                     else None
                                 )
                                 pending_notifications.append(
-                                    (
+                                    NotifiedTransaction(
                                         txn_row.id,
                                         {
                                             "bank": txn_row.bank,

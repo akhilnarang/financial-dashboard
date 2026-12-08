@@ -58,7 +58,7 @@ class ApiException(HTTPException):
     def __init__(
         self,
         *,
-        detail: Any = None,
+        detail: Any = None,  # convention: allow ANN401 (same type as fastapi.HTTPException.detail)
         headers: dict[str, str] | None = None,
         status_code: int | None = None,
     ):

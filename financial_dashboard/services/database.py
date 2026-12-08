@@ -86,7 +86,9 @@ def _empty_foreign_key_check_response(
     )
 
 
-def _safe_sqlite_schema_name(value: object) -> str:
+def _safe_sqlite_schema_name(
+    value: object,
+) -> str:  # convention: allow object-annotation (narrows any PRAGMA value)
     """Bound schema identifiers and replace characters unsafe for JSON output."""
     if not isinstance(value, str) or not value:
         return "[invalid]"

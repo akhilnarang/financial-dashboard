@@ -107,6 +107,13 @@ _NOTIFIED_ROW_FIELDS = (
 )
 
 
+class LoadedEmail(NamedTuple):
+    """An email and the transaction that it made."""
+
+    email: Email
+    transaction: Transaction | None
+
+
 @router.get("/emails", response_class=HTMLResponse)
 async def email_list(
     request: FastAPIRequest,
@@ -217,9 +224,7 @@ async def email_list(
     )
 
 
-async def _load_email(
-    session: AsyncSession, email_id: int
-) -> tuple[Email, Transaction | None] | None:
+async def _load_email(session: AsyncSession, email_id: int) -> LoadedEmail | None:
     """Load an Email with its linked Transaction (if any), or None."""
     result = await session.execute(
         select(Email, Transaction)
@@ -229,7 +234,7 @@ async def _load_email(
     row = result.first()
     if not row:
         return None
-    return tuple(row)  # type: ignore[return-value]
+    return LoadedEmail(row[0], row[1])
 
 
 @router.get("/emails/{email_id}/detail", response_class=HTMLResponse)

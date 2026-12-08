@@ -25,6 +25,7 @@ import datetime
 import random
 from calendar import monthrange
 from decimal import Decimal
+from typing import NamedTuple
 
 from scripts.synth import constants as C
 from scripts.synth.coverage import compute_coverage
@@ -180,6 +181,16 @@ _MERCHANTS = (
     ("BIG BAZAAR", "groceries"),
     ("DMART", "groceries"),
 )
+
+
+class BuiltTransactions(NamedTuple):
+    """The transactions of a scenario and what derives from them."""
+
+    txns: list[SynthTransaction]
+    emails: list[SynthEmail]
+    sms: list[SynthSms]
+    balances: dict[int, Decimal]
+    cc_outstanding: dict[int, Decimal]
 
 
 def build_scenario(
@@ -720,7 +731,11 @@ def _build_statement_uploads(
     services over scenario-derived rows (see :mod:`scripts.synth.reconcile`),
     not hand-invented counts.
     """
-    from scripts.synth.reconcile import reconcile_bank_offline, reconcile_cc_offline
+    from scripts.synth.reconcile import (
+        DateWindow,
+        reconcile_bank_offline,
+        reconcile_cc_offline,
+    )
 
     cc_acct = next(a for a in accounts if a.label == "HDFC Millennia CC")
     cc_acct_2 = next(a for a in accounts if a.label == "ICICI Sapphiro CC")
@@ -730,7 +745,7 @@ def _build_statement_uploads(
     period_end_date = as_of - datetime.timedelta(days=20)
     period_end = period_end_date.strftime("%d/%m/%Y")
     period_lo = period_end_date - datetime.timedelta(days=30)
-    window = (period_lo, period_end_date)
+    window = DateWindow(period_lo, period_end_date)
 
     # CC outstanding clamped to a non-negative minimum (the primary card is unpaid).
     cc_due_raw = cc_outstanding.get(cc_acct.pk, Decimal("0.00"))
@@ -1161,13 +1176,7 @@ def _build_transactions(
     as_of: datetime.date,
     accounts: list[SynthAccount],
     cards: list[SynthCard],
-) -> tuple[
-    list[SynthTransaction],
-    list[SynthEmail],
-    list[SynthSms],
-    dict[int, Decimal],
-    dict[int, Decimal],
-]:
+) -> BuiltTransactions:
     """Build the full transaction set plus the emails/SMS that sourced them.
 
     Returns the transactions, emails, SMS, the final per-account running
@@ -1750,7 +1759,7 @@ def _build_transactions(
     # --- Full category-vocabulary coverage (one row per otherwise-missing slug)
     _add_category_coverage(rng, as_of, savings, primary_cc, txns, push, apply_balance)
 
-    return txns, emails, sms, balances, cc_outstanding
+    return BuiltTransactions(txns, emails, sms, balances, cc_outstanding)
 
 
 def _txn(

@@ -508,7 +508,11 @@ async def run_turn(
             decision_id,
             json.dumps(prompt_records, ensure_ascii=False),
             json.dumps(output_records, ensure_ascii=False, default=str),
-            getattr(response, "explanation", None),
+            (
+                response.explanation
+                if isinstance(response, CategoryProposal | ToolCalls)
+                else None
+            ),
             last_result.provider if last_result is not None else None,
             last_result.model if last_result is not None else None,
             last_result.prompt_version if last_result is not None else None,
@@ -639,7 +643,7 @@ async def run_turn(
                         code="transaction_changed",
                     )
                 )
-        if isinstance(response, (Answer, Clarification, CategoryProposal)):
+        if isinstance(response, Answer | Clarification | CategoryProposal):
             if isinstance(response, Clarification):
                 pending = response.pending_confirmation
                 if pending is not None:
@@ -1310,7 +1314,7 @@ class SavedProposal(NamedTuple):
 async def _save_proposal(
     session: AsyncSession,
     response: CategoryProposal,
-    target: object,
+    target: AssistantTransaction | None,
     interaction_id: int | None,
 ) -> SavedProposal:
     """Save the valid candidates of a proposal, and drop the rest.
@@ -1318,7 +1322,6 @@ async def _save_proposal(
     The caller must render buttons from the returned proposal. Its candidate
     order is the order that the saved decision stores.
     """
-    target = cast(AssistantTransaction | None, target)
     if target is None:
         raise MutationRejected("category proposal target is not trusted")
     if response.transaction_id != target.id:

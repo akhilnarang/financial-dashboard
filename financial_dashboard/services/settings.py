@@ -12,7 +12,7 @@ refreshed on every write.
 import json
 import logging
 from dataclasses import dataclass
-from typing import Literal, Mapping
+from typing import Literal, Mapping, NamedTuple
 
 from sqlalchemy import select
 
@@ -244,6 +244,13 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
 _cache: dict[str, str] = {}
 
 
+class FormUpdates(NamedTuple):
+    """The parsed values of a settings form, and the reasons it is invalid."""
+
+    updates: dict[str, str]
+    errors: list[str]
+
+
 def get_all_settings() -> dict[str, str]:
     """Return a snapshot of all cached settings."""
     return dict(_cache)
@@ -413,7 +420,7 @@ def get_grouped_settings() -> dict[str, list[dict]]:
 
 def parse_form_updates(
     form: Mapping[object, object],
-) -> tuple[dict[str, str], list[str]]:
+) -> FormUpdates:
     """Parse and validate a settings form submission.
 
     Returns (updates, errors). If errors is non-empty, updates should not
@@ -461,7 +468,7 @@ def parse_form_updates(
                     )
                     continue
                 updates[key] = raw
-    return updates, errors
+    return FormUpdates(updates, errors)
 
 
 async def assert_master_key_or_no_secrets(session) -> None:

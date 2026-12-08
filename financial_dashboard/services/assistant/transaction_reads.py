@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from collections.abc import Iterable
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import ColumnElement, Select, and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, Row, Select, and_, func, literal, or_, select
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -181,7 +181,7 @@ def _redacted(value: str | None, name_tokens: tuple[str, ...]) -> str | None:
 
 
 def _projection(
-    row: Any,
+    row: Row[Any],
     *,
     name_tokens: tuple[str, ...],
     review_gate_reason: str | None = None,

@@ -414,7 +414,7 @@ def _parse_provisional_cc_payment(sms: SmsMessage):
 
 def _account_masks(account: Account) -> list[str]:
     masks = [account.account_number or ""]
-    masks.extend(card.card_mask or "" for card in getattr(account, "cards", []) or [])
+    masks.extend(card.card_mask or "" for card in account.cards)
     return masks
 
 

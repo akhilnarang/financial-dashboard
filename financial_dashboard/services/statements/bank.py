@@ -83,6 +83,7 @@ from financial_dashboard.services.statements.skip_summary import import_skip_sum
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_statement_balance_note,
     send_transaction_notification,
@@ -1771,14 +1772,14 @@ async def process_bank_statement_email(
             session, upload, parsed, account, recon
         )
 
-        imported_txns: list[tuple[int, dict]] = []
+        imported_txns: list[NotifiedTransaction] = []
         for txn in imported_rows:
             account_obj = (
                 await session.get(Account, txn.account_id) if txn.account_id else None
             )
             card_obj = await session.get(Card, txn.card_id) if txn.card_id else None
             imported_txns.append(
-                (
+                NotifiedTransaction(
                     txn.id,
                     {
                         "bank": txn.bank,

@@ -2,7 +2,7 @@
 
 import logging
 from datetime import date as _date, datetime as _datetime
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, NamedTuple, cast
 from urllib.parse import urlencode
 
 if TYPE_CHECKING:
@@ -42,6 +42,13 @@ router = APIRouter()
 templates = (
     get_templates()
 )  # matches the pattern in web/emails.py and web/bank_statements.py
+
+
+class LoadedSms(NamedTuple):
+    """An SMS and the transaction that it made."""
+
+    sms: SmsMessage
+    transaction: Transaction | None
 
 
 @router.post("/sms/{sms_id}/reparse", response_model=ReparseSmsResponse)
@@ -387,9 +394,7 @@ async def sms_list(
     )
 
 
-async def _load_sms(
-    session: AsyncSession, sms_id: int
-) -> tuple[SmsMessage, Transaction | None] | None:
+async def _load_sms(session: AsyncSession, sms_id: int) -> LoadedSms | None:
     """Load an SmsMessage with its linked Transaction (if any), or None.
 
     Looks up the linked Transaction via sms.transaction_id (not the
@@ -404,7 +409,7 @@ async def _load_sms(
         if sms.transaction_id
         else None
     )
-    return sms, txn
+    return LoadedSms(sms, txn)
 
 
 @router.get("/sms/{sms_id}/detail", response_class=HTMLResponse)

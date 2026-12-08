@@ -169,7 +169,7 @@ def parse_result(data: Mapping[str, Any], active_slugs: list[str]) -> LlmResult:
     raw_candidates = data.get("candidates", [])
     candidates: list[LlmCandidate] = []
     if isinstance(raw_candidates, Sequence) and not isinstance(
-        raw_candidates, (str, bytes)
+        raw_candidates, str | bytes
     ):
         for item in raw_candidates:
             if not isinstance(item, Mapping):

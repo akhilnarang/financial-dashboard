@@ -186,7 +186,7 @@ async def _label_addon_card_holders(conn: AsyncConnection) -> None:
     Some statements name an add-on holder only as ``ADDON`` and the card's
     last 4 digits. The account's card with those digits names the person.
     """
-    from financial_dashboard.services.statements.cc import addon_card_label
+    from financial_dashboard.services.statements.cc import CardLabel, addon_card_label
 
     marker = (
         await conn.execute(
@@ -196,11 +196,11 @@ async def _label_addon_card_holders(conn: AsyncConnection) -> None:
     ).first()
     if marker is not None:
         return
-    cards: dict[int, list[tuple[str, str | None]]] = {}
+    cards: dict[int, list[CardLabel]] = {}
     for account_id, mask, label in await conn.execute(
         text("SELECT account_id, card_mask, label FROM cards ORDER BY id")
     ):
-        cards.setdefault(account_id, []).append((mask, label))
+        cards.setdefault(account_id, []).append(CardLabel(mask, label))
     rows = await conn.execute(
         text(
             "SELECT id, account_id, card_holder FROM transactions "

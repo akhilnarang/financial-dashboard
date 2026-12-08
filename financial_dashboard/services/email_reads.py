@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+from typing import NamedTuple
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,11 @@ from financial_dashboard.integrations.email.body import (
     load_or_fetch_raw_email,
 )
 from financial_dashboard.schemas import emails as email_schemas
-from financial_dashboard.services.read_helpers import bound_text, order_batch
+from financial_dashboard.services.read_helpers import (
+    BoundedText,
+    bound_text,
+    order_batch,
+)
 
 _LIST_ERROR_LIMIT = 1_000
 _HEADER_LIMIT = 1_000
@@ -39,6 +44,15 @@ class EmailRawReadError(Exception):
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class EmailLinks(NamedTuple):
+    """The capped links of several emails, by email id."""
+
+    transactions: dict[int, list[email_schemas.EmailTransactionLink]]
+    transactions_truncated: set[int]
+    statements: dict[int, list[email_schemas.EmailStatementLink]]
+    statements_truncated: set[int]
 
 
 def _raw_load_reason(error: str | None) -> str:
@@ -87,15 +101,10 @@ def _email_columns():
 async def _load_links(
     session: AsyncSession,
     email_ids: list[int],
-) -> tuple[
-    dict[int, list[email_schemas.EmailTransactionLink]],
-    set[int],
-    dict[int, list[email_schemas.EmailStatementLink]],
-    set[int],
-]:
+) -> EmailLinks:
     """Load capped transaction and statement links for several emails."""
     if not email_ids:
-        return {}, set(), {}, set()
+        return EmailLinks({}, set(), {}, set())
 
     txn_ranked = (
         select(
@@ -217,7 +226,9 @@ async def _load_links(
         if len(candidates) > _LINK_LIMIT:
             statements_truncated.add(email_id)
 
-    return transactions, transactions_truncated, statements, statements_truncated
+    return EmailLinks(
+        transactions, transactions_truncated, statements, statements_truncated
+    )
 
 
 def _summary(
@@ -227,7 +238,7 @@ def _summary(
     transactions_truncated: set[int],
     statements: dict[int, list[email_schemas.EmailStatementLink]],
     statements_truncated: set[int],
-    detail_error: tuple[str | None, bool] | None = None,
+    detail_error: BoundedText | None = None,
 ) -> email_schemas.EmailRead:
     """Map one projected email row and its capped links to a schema."""
     error, error_truncated = (

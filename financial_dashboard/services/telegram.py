@@ -107,6 +107,21 @@ _SMS_DUPLICATE_HEADER = re.compile(
 )
 
 
+class NotifiedTransaction(NamedTuple):
+    """One imported transaction and the fields that its notification shows."""
+
+    txn_id: int
+    info: dict
+
+
+class SmsDuplicateCallback(NamedTuple):
+    """The choice that a duplicate-SMS button carries."""
+
+    action: Literal["merge", "create_new"]
+    sms_id: int
+    transaction_id: int | None
+
+
 def is_sms_duplicate_prompt(text: str) -> bool:
     """Identify the exact deferred-SMS prompt in Bot API or rendered form."""
     first_line = text.splitlines()[0] if text else ""
@@ -404,7 +419,7 @@ async def send_bulk_summary(
     *,
     account_label: str | None = None,
     source: str | None = None,
-    txns: list[tuple[int, dict]] | None = None,
+    txns: list[NotifiedTransaction] | None = None,
 ) -> None:
     """Send a single summary when too many transactions arrive at once."""
     app = tg_app
@@ -943,7 +958,7 @@ async def send_enrichment_notification(
 
 def _parse_sms_duplicate_callback(
     data: str,
-) -> tuple[Literal["merge", "create_new"], int, int | None] | None:
+) -> SmsDuplicateCallback | None:
     if len(data.encode()) > 64:
         return None
     parts = data.split(":")
@@ -962,7 +977,7 @@ def _parse_sms_duplicate_callback(
     if any(value <= 0 for value in ids):
         return None
     transaction_id = ids[1] if action == "merge" else None
-    return action, ids[0], transaction_id
+    return SmsDuplicateCallback(action, ids[0], transaction_id)
 
 
 async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) -> None:

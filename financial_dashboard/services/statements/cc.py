@@ -113,6 +113,7 @@ from financial_dashboard.services.settings import (
 )
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_transaction_notification,
 )
@@ -244,6 +245,13 @@ class CopyKey(NamedTuple):
 
 
 logger = logging.getLogger(__name__)
+
+
+class CardLabel(NamedTuple):
+    """The mask and the label of one registered card."""
+
+    mask: str
+    label: str | None
 
 
 def parse_statement(pdf_path: Path, password: str | None = None, bank: str = "auto"):
@@ -1481,9 +1489,7 @@ def card_holder_name(person: str | None) -> str | None:
     return " ".join(person.split()).title() if person and person.strip() else None
 
 
-def addon_card_label(
-    person: str | None, cards: Iterable[tuple[str, str | None]]
-) -> str | None:
+def addon_card_label(person: str | None, cards: Iterable[CardLabel]) -> str | None:
     """Return the label of the add-on card that a statement names by its digits.
 
     Args:
@@ -1523,7 +1529,9 @@ async def statement_card_holder(
             .where(Card.account_id == account_id)
             .order_by(Card.id)
         )
-        if label := addon_card_label(person, cards):
+        if label := addon_card_label(
+            person, (CardLabel(row.card_mask, row.label) for row in cards)
+        ):
             return label
     return card_holder_name(person)
 
@@ -2858,14 +2866,14 @@ async def process_statement_email(
             session, upload, parsed, account, recon
         )
 
-        imported_txns: list[tuple[int, dict]] = []
+        imported_txns: list[NotifiedTransaction] = []
         for txn in imported_rows:
             account_obj = (
                 await session.get(Account, txn.account_id) if txn.account_id else None
             )
             card_obj = await session.get(Card, txn.card_id) if txn.card_id else None
             imported_txns.append(
-                (
+                NotifiedTransaction(
                     txn.id,
                     {
                         "bank": txn.bank,

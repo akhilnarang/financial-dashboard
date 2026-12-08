@@ -27,9 +27,8 @@
   "financial_dashboard/services/statement_reads.py": 16,
   "financial_dashboard/services/statements/bank.py": 2,
   "financial_dashboard/services/statements/cc.py": 7,
-  "financial_dashboard/services/statements/dates.py": 2,
   "financial_dashboard/services/telegram.py": 19,
-  "financial_dashboard/services/txn_merge.py": 11,
+  "financial_dashboard/services/txn_merge.py": 6,
   "financial_dashboard/web/statements.py": 2,
   "scripts/synth/coverage.py": 1,
   "scripts/synth/identity.py": 1,
@@ -82,12 +81,6 @@
   "scripts/synth/loader.py": 1,
   "scripts/synth/reconcile.py": 2
  },
- "ANN401": {
-  "financial_dashboard/exceptions.py": 1,
-  "financial_dashboard/services/__init__.py": 1,
-  "financial_dashboard/services/assistant/transaction_reads.py": 1,
-  "financial_dashboard/services/statement_previews.py": 3
- },
  "class-after-function": {
   "financial_dashboard/core/auth.py": 1,
   "financial_dashboard/db/models.py": 32,
@@ -116,28 +109,6 @@
   "financial_dashboard/web/emails.py": 1,
   "financial_dashboard/web/sms.py": 1,
   "scripts/synth/identity.py": 1
- },
- "getattr-default": {
-  "financial_dashboard/services/assistant/orchestrator.py": 1,
-  "financial_dashboard/services/assistant/provider.py": 7,
-  "financial_dashboard/services/statement_payments.py": 1,
-  "financial_dashboard/services/txn_merge.py": 1,
-  "scripts/auth.py": 1
- },
- "isinstance-tuple": {
-  "financial_dashboard/services/assistant/orchestrator.py": 1,
-  "financial_dashboard/services/assistant/provider.py": 1,
-  "financial_dashboard/services/categorization/llm.py": 1,
-  "financial_dashboard/services/duplicate_resolution.py": 1
- },
- "object-annotation": {
-  "financial_dashboard/services/assistant/contracts.py": 1,
-  "financial_dashboard/services/assistant/evals.py": 1,
-  "financial_dashboard/services/assistant/orchestrator.py": 1,
-  "financial_dashboard/services/assistant/prompt.py": 1,
-  "financial_dashboard/services/assistant/provider.py": 2,
-  "financial_dashboard/services/database.py": 1,
-  "financial_dashboard/services/txn_merge.py": 5
  },
  "public-docstring": {
   "financial_dashboard/api/__init__.py": 1,
@@ -285,29 +256,5 @@
   "scripts/synth/reconcile.py": 2,
   "scripts/synth/safety.py": 4,
   "scripts/synth/scenario.py": 7
- },
- "tuple-signature": {
-  "financial_dashboard/services/account_reads.py": 2,
-  "financial_dashboard/services/cashflow/report.py": 1,
-  "financial_dashboard/services/categorization/merchant_rules.py": 1,
-  "financial_dashboard/services/duplicate_merge.py": 1,
-  "financial_dashboard/services/email_reads.py": 2,
-  "financial_dashboard/services/linker.py": 1,
-  "financial_dashboard/services/person_identifiers.py": 1,
-  "financial_dashboard/services/settings.py": 1,
-  "financial_dashboard/services/statement_previews.py": 1,
-  "financial_dashboard/services/statements/cc.py": 1,
-  "financial_dashboard/services/statements/dates.py": 2,
-  "financial_dashboard/services/telegram.py": 2,
-  "financial_dashboard/services/transaction_filters.py": 1,
-  "financial_dashboard/services/transaction_reads.py": 1,
-  "financial_dashboard/services/transactions.py": 1,
-  "financial_dashboard/services/txn_merge.py": 1,
-  "financial_dashboard/web/emails.py": 1,
-  "financial_dashboard/web/sms.py": 1,
-  "scripts/main.py": 1,
-  "scripts/populate.py": 1,
-  "scripts/synth/reconcile.py": 2,
-  "scripts/synth/scenario.py": 1
  }
 }

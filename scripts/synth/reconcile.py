@@ -39,6 +39,13 @@ class _DbTxn(NamedTuple):
     raw_description: str | None
 
 
+class DateWindow(NamedTuple):
+    """The first and the last date of a statement period."""
+
+    lo: datetime.date
+    hi: datetime.date
+
+
 def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
     out: list[_DbTxn] = []
     for i, t in enumerate(scenario_txns):
@@ -93,7 +100,7 @@ def reconcile_cc_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     period_end: datetime.date,
     include_missing: bool = True,
 ) -> dict | None:
@@ -145,7 +152,7 @@ def reconcile_bank_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     closing_balance: str,
 ) -> dict | None:
     """Run the real :func:`reconcile_bank_statement` over scenario rows.

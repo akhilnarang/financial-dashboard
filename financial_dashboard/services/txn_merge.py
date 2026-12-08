@@ -9,7 +9,7 @@ does NOT commit and does NOT fire Telegram.
 
 import datetime as _dt
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Literal, NamedTuple
 
@@ -71,6 +71,13 @@ class MatchEvidence:
     candidate_ids_truncated: bool = False
     gates: list[str] = field(default_factory=list)
     reason: str = "not_evaluated"
+
+
+class TimeWindow(NamedTuple):
+    """The bounds of a search around one point in time."""
+
+    lo: datetime
+    hi: datetime
 
 
 def _record_match_evidence(
@@ -186,7 +193,9 @@ _ENRICHMENT_FIELDS = (
 _MASK_FIELDS = ("card_mask", "account_mask")
 
 
-def _as_str(val: object) -> str | None:
+def _as_str(
+    val: object,
+) -> str | None:  # convention: allow object-annotation (narrows any column value)
     # The downgrade checks only run for string-valued enrichment fields, but
     # callers iterate ORM column values typed as `object`. Narrow to the
     # str | None the string helpers expect; anything non-str behaves as the
@@ -234,7 +243,11 @@ def sync_counterparty_source(txn: Transaction, incoming: dict) -> None:
     txn.counterparty_source = str(incoming.get("counterparty_source") or "bank")
 
 
-def _is_information_downgrade(field: str, old_val: object, new_val: object) -> bool:
+def _is_information_downgrade(
+    field: str, old_val: object, new_val: object
+) -> (
+    bool
+):  # convention: allow object-annotation (takes any column value and narrows it)
     # Only the three string-valued fields below can degrade; every other
     # field short-circuits to False without touching old_val/new_val, so the
     # `object` annotation is honest about what callers actually pass.
@@ -261,7 +274,7 @@ def _is_information_downgrade(field: str, old_val: object, new_val: object) -> b
 
 
 def compute_enrichment_diff(
-    existing, incoming: dict, channel: Channel
+    existing: Transaction, incoming: dict, channel: Channel
 ) -> EnrichmentDiff:
     """Pure function. Does NOT mutate.
 
@@ -324,7 +337,7 @@ def compute_enrichment_diff(
 
 
 def compute_applied_enrichment_diff(
-    existing,
+    existing: Transaction,
     incoming: dict,
     channel: Channel,
     match_kind: MatchKind | None = "standard",
@@ -341,13 +354,15 @@ def compute_applied_enrichment_diff(
     return diff
 
 
-def _incoming_time_is_earlier(existing, incoming: dict, new_time, old_time) -> bool:
+def _incoming_time_is_earlier(
+    existing: Transaction, incoming: dict, new_time: time, old_time: time
+) -> bool:
     """True iff the incoming (date, transaction_time) point is strictly
     earlier than the existing one. When both sides have transaction_date,
     compare full datetimes so a cross-midnight pair (23:59 vs 00:01 the
     next day) is handled correctly; otherwise compare time-of-day alone.
     """
-    existing_date = getattr(existing, "transaction_date", None)
+    existing_date = existing.transaction_date
     incoming_date = incoming.get("transaction_date") or existing_date
     if existing_date is not None and incoming_date is not None:
         return datetime.combine(incoming_date, new_time) < datetime.combine(
@@ -593,7 +608,7 @@ async def _gather_fuzzy_candidates(
 
 def _references_prove_distinct(
     incoming_ref: str,
-    incoming_email_type: object,
+    incoming_email_type: str | None,
     channel: Channel,
     candidate: Transaction,
 ) -> bool:
@@ -753,7 +768,11 @@ def _decide(
     )
 
 
-def _normalized_currency(value: object) -> str:
+def _normalized_currency(
+    value: object,
+) -> (
+    str
+):  # convention: allow object-annotation (normalizes any value to a currency code)
     return str(value or "INR").strip().upper()
 
 
@@ -1095,11 +1114,11 @@ async def _find_am_pm_alias_match(
 
     anchor = datetime.combine(txn_date, incoming_time)
 
-    def _window(offset_hours: int) -> tuple[datetime, datetime]:
+    def _window(offset_hours: int) -> TimeWindow:
         center = anchor + timedelta(hours=offset_hours)
         lo = center - timedelta(minutes=_FUZZY_MATCH_WINDOW_MINUTES)
         hi = center + timedelta(minutes=_FUZZY_MATCH_WINDOW_MINUTES)
-        return lo, hi
+        return TimeWindow(lo, hi)
 
     from sqlalchemy import and_, or_
     from sqlalchemy import func as sa_func
