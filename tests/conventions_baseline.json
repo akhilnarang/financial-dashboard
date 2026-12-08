@@ -286,14 +286,20 @@
   "scripts/synth/safety.py": 4,
   "scripts/synth/scenario.py": 7
  },
- "tuple-return": {
+ "tuple-signature": {
+  "financial_dashboard/services/account_reads.py": 2,
   "financial_dashboard/services/cashflow/report.py": 1,
+  "financial_dashboard/services/categorization/merchant_rules.py": 1,
   "financial_dashboard/services/duplicate_merge.py": 1,
-  "financial_dashboard/services/email_reads.py": 1,
+  "financial_dashboard/services/email_reads.py": 2,
   "financial_dashboard/services/linker.py": 1,
+  "financial_dashboard/services/person_identifiers.py": 1,
   "financial_dashboard/services/settings.py": 1,
+  "financial_dashboard/services/statement_previews.py": 1,
+  "financial_dashboard/services/statements/cc.py": 1,
   "financial_dashboard/services/statements/dates.py": 2,
-  "financial_dashboard/services/telegram.py": 1,
+  "financial_dashboard/services/telegram.py": 2,
+  "financial_dashboard/services/transaction_filters.py": 1,
   "financial_dashboard/services/transaction_reads.py": 1,
   "financial_dashboard/services/transactions.py": 1,
   "financial_dashboard/services/txn_merge.py": 1,
@@ -301,6 +307,7 @@
   "financial_dashboard/web/sms.py": 1,
   "scripts/main.py": 1,
   "scripts/populate.py": 1,
+  "scripts/synth/reconcile.py": 2,
   "scripts/synth/scenario.py": 1
  }
 }

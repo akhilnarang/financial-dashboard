@@ -41,30 +41,29 @@ class ErDiagram(NamedTuple):
     edges: set[frozenset[str]]
 
 
-def _is_fixed_tuple(annotation: ast.expr) -> bool:
-    """Tell if an annotation is a fixed-size tuple, optionally ``| None``.
+def _has_fixed_tuple(annotation: ast.expr | None) -> bool:
+    """Tell if an annotation holds a fixed-size tuple at any depth.
 
     Args:
-        annotation: The return annotation of a function.
+        annotation: A parameter or return annotation, or None.
 
     Returns:
-        True for ``tuple[A, B]``. False for the variadic ``tuple[A, ...]``.
+        True for ``tuple[A, B]`` and ``list[tuple[A, B]]``. False for the
+        variadic ``tuple[A, ...]``.
     """
-    if isinstance(annotation, ast.BinOp):
-        return _is_fixed_tuple(annotation.left) or _is_fixed_tuple(annotation.right)
-    if not (
-        isinstance(annotation, ast.Subscript)
-        and isinstance(annotation.value, ast.Name)
-        and annotation.value.id == "tuple"
-    ):
+    if annotation is None:
         return False
-    items = annotation.slice
-    return not (
-        isinstance(items, ast.Tuple)
-        and items.elts
-        and isinstance(items.elts[-1], ast.Constant)
-        and items.elts[-1].value is Ellipsis
-    )
+    for node in ast.walk(annotation):
+        match node:
+            case ast.Subscript(value=ast.Name(id="tuple"), slice=items):
+                match items:
+                    case ast.Tuple(elts=[*_, ast.Constant(value=last)]):
+                        variadic = last is Ellipsis
+                    case _:
+                        variadic = False
+                if not variadic:
+                    return True
+    return False
 
 
 def _lacks_docstring_sections(node: FunctionNode) -> bool:
@@ -127,8 +126,8 @@ def _function_findings(node: FunctionNode) -> Iterator[str]:
     """
     args = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
     annotations = [arg.annotation for arg in args] + [node.returns]
-    if node.returns is not None and _is_fixed_tuple(node.returns):
-        yield "tuple-return"
+    if any(_has_fixed_tuple(annotation) for annotation in annotations):
+        yield "tuple-signature"
     for annotation in annotations:
         if isinstance(annotation, ast.Name) and annotation.id == "object":
             yield "object-annotation"
