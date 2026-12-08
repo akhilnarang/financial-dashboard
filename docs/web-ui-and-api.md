@@ -1,0 +1,35 @@
+# Web UI and API
+
+## Web UI
+- **Dashboard** (`/`): Month-to-date stats (debit/credit/net flow, transaction count), operational stats (total emails, active rules), recent transactions, poll status and trigger.
+- **Transactions** (`/transactions`): Paginated list (50/page) with filtering by bank, account, card, direction, and date range. Sortable by date, amount, bank, or counterparty. Clicking a row opens a detail modal.
+- **Transaction Notes**: Each transaction has an editable note field that auto-saves via `POST /api/transactions/{id}/note`.
+- **Original Email Viewer**: Re-fetches the raw email from the provider on demand and renders the HTML body in a sandboxed iframe with restrictive CSP headers.
+- **Emails** (`/emails`): Last 200 fetched emails with status (pending/parsed/failed/skipped).
+- **Accounts** (`/accounts`): CRUD for bank accounts and credit cards.
+- **Email Sources** (`/sources`): CRUD for Gmail/Fastmail credentials. Test connectivity with `POST /api/sources/{id}/test`.
+- **Rules** (`/rules`): CRUD for fetch rules (sender, subject, folder, bank, source assignment). Rules can be enabled/disabled individually.
+- **Owed** (`/receivables`): Read-only lists of open receivables ("Owed to me") and payables ("I owe") with amount, paid, outstanding, and links to the charge and payment rows.
+- **Statements** (`/statements`): CC statement upload, reconciliation view, import controls, retry with password, and reprocess-failed-emails action.
+
+## API Routes
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/poll/status` | Returns current poll state, progress, last stats, last error |
+| `POST` | `/api/transactions/{id}/note` | Update the freeform note on a transaction (JSON body: `{"note": "..."}`) |
+| `POST` | `/api/transactions/apply` | Change note, category, cashflow exclusion, void state, amount and currency on many transactions as one unit; `dry_run` defaults to true. A card payment row, a statement row, and a row linked to a receivable (for a non-INR currency) refuse an amount or currency change |
+| `POST` | `/api/sources/{id}/test` | Test connectivity for an email source; returns `{"ok": bool, "message"/"error": str}` |
+| `GET` | `/api/categories` | List every category slug with its label, active flag and bank-scope cashflow bucket |
+| `POST` | `/api/categories` | Create a user category (`{"slug", "bucket"?}`). The slug is normalized; `bucket` is `expense` (default) or `income`. A built-in slug, or an existing slug that already has a bucket, returns 409; an existing slug with no bucket gets the bucket; another bucket returns 422 |
+| `GET` | `/api/merchant-rules` | List merchant→category rules |
+| `POST` | `/api/merchant-rules` | Add or update a rule (`{"pattern", "category", "priority"?}`); the next categorization uses it |
+| `DELETE` | `/api/merchant-rules/{id}` | Deactivate a rule; the next categorization stops using it, and a restart does not reseed it |
+| `GET` | `/api/receivables?status=open` | List receivables with `paid`, `outstanding`, and linked row ids |
+| `POST` | `/api/receivables` | Create a receivable (`kind` defaults to `receivable`, or `payable`; `person`, `amount`, `note`, optional `charge_transaction_ids`/`payment_transaction_ids`) |
+| `PATCH` | `/api/receivables/{id}` | Change `amount`, `note`, `status`, or `person` |
+| `POST`/`DELETE` | `/api/receivables/{id}/links[/{transaction_id}]` | Link a row with a `role`, or unlink it |
+| `GET`/`POST` | `/api/receivables/identifiers` | List person identifiers, or store one (`person`, `kind` = `counterparty`/`vpa`/`phone`, `value`) |
+| `POST` | `/api/mcp` | Read-only MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`) and reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`) |
+
+All other routes are HTML (Jinja2 templates). Form submissions use POST + redirect (PRG pattern).

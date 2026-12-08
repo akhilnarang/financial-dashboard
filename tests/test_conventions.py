@@ -19,6 +19,7 @@ from financial_dashboard.db.models import Base
 
 REPO = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).with_name("conventions_baseline.json")
+SCHEMA_DOC = REPO / "docs" / "database.md"
 SOURCE_ROOTS = ("financial_dashboard", "scripts")
 ROUTER_DIRS = ("financial_dashboard/api", "financial_dashboard/web")
 RUFF_RULES = ("ANN001", "ANN201", "ANN202", "ANN401")
@@ -214,15 +215,15 @@ def count_findings(findings: list[Finding]) -> Counts:
     return counts
 
 
-def _readme_er_diagram() -> ErDiagram:
-    """Parse the Mermaid schema diagram in the README.
+def _docs_er_diagram() -> ErDiagram:
+    """Parse the Mermaid schema diagram in docs/database.md.
 
     Returns:
         The columns of each entity, and each drawn relationship as a pair of
         table names.
     """
-    readme = (REPO / "README.md").read_text()
-    block = readme.split("```mermaid\nerDiagram\n")[1].split("```")[0]
+    doc = SCHEMA_DOC.read_text()
+    block = doc.split("```mermaid\nerDiagram\n")[1].split("```")[0]
     columns: dict[str, set[str]] = {}
     edges: set[frozenset[str]] = set()
     entity: str | None = None
@@ -264,8 +265,8 @@ def test_convention_breaks_match_the_baseline() -> None:
     )
 
 
-def test_readme_schema_matches_the_models() -> None:
-    diagram = _readme_er_diagram()
+def test_docs_schema_matches_the_models() -> None:
+    diagram = _docs_er_diagram()
     tables = Base.metadata.tables
     model_columns = {name: set(table.columns.keys()) for name, table in tables.items()}
     foreign_keys = {
@@ -273,8 +274,8 @@ def test_readme_schema_matches_the_models() -> None:
         for table in tables.values()
         for key in table.foreign_keys
     }
-    readme = (REPO / "README.md").read_text()
-    summary = readme.split("## Database Models\n")[1].split("### Schema Diagram")[0]
+    doc = SCHEMA_DOC.read_text()
+    summary = doc.split("## Database Models\n")[1].split("### Schema Diagram")[0]
 
     assert diagram.columns == model_columns
     assert diagram.edges == foreign_keys
