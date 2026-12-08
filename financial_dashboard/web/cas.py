@@ -29,6 +29,14 @@ router = APIRouter()
 
 @router.get("/cas/upload", response_class=HTMLResponse)
 async def cas_upload_form(request: FastAPIRequest) -> HTMLResponse:
+    """Show the upload form for a depository consolidated account statement.
+
+    Args:
+        request: The incoming request. An ``error`` query parameter shows as a message.
+
+    Returns:
+        The upload page.
+    """
     return templates.TemplateResponse(
         request,
         "cas/upload.html",
@@ -46,6 +54,22 @@ async def cas_upload(
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Ingest a consolidated account statement PDF from the upload form.
+
+    When the ingest fails, the route deletes the saved PDF and shows the reason on the
+    form.
+
+    Args:
+        password: The password of the PDF. Empty means no password.
+        force_replace: Replace an earlier statement for the same portfolio and date,
+            even when the earlier statement holds more data.
+        file: The CAS PDF.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the net-worth page. A redirect to the form with an error when the
+        ingest fails.
+    """
     try:
         payload = await read_bounded_pdf(file)
     except PayloadTooLargeException as exc:

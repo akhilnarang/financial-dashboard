@@ -43,6 +43,25 @@ async def audit_list(
     date_to: datetime.date | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Show one page of the assistant audit log.
+
+    The first page also lists the proactive notifications that were abandoned or
+    cancelled.
+
+    Args:
+        request: The incoming request.
+        page: The page number. The first page is 1.
+        status: Keep only the interactions with this status.
+        trigger: Keep only the interactions that this trigger started.
+        transaction_id: Keep only the interactions about this transaction.
+        action_type: Keep only the interactions with an action of this type.
+        date_from: The first day of the range.
+        date_to: The last day of the range.
+        session: The database session of the request.
+
+    Returns:
+        The audit page.
+    """
     filters = {
         "status": status,
         "trigger": trigger,
@@ -85,6 +104,19 @@ async def audit_detail(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Show the detail panel of one audit interaction.
+
+    The panel links at most three merchant search sources. It links only http and https
+    addresses.
+
+    Args:
+        interaction_id: The ID of the interaction.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The detail fragment. A 404 fragment when the interaction does not exist.
+    """
     detail = await get_audit_detail(session, interaction_id)
     if detail is None:
         return HTMLResponse("<p>Audit interaction not found.</p>", status_code=404)

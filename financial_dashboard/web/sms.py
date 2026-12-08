@@ -66,7 +66,18 @@ async def reparse_sms(
 ) -> ReparseSmsResponse:
     """Reparse one SMS. ``force_new=true`` is the manual confirmation that a
     ``[dup-defer]`` row is a genuine separate transaction: it bypasses the
-    duplicate matcher and forces a new row (idempotent if already linked)."""
+    duplicate matcher and forces a new row (idempotent if already linked).
+
+    Args:
+        sms_id: The ID of the SMS.
+        force_new: Create a new transaction for an SMS that the duplicate matcher held
+            back.
+        session: The database session of the request.
+
+    Returns:
+        A message, the new status of the SMS, the ID of its transaction and the fields
+        that the SMS changed on an existing transaction.
+    """
     sms = await session.get(SmsMessage, sms_id)
     if sms is None:
         raise NotFoundException(detail="SMS not found")
@@ -162,6 +173,18 @@ async def reparse_sms(
 async def reparse_all_failed_sms(
     session: AsyncSession = Depends(get_session),
 ) -> ReparseAllSmsResponse:
+    """Reparse every SMS that is pending or in error.
+
+    Each SMS runs in its own transaction, so one failure does not undo the others. The
+    notifications and the payment checks of a normal SMS also run here.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The counts of SMS that were processed, that enriched an existing transaction,
+        that still fail and that were skipped.
+    """
     # 1. Read row IDs and build the link context in one read pass, then
     # close that transaction. ``LinkContext`` holds only preloaded
     # primitives (masks / account_ids / card_ids / types), so it survives
@@ -307,6 +330,27 @@ async def sms_list(
     q: Annotated[str | None, Query()] = None,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show one page of the forwarded SMS with optional filters.
+
+    The newest SMS come first. The page also shows the count of SMS that need attention.
+
+    Args:
+        request: The incoming request.
+        page: The page number. The first page is 1. A number past the end shows the last
+            page.
+        page_size: The number of rows per page.
+        bank: Keep only the SMS of this bank.
+        status: Keep only the SMS with this processing status.
+        date_from: Keep the SMS received on or after this day, as ``YYYY-MM-DD``. The
+            route ignores a value that is not a date.
+        date_to: Keep the SMS received on or before this day, as ``YYYY-MM-DD``. The
+            route ignores a value that is not a date.
+        q: Text to find in the sender or the body. The match ignores case.
+        session: The database session of the request.
+
+    Returns:
+        The SMS page.
+    """
     stmt = select(SmsMessage)
     if bank:
         stmt = stmt.where(SmsMessage.bank == bank)
@@ -414,6 +458,16 @@ async def sms_detail(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the detail panel of one SMS with its transaction.
+
+    Args:
+        sms_id: The ID of the SMS.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The detail fragment. A 404 fragment when the SMS does not exist.
+    """
     loaded = await _load_sms(session, sms_id)
     if loaded is None:
         return HTMLResponse("<p>SMS not found.</p>", 404)
@@ -431,6 +485,16 @@ async def sms_page(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the full page of one SMS with its transaction.
+
+    Args:
+        sms_id: The ID of the SMS.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The SMS page. A 404 fragment when the SMS does not exist.
+    """
     loaded = await _load_sms(session, sms_id)
     if loaded is None:
         return HTMLResponse("<p>SMS not found.</p>", 404)

@@ -155,6 +155,28 @@ async def email_list(
     ] = None,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show one page of the fetched emails with optional filters.
+
+    The newest emails come first. The page also shows the count of failed emails.
+
+    Args:
+        request: The incoming request.
+        page: The page number. The first page is 1. A number past the end shows the last
+            page.
+        page_size: The number of rows per page.
+        bank: Keep only the emails whose fetch rule is for this bank.
+        provider: Keep only the emails of this mail provider.
+        status: Keep only the emails with this processing status.
+        date_from: Keep the emails received on or after this day, as ``YYYY-MM-DD``. The
+            route ignores a value that is not a date.
+        date_to: Keep the emails received on or before this day, as ``YYYY-MM-DD``. The
+            route ignores a value that is not a date.
+        q: Text to find in the sender or the subject. The match ignores case.
+        session: The database session of the request.
+
+    Returns:
+        The emails page.
+    """
     stmt = select(Email)
     needs_rule_join = bool(bank)
     if needs_rule_join:
@@ -261,6 +283,16 @@ async def email_detail(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the detail panel of one email with its transaction.
+
+    Args:
+        email_id: The ID of the email.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The detail fragment. A 404 fragment when the email does not exist.
+    """
     loaded = await _load_email(session, email_id)
     if loaded is None:
         return HTMLResponse("<p>Email not found.</p>", 404)
@@ -278,6 +310,16 @@ async def email_page(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the full page of one email with its transaction.
+
+    Args:
+        email_id: The ID of the email.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The email page. A 404 fragment when the email does not exist.
+    """
     loaded = await _load_email(session, email_id)
     if loaded is None:
         return HTMLResponse("<p>Email not found.</p>", 404)
@@ -298,6 +340,19 @@ async def view_original_email(
     email_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Fetch one email from its mail provider and show its body.
+
+    The body is untrusted HTML. The response headers stop scripts, remote styles and
+    caching. An email with no HTML part shows as escaped plain text.
+
+    Args:
+        email_id: The ID of the email.
+        session: The database session of the request.
+
+    Returns:
+        The body of the email. An error fragment when the email, its source or its
+        provider copy is not available.
+    """
     email_row = await session.get(Email, email_id)
     if not email_row or not email_row.source_id or not email_row.remote_id:
         return HTMLResponse("<p>Original email not available.</p>", 404)
@@ -545,6 +600,16 @@ async def reparse_email(
     parse over the row that the email owns, even when a statement or a manual
     edit touched it. Returns JSON so the caller can update the UI without a
     full-page redirect.
+
+    Args:
+        email_id: The ID of the email.
+        force_new: Create a new transaction for an email that the duplicate matcher held
+            back.
+        session: The database session of the request.
+        refresh_from_email: Write the parse over the transaction that the email owns.
+
+    Returns:
+        A message, the new status of the email and the ID of its transaction, if any.
     """
     email_row = await session.get(Email, email_id)
     if not email_row:
@@ -814,7 +879,14 @@ async def reparse_all_failed(
     session: AsyncSession = Depends(get_session),
 ) -> ReparseAllFailedResponse:
     """Re-parse all emails with status='failed', loading raw bytes from the
-    spool or re-fetching from the provider when the spool has aged out."""
+    spool or re-fetching from the provider when the spool has aged out.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The counts of emails that parsed, that were skipped and that still fail.
+    """
 
     succeeded = 0
     skipped = 0
