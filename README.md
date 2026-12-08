@@ -95,6 +95,7 @@ The dashboard stores only the SHA-256 of each token. The old `AUTH_USERNAME`, `A
 - **Cards** are physical cards linked to an account. An account can have multiple cards (primary + addon cards). Each card has a `card_mask` (e.g. `XX1111`).
 - **Addon card support**: Multiple cards can be linked to a single credit card account (e.g. primary + spouse addon). The linker resolves transactions to the correct card and parent account.
 - **Family add-on cards**: The rules set the `family` category on spends, refunds and cashback of a family add-on card. Mark the card as a family add-on in the card form when the issuer gives the add-on its own mask. When the issuer prints the primary mask for all holders, put the holder names in the `categorization.family_card_holders` setting. A manual category stays. To set old rows, run `uv run python scripts/categorize_backfill.py --family --rules-only`.
+- **Family payers**: Put family members' names, as bank narrations print them, in the `categorization.family_payers` setting. A credit from one of them into a bank account gets the `family` category. A debit to them is not changed, because it can be a card bill they pay for you. Your own transfers stay `self_transfer`, even when the narration has a parent's name. The names are also censored before the LLM sees text.
 
 ### Transaction-to-Account Linking (`services/linker.py`)
 Every transaction is auto-linked to an Account (and optionally a Card) using a four-level lookup cascade:

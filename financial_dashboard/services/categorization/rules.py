@@ -23,7 +23,10 @@ from financial_dashboard.services.categorization.slugs import (
     FAMILY_SLUG,
     REFUND_SLUG,
 )
-from financial_dashboard.services.settings import get_self_identifier_tokens
+from financial_dashboard.services.settings import (
+    get_family_payer_tokens,
+    get_self_identifier_tokens,
+)
 
 RULESET_VERSION = "rules-v1"
 
@@ -124,6 +127,7 @@ def has_marker(text_norm: str, markers: tuple[str, ...]) -> bool:
 class RuleConfig(NamedTuple):
     self_name_tokens: tuple[str, ...]
     merchant_rules: tuple[tuple[str, str], ...]
+    family_payer_tokens: tuple[str, ...] = ()
 
 
 class RuleResult(NamedTuple):
@@ -147,6 +151,9 @@ def load_rule_config() -> RuleConfig:
     return base._replace(
         self_name_tokens=tokens,
         merchant_rules=get_merchant_rules(),
+        family_payer_tokens=tuple(
+            t.lower() for t in get_family_payer_tokens() if len(t) >= 3
+        ),
     )
 
 
@@ -277,6 +284,19 @@ def match_rules(fields: dict, config: RuleConfig) -> RuleResult | None:
         for tok in (normalize_counterparty(t) for t in config.self_name_tokens)
     ):
         return RuleResult("self_transfer", 0.9)
+
+    # A family member paying money into a bank account is family money. This
+    # runs after the self check, because an own-account narration can carry a
+    # parent's name. A debit to them can be a card bill they pay for you.
+    if (
+        direction == "credit"
+        and not is_card_credit
+        and any(
+            tok and tok in cp_norm
+            for tok in (normalize_counterparty(t) for t in config.family_payer_tokens)
+        )
+    ):
+        return RuleResult(FAMILY_SLUG, 0.9)
 
     # No narration or merchant evidence, but the account still constrains the
     # answer: a card credit with nothing to go on is overwhelmingly a bill
