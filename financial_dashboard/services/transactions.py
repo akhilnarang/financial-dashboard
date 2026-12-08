@@ -102,6 +102,18 @@ async def update_transaction_note(
     txn_id: int,
     note: str,
 ) -> NoteResult:
+    """Set or clear the note of a transaction and commit.
+
+    Args:
+        session: The database session. The function commits on success.
+        txn_id: The id of the transaction.
+        note: The new note. A blank value clears the note.
+
+    Returns:
+        A success flag and the stored note without outer spaces. The flag is
+        False when the transaction does not exist. A cleared note is returned
+        as an empty string.
+    """
     result = await update_transaction_note_no_commit(session, txn_id, note)
     if result[0]:
         await session.commit()
@@ -114,6 +126,17 @@ async def update_transaction_note(
 async def update_transaction_note_no_commit(
     session: AsyncSession, txn_id: int, note: str
 ) -> NoteResult:
+    """Set or clear the note of a transaction without a commit.
+
+    Args:
+        session: The database session. The caller commits.
+        txn_id: The id of the transaction.
+        note: The new note. A blank value clears the note.
+
+    Returns:
+        A success flag and the stored note. The flag is False when the
+        transaction does not exist. A cleared note is returned as None.
+    """
     txn = await session.get(Transaction, txn_id)
     if not txn:
         return NoteResult(ok=False, note=None)
@@ -132,6 +155,14 @@ async def set_transaction_excluded(
     Set the state to the given value. A repeated request lands the same value. It
     does not toggle. The row keeps its category and every other view. Only the
     cashflow report reads this flag. ``ok`` is False when no such row exists.
+
+    Args:
+        session: The database session. The function commits on success.
+        txn_id: The id of the transaction.
+        excluded: True to drop the transaction from the cashflow. False to include it.
+
+    Returns:
+        A success flag and the stored state.
     """
     result = await set_transaction_excluded_no_commit(session, txn_id, excluded)
     if result.ok:
@@ -142,6 +173,17 @@ async def set_transaction_excluded(
 async def set_transaction_excluded_no_commit(
     session: AsyncSession, txn_id: int, excluded: bool
 ) -> ExcludeResult:
+    """Set whether one transaction is dropped from the cashflow, without a commit.
+
+    Args:
+        session: The database session. The caller commits.
+        txn_id: The id of the transaction.
+        excluded: True to drop the transaction from the cashflow. False to include it.
+
+    Returns:
+        A success flag and the stored state. The flag is False when the
+        transaction does not exist.
+    """
     txn = await session.get(Transaction, txn_id)
     if txn is None:
         return ExcludeResult(ok=False, exclude_from_cashflow=False)
@@ -228,7 +270,17 @@ async def update_transaction_category(
     category: str,
 ) -> CategoryAssignment:
     """Returns (ok, slug). Raises ValueError if the transaction exists but the
-    category is invalid (so callers can return 400, not 404)."""
+    category is invalid (so callers can return 400, not 404).
+
+    Args:
+        session: The database session. The function commits on success.
+        txn_id: The id of the transaction.
+        category: The category slug. An empty value clears the category.
+
+    Returns:
+        A success flag and the assigned slug. The flag is False when the
+        transaction does not exist.
+    """
     from financial_dashboard.services.categorization.manual import (
         CategoryAssignment,
         assign_category_manual,
@@ -420,6 +472,16 @@ async def relink_transaction(
     for the operator-only workflow this endpoint serves (single
     person clicking once per orphan); not race-proof against
     automation.
+
+    Args:
+        session: The database session. The function commits.
+        txn_id: The id of the transaction.
+        account_id: The account to link, or None.
+        card_id: The card to link, or None.
+
+    Returns:
+        The new link with its labels and a flag that tells if the relink marked
+        a statement as paid. None when the transaction does not exist.
     """
     from financial_dashboard.services.reminders import check_payment_received
 

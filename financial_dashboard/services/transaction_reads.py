@@ -65,6 +65,38 @@ def build_transaction_filter_clauses(
 
     Both the public API reader and the assistant reader use this function so
     exact filters and cashflow exclusion semantics cannot drift.
+
+    Args:
+        transaction_id: Keep only the transaction with this id.
+        transaction_ids: Keep only transactions with one of these ids.
+        account_id: Keep only transactions of this account.
+        card_id: Keep only transactions of this card.
+        email_id: Keep only transactions that this email delivered.
+        sms_message_id: Keep only transactions that this SMS delivered.
+        statement_upload_id: Keep only transactions imported from this credit card
+            statement.
+        bank_statement_upload_id: Keep only transactions imported from this bank
+            statement.
+        date_from: Keep only transactions dated on or after this date.
+        date_to: Keep only transactions dated on or before this date.
+        direction: Keep only debits or only credits.
+        amount: Keep only transactions with exactly this amount.
+        bank: Keep only transactions of this bank. The match ignores case.
+        email_type: Keep only transactions with this parser type.
+        source: Keep only transactions with this source.
+        category: Keep only transactions with this category.
+        categories: Keep only transactions with one of these categories.
+        review_status: Keep only transactions with this review status.
+        reference_number: Keep only transactions with exactly this reference.
+        reference: Another name for ``reference_number``. It is used when that one is
+            None.
+        search: Text to find in the bank, counterparty, reference, channel, category,
+            note or narration. The match ignores case.
+        excluded: True keeps only rows excluded from the cashflow. False keeps only
+            included rows. None keeps both.
+
+    Returns:
+        The SQL filter expressions. All must hold.
     """
     clauses = []
     equality_filters = (
@@ -266,7 +298,38 @@ async def list_transactions(
     search: str | None = None,
     excluded: bool | None = None,
 ) -> transaction_schemas.TransactionListResponse:
-    """Return one stable transaction page matching optional filters."""
+    """Return one stable transaction page matching optional filters.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of transactions in the page.
+        offset: The number of matching transactions to skip.
+        transaction_id: Keep only the transaction with this id.
+        account_id: Keep only transactions of this account.
+        card_id: Keep only transactions of this card.
+        email_id: Keep only transactions that this email delivered.
+        sms_message_id: Keep only transactions that this SMS delivered.
+        statement_upload_id: Keep only transactions imported from this credit card
+            statement.
+        bank_statement_upload_id: Keep only transactions imported from this bank
+            statement.
+        date_from: Keep only transactions dated on or after this date.
+        date_to: Keep only transactions dated on or before this date.
+        direction: Keep only debits or only credits.
+        amount: Keep only transactions with exactly this amount.
+        bank: Keep only transactions of this bank. The match ignores case.
+        email_type: Keep only transactions with this parser type.
+        source: Keep only transactions with this source.
+        categories: Keep only transactions with one of these categories.
+        review_status: Keep only transactions with this review status.
+        reference_number: Keep only transactions with exactly this reference.
+        search: Text to find in the main text fields. The match ignores case.
+        excluded: True keeps only rows excluded from the cashflow. False keeps only
+            included rows. None keeps both.
+
+    Returns:
+        The page of transaction summaries with the total count of matches.
+    """
     clauses = _filters(
         transaction_id=transaction_id,
         account_id=account_id,
@@ -405,7 +468,16 @@ async def get_transaction_detail(
     session: AsyncSession,
     transaction_id: int,
 ) -> transaction_schemas.TransactionDetailResponse | None:
-    """Return one transaction with bounded detail and provenance links."""
+    """Return one transaction with bounded detail and provenance links.
+
+    Args:
+        session: The database session to read from.
+        transaction_id: The id of the transaction.
+
+    Returns:
+        The transaction with its categorization data, its account and card,
+        and links to its sources. None when the transaction does not exist.
+    """
     with session.no_autoflush:
         row = await session.scalar(
             select(Transaction)
@@ -467,7 +539,15 @@ async def get_transactions_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> transaction_schemas.TransactionBatchResponse:
-    """Return summaries in requested ID order and report missing IDs."""
+    """Return summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The transaction ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the transactions that exist, and the ids that do not.
+    """
     with session.no_autoflush:
         rows = (
             (

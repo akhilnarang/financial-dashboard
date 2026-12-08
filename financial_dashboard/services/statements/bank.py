@@ -242,7 +242,16 @@ class ManualBankUploadResult(NamedTuple):
 def parse_bank_statement(
     pdf_path: Path, bank: str, password: str | None = None
 ) -> ParsedBankStatement:
-    """Parse a bank account statement PDF. Returns a ParsedBankStatement."""
+    """Parse a bank account statement PDF. Returns a ParsedBankStatement.
+
+    Args:
+        pdf_path: The path of the PDF file.
+        bank: The bank whose statement parser must be used.
+        password: The PDF password, or None for an open file.
+
+    Returns:
+        The parsed statement.
+    """
     return parse_bank_statement_pdf(pdf_path, bank, password)
 
 
@@ -685,6 +694,15 @@ def reconcile_bank_statement(
     by reference.
 
     Returns a dict with matched, missing lists and balance verification.
+
+    Args:
+        parsed: The parsed statement.
+        db_transactions: The stored transactions of the account to match against.
+        account_id: The account that the statement belongs to.
+
+    Returns:
+        The reconciliation, with the ``matched`` and ``missing`` lists and the
+        result of the balance check.
     """
     stmt_txns: list[tuple[str, BankTransaction]] = [
         (txn.transaction_type, txn) for txn in parsed.transactions or []
@@ -1001,6 +1019,12 @@ async def enrich_matched_transactions(recon: dict) -> int:
 
     A matched screenshot row gets a bank source, so it is no longer
     provisional and the 60-day sweep skips it.
+
+    Args:
+        recon: The reconciliation of the statement.
+
+    Returns:
+        The number of stored rows that gained a counterparty or a narration.
     """
     enriched = 0
     async with async_session() as session:
@@ -1134,12 +1158,26 @@ async def notify_balance_mismatches(
 
 
 def reconciliation_to_json(data: dict) -> str:
-    """Serialize reconciliation data to JSON."""
+    """Serialize reconciliation data to JSON.
+
+    Args:
+        data: The reconciliation dict.
+
+    Returns:
+        The JSON text to store on the upload row.
+    """
     return json.dumps(data)
 
 
 def reconciliation_from_json(data: str) -> dict:
-    """Deserialize reconciliation data from JSON."""
+    """Deserialize reconciliation data from JSON.
+
+    Args:
+        data: The JSON text from the upload row.
+
+    Returns:
+        The reconciliation dict.
+    """
     return json.loads(data)
 
 
@@ -1517,7 +1555,20 @@ async def process_bank_statement_email(
 ) -> dict | None:
     """Try to process an email as a bank account statement.
 
-    Returns a dict with bank_statement_upload_id and stats if successful, None otherwise.
+    Returns a dict with bank_statement_upload_id and stats if successful, None
+    otherwise.
+
+    Args:
+        bank: The bank of the fetch rule.
+        raw_bytes: The raw email message.
+        email_subject: The subject line. It must name a statement and must not name a
+            card.
+        source_id: The id of the email source, used in the saved file name.
+        password_hint: The password hint from the email body, or None.
+
+    Returns:
+        The upload id and the import stats, or None when the email is not a
+        bank statement that can be processed.
     """
     subject_lower = (email_subject or "").lower()
 

@@ -47,14 +47,28 @@ class AttachmentMutation(NamedTuple):
 
 
 def attachment_root() -> Path:
-    """Return the configured, resolved receipt root and create it if needed."""
+    """Return the configured, resolved receipt root and create it if needed.
+
+    Returns:
+        The absolute path of the directory that holds the receipts.
+    """
     root = Path(settings.transaction_attachment_root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
 
 def resolve_attachment_path(relative_path: str) -> Path:
-    """Resolve a persisted relative path while rejecting path traversal."""
+    """Resolve a persisted relative path while rejecting path traversal.
+
+    Args:
+        relative_path: The stored path, relative to the receipt root.
+
+    Returns:
+        The absolute path inside the receipt root.
+
+    Raises:
+        AttachmentError: The path is empty, is absolute, or leaves the root.
+    """
     if not relative_path or Path(relative_path).is_absolute():
         raise AttachmentError("Invalid attachment path")
     root = attachment_root()
@@ -67,7 +81,17 @@ def resolve_attachment_path(relative_path: str) -> Path:
 
 
 def detect_attachment_type(header: bytes) -> AttachmentType:
-    """Identify the small set of file signatures accepted from Telegram."""
+    """Identify the small set of file signatures accepted from Telegram.
+
+    Args:
+        header: The first bytes of the file.
+
+    Returns:
+        The media type and the file suffix to store.
+
+    Raises:
+        AttachmentError: The file is not a PDF, JPEG, PNG or WebP file.
+    """
     if header.startswith(b"%PDF-"):
         return AttachmentType("application/pdf", ".pdf")
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -91,6 +115,20 @@ async def download_attachment(
     Both Telegram's declared size and the bytes actually received are bounded.
     The returned file is not yet attached to a database row; callers remove it
     if their subsequent transaction fails.
+
+    Args:
+        url: The download URL of the file.
+        transaction_id: The transaction that the receipt is for. It is part of the file
+            name.
+        declared_size: The size that Telegram reports, or None.
+        client: An HTTP client to use. None creates one for this call.
+
+    Returns:
+        The stored path, the absolute path and the media type of the file.
+
+    Raises:
+        AttachmentError: The file is too large, is empty, or has a type that
+            is not accepted.
     """
     if declared_size is not None and declared_size > MAX_ATTACHMENT_BYTES:
         raise AttachmentError("Receipt exceeds the 20 MB limit")
@@ -139,7 +177,11 @@ async def download_attachment(
 
 
 def remove_attachment(relative_path: str | None) -> None:
-    """Best-effort caller-facing primitive for deleting a stored receipt."""
+    """Best-effort caller-facing primitive for deleting a stored receipt.
+
+    Args:
+        relative_path: The stored path of the receipt. None does nothing.
+    """
     if relative_path:
         resolve_attachment_path(relative_path).unlink(missing_ok=True)
 
@@ -159,6 +201,23 @@ async def attach_downloaded_attachment(
     processing worker token, when supplied, fences the write to the interaction
     that owns it.  The returned old path must only be removed after the caller's
     commit succeeds; on any exception the caller should remove ``stored``.
+
+    Args:
+        session: The database session. The caller commits.
+        transaction_id: The transaction to attach the file to.
+        stored: The downloaded file.
+        caption: The caption of the Telegram message, or None.
+        interaction_id: The audit interaction of the upload, or None.
+        worker_token: The processing token of that interaction. None skips the ownership
+            check.
+
+    Returns:
+        The new path, the replaced path or None, and the id of the audit
+        action.
+
+    Raises:
+        AttachmentError: The worker no longer owns the interaction, or the
+            transaction does not exist.
     """
     if worker_token is not None:
         if interaction_id is None:
@@ -208,7 +267,15 @@ async def attach_downloaded_attachment(
 
 
 def cleanup_replaced_attachment(relative_path: str | None) -> bool:
-    """Delete an old file after commit, logging a recoverable warning on failure."""
+    """Delete an old file after commit, logging a recoverable warning on failure.
+
+    Args:
+        relative_path: The stored path of the old receipt. None does nothing.
+
+    Returns:
+        True when the file is gone or there was nothing to remove. False when
+        the removal failed.
+    """
     if not relative_path:
         return True
     try:
@@ -226,7 +293,13 @@ def cleanup_replaced_attachment(relative_path: str | None) -> bool:
 async def record_attachment_cleanup_warning(
     session: AsyncSession, action_id: int, relative_path: str
 ) -> None:
-    """Annotate an audit action when post-commit file cleanup needs attention."""
+    """Annotate an audit action when post-commit file cleanup needs attention.
+
+    Args:
+        session: The database session. The function commits it.
+        action_id: The id of the audit action of the attachment.
+        relative_path: The stored path of the file that could not be removed.
+    """
     action = await session.get(AuditAction, action_id)
     if action is not None:
         action.error_code = f"old_attachment_cleanup_failed:{relative_path}"
