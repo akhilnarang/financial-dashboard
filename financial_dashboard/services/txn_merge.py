@@ -9,7 +9,7 @@ does NOT commit and does NOT fire Telegram.
 
 import datetime as _dt
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Literal, NamedTuple
 
@@ -119,7 +119,7 @@ DUP_DEFER_NOTE = (
 )
 
 
-def _quantize_balance(value) -> Decimal | None:
+def _quantize_balance(value: Decimal | float | str | None) -> Decimal | None:
     """Normalize a balance to 2dp for equality comparison. The incoming
     balance is built as ``Decimal(str(float))`` while the candidate's is a
     DB ``Numeric(12,2)`` round-trip; an unnormalized ``==`` can spuriously
@@ -532,7 +532,7 @@ async def _gather_fuzzy_candidates(
 
     if incoming_time is not None:
         # Filter candidates to those within the time window too.
-        def in_window(c):
+        def in_window(c) -> bool:
             if c.transaction_time is None:
                 # Other side lacks time — date-only gate applies below.
                 return True
@@ -1054,8 +1054,8 @@ async def _find_am_pm_alias_match(
     session: AsyncSession,
     txn_data: dict,
     *,
-    txn_date,
-    incoming_time,
+    txn_date: date,
+    incoming_time: time,
     incoming_currency: str,
     incoming_cp: str | None,
     evidence: MatchEvidence | None = None,

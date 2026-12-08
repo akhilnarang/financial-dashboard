@@ -202,7 +202,9 @@ class BankStatementProcessingError(Exception):
 # ---------------------------------------------------------------------------
 
 
-def parse_bank_statement(pdf_path: Path, bank: str, password: str | None = None):
+def parse_bank_statement(
+    pdf_path: Path, bank: str, password: str | None = None
+) -> ParsedBankStatement:
     """Parse a bank account statement PDF. Returns a ParsedBankStatement."""
     return parse_bank_statement_pdf(pdf_path, bank, password)
 
@@ -1137,7 +1139,9 @@ def reconciliation_from_json(data: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _parse_pdf_bytes_sync(pdf_bytes: bytes, bank: str, password: str | None = None):
+def _parse_pdf_bytes_sync(
+    pdf_bytes: bytes, bank: str, password: str | None = None
+) -> ParsedBankStatement:
     """Save PDF bytes to temp file, parse, and clean up."""
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
         f.write(pdf_bytes)
@@ -1159,7 +1163,9 @@ def _last4(account_number: str | None) -> str | None:
     return mask_last4(account_number, partial=True)
 
 
-async def _find_bank_account(bank: str, parsed) -> "Account | None":
+async def _find_bank_account(
+    bank: str, parsed: ParsedBankStatement
+) -> "Account | None":
     """Find an existing bank_account Account. Returns None when no match;
     statements do not auto-create accounts.
     """
@@ -1302,7 +1308,7 @@ async def import_bank_row(
 
 
 async def import_missing_bank_txns(
-    session,
+    session: AsyncSession,
     upload: "BankStatementUpload",
     parsed: ParsedBankStatement,
     account: "Account",

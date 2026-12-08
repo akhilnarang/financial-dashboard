@@ -22,6 +22,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import NamedTuple, Sequence
 
+from scripts.synth.models import SynthTransaction
+
 
 class _DbTxn(NamedTuple):
     """The minimal attribute surface ``reconcile_*`` reads off a DB row."""
@@ -71,7 +73,7 @@ def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
     return out
 
 
-def _cc_stmt_row(t, *, idx: int):
+def _cc_stmt_row(t: SynthTransaction, *, idx: int) -> SimpleNamespace:
     """A statement row mimicking the cc-parser's debit transaction object."""
     return SimpleNamespace(
         amount=f"{t.amount:,.2f}",
@@ -82,7 +84,7 @@ def _cc_stmt_row(t, *, idx: int):
     )
 
 
-def _bank_stmt_row(t):
+def _bank_stmt_row(t: SynthTransaction) -> SimpleNamespace:
     """A statement row mimicking the bank-parser's transaction object."""
     return SimpleNamespace(
         transaction_type=t.direction,

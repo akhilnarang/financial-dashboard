@@ -19,9 +19,10 @@ as_of)``.
 """
 
 from typing import NamedTuple
+from collections.abc import Callable
 
 from scripts.synth import constants as C
-from scripts.synth.models import Scenario
+from scripts.synth.models import Scenario, SynthTransaction
 
 
 #: A coverage group + its human description. Branch ids are namespaced
@@ -174,7 +175,7 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
     categories = {t.category for t in txns}
     currencies = {t.currency for t in txns}
 
-    def has(predicate) -> bool:
+    def has(predicate: Callable[[SynthTransaction], bool]) -> bool:
         return any(predicate(t) for t in txns)
 
     # --- merge / link -------------------------------------------------------
