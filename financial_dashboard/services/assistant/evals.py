@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator
 
+from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,7 +66,7 @@ async def iter_audit_eval_rows(
         }
 
 
-def _json_value(raw: str | None) -> object:
+def _json_value(raw: str | None) -> JsonValue:
     if raw is None:
         return None
     try:

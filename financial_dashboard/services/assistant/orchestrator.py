@@ -14,6 +14,7 @@ import re
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import NamedTuple, cast
+from telegram.ext import ContextTypes
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
@@ -508,7 +509,11 @@ async def run_turn(
             decision_id,
             json.dumps(prompt_records, ensure_ascii=False),
             json.dumps(output_records, ensure_ascii=False, default=str),
-            getattr(response, "explanation", None),
+            (
+                response.explanation
+                if isinstance(response, CategoryProposal | ToolCalls)
+                else None
+            ),
             last_result.provider if last_result is not None else None,
             last_result.model if last_result is not None else None,
             last_result.prompt_version if last_result is not None else None,
@@ -639,7 +644,7 @@ async def run_turn(
                         code="transaction_changed",
                     )
                 )
-        if isinstance(response, (Answer, Clarification, CategoryProposal)):
+        if isinstance(response, Answer | Clarification | CategoryProposal):
             if isinstance(response, Clarification):
                 pending = response.pending_confirmation
                 if pending is not None:
@@ -1310,7 +1315,7 @@ class SavedProposal(NamedTuple):
 async def _save_proposal(
     session: AsyncSession,
     response: CategoryProposal,
-    target: object,
+    target: AssistantTransaction | None,
     interaction_id: int | None,
 ) -> SavedProposal:
     """Save the valid candidates of a proposal, and drop the rest.
@@ -1318,7 +1323,6 @@ async def _save_proposal(
     The caller must render buttons from the returned proposal. Its candidate
     order is the order that the saved decision stores.
     """
-    target = cast(AssistantTransaction | None, target)
     if target is None:
         raise MutationRejected("category proposal target is not trusted")
     if response.transaction_id != target.id:
@@ -2281,7 +2285,7 @@ async def _conversation_for_message(
     chat_id: int,
     trigger: str,
     mapped,
-):
+) -> TelegramConversation:
     from financial_dashboard.services.assistant.conversations import (
         start_conversation,
         touch_conversation,
@@ -2500,7 +2504,9 @@ async def _process_text_interaction(
         await dispatch_saved_delivery(delivery_id)
 
 
-async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
+async def resume_claimed_interactions(
+    *, bot: Bot | None = None, limit: int = 50
+) -> int:
     """Resume persisted text and attachment turns after an interrupted worker."""
     from financial_dashboard.db import AuditInteraction, async_session
     from financial_dashboard.services.assistant.audit import (
@@ -2642,7 +2648,9 @@ async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
     return resumed
 
 
-async def handle_telegram_update(update, context, *, trigger: str) -> None:
+async def handle_telegram_update(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
     """Narrow Telegram transport entrypoint with durable claim and replay."""
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
@@ -2802,7 +2810,7 @@ async def handle_telegram_update(update, context, *, trigger: str) -> None:
 
 async def _process_attachment_interaction(
     *,
-    bot,
+    bot: Bot,
     interaction_id: int,
     worker_token: str,
     transaction_id: int | None,
@@ -3690,7 +3698,9 @@ async def _confirm_from_button(
     return result
 
 
-async def _handle_assistant_callback(update, context, *, trigger: str) -> None:
+async def _handle_assistant_callback(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
         claim_interaction,

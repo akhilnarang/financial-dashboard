@@ -23,6 +23,7 @@ from email.header import decode_header
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from typing import NamedTuple
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,6 +44,14 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+class FastmailSession(NamedTuple):
+    """What a JMAP request to Fastmail needs."""
+
+    token: str
+    api_url: str
+    account_id: str
 
 
 def decode_header_value(raw: str | None) -> str:
@@ -200,7 +209,7 @@ def _jmap_request(token: str, url: str, body: dict | None = None) -> dict:
         sys.exit(1)
 
 
-def _fastmail_session() -> tuple[str, str, str]:
+def _fastmail_session() -> FastmailSession:
     """Returns (token, api_url, account_id)."""
     if not (token := settings.fastmail_token.get_secret_value()):
         console.print("[red]Set FASTMAIL_TOKEN in env or .env[/red]")
@@ -208,7 +217,7 @@ def _fastmail_session() -> tuple[str, str, str]:
     session = _jmap_request(token, JMAP_SESSION_URL)
     api_url = session["apiUrl"]
     account_id = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-    return token, api_url, account_id
+    return FastmailSession(token, api_url, account_id)
 
 
 def _resolve_mailbox_id(

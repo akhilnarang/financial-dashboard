@@ -17,7 +17,7 @@ def currency_symbol(code: str | None) -> str:
     return f"{normalized} "
 
 
-def format_inr_compact(value) -> str:
+def format_inr_compact(value: Decimal | float | None) -> str:
     amount = value or 0
     abs_amount = abs(float(amount))
     if abs_amount >= 1_00_00_000:

@@ -11,6 +11,7 @@ from financial_dashboard.services.categorization.normalize import (
     normalize_text,
 )
 from financial_dashboard.services.categorization.merchant_rules import (
+    MerchantPattern,
     get_merchant_rules,
 )
 from financial_dashboard.services.categorization.polarity import (
@@ -126,7 +127,7 @@ def has_marker(text_norm: str, markers: tuple[str, ...]) -> bool:
 
 class RuleConfig(NamedTuple):
     self_name_tokens: tuple[str, ...]
-    merchant_rules: tuple[tuple[str, str], ...]
+    merchant_rules: tuple[MerchantPattern, ...]
     family_payer_tokens: tuple[str, ...] = ()
 
 

@@ -7,14 +7,20 @@ exceptions) lives in the sibling packages or in the statement services.
 
 from pathlib import Path
 from importlib import import_module
+from typing import TYPE_CHECKING
 
 from bank_statement_parser.extractor import extract_raw_pdf as _extract_bank_pdf
+from bank_statement_parser.models import ParsedBankStatement
 from bank_statement_parser.parsers.factory import (
     get_parser as _get_bank_statement_parser,
 )
 from cc_parser.extractor import extract_raw_pdf as _extract_cc_pdf
+from cc_parser.parsers.models import ParsedStatement
 from cc_parser.parsers.factory import get_parser as _get_cc_parser
 from cc_parser.parsers.registry import PARSER_REGISTRY as _CC_PARSER_REGISTRY
+
+if TYPE_CHECKING:
+    from cas_parser.models import CasStatement
 
 CC_AUTO_BANK = "auto"
 CC_GENERIC_BANK = "generic"
@@ -22,7 +28,7 @@ CC_GENERIC_BANK = "generic"
 
 def parse_cc_statement_pdf(
     pdf_path: Path, password: str | None = None, bank: str = CC_AUTO_BANK
-):
+) -> ParsedStatement:
     """Parse a credit card statement PDF with cc-parser.
 
     An explicit bank must have its own cc-parser profile. The generic
@@ -50,7 +56,9 @@ def parse_cc_statement_pdf(
     return parser.parse(raw_data)
 
 
-def parse_bank_statement_pdf(pdf_path: Path, bank: str, password: str | None = None):
+def parse_bank_statement_pdf(
+    pdf_path: Path, bank: str, password: str | None = None
+) -> ParsedBankStatement:
     """Parse a bank account statement PDF with bank-statement-parser.
 
     Args:
@@ -71,7 +79,7 @@ def parse_bank_statement_pdf(pdf_path: Path, bank: str, password: str | None = N
     return parser.parse(raw_data)
 
 
-def parse_cas_pdf(pdf_path: Path, password: str | None = None):
+def parse_cas_pdf(pdf_path: Path, password: str | None = None) -> CasStatement:
     extractor = import_module("cas_parser.extractor")
     factory = import_module("cas_parser.parsers.factory")
 

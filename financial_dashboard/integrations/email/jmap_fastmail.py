@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from pydantic.alias_generators import to_camel
 
 from financial_dashboard.core.crypto import decrypt_credentials
-from financial_dashboard.db import FetchRule
+from financial_dashboard.db import EmailSource, FetchRule
 from financial_dashboard.integrations.email.base import (
     INITIAL_BACKFILL_DAYS,
     JMAP_SESSION_URL,
@@ -532,8 +532,8 @@ def _fetch_fastmail_single_sync(token: str, remote_id: str) -> bytes | None:
 class FastmailProvider:
     async def fetch_source(
         self,
-        source,
-        rules,
+        source: EmailSource,
+        rules: list[FetchRule],
         *,
         fetch_limit: int,
         existing_remote_ids: set[str],

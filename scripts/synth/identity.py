@@ -31,7 +31,7 @@ import json
 from typing import Iterable, Protocol
 
 from scripts.synth import constants as C
-from scripts.synth.models import Scenario
+from scripts.synth.models import Scenario, SynthTransaction
 
 #: Setting key under which the loader stores the last successfully-loaded
 #: scenario identity. Read on the next load to decide whether a reset is needed.
@@ -39,7 +39,7 @@ IDENTITY_SETTING_KEY = "synthetic.identity"
 GENERATOR_VERSION_SETTING_KEY = "synthetic.generator_version"
 
 
-def _fold_transaction(h: hashlib._Hash, t) -> None:  # noqa: SLF001
+def _fold_transaction(h: hashlib._Hash, t: SynthTransaction) -> None:  # noqa: SLF001
     h.update(b"T|")
     h.update(t.stable_id.encode())
     h.update(b"|")

@@ -209,7 +209,9 @@ def _decimal(value: Decimal | None) -> Decimal:
     return Decimal(0) if value is None else value
 
 
-def _by_magnitude(line: CategoryLine | CounterpartyLine) -> tuple[Decimal, str]:
+def _by_magnitude(
+    line: CategoryLine | CounterpartyLine,
+) -> tuple[Decimal, str]:  # convention: allow tuple-signature (sort key)
     # Biggest contribution first, label breaking ties so the order is stable.
     return (-abs(line.total), line.label)
 

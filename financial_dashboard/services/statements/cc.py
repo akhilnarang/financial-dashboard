@@ -70,7 +70,11 @@ from financial_dashboard.core.masks import (
 )
 
 # Aliased: the statement parser's row model shares its name with the DB model.
-from cc_parser.parsers.models import Transaction as ParsedCcTransaction
+from cc_parser.parsers.models import (
+    AdjustmentPair,
+    ParsedStatement,
+    Transaction as ParsedCcTransaction,
+)
 from cc_parser.parsers.narration import normalize_merchant_name
 from bank_email_parser.models import Money, ParsedEmail
 
@@ -113,6 +117,7 @@ from financial_dashboard.services.settings import (
 )
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_transaction_notification,
 )
@@ -246,7 +251,16 @@ class CopyKey(NamedTuple):
 logger = logging.getLogger(__name__)
 
 
-def parse_statement(pdf_path: Path, password: str | None = None, bank: str = "auto"):
+class CardLabel(NamedTuple):
+    """The mask and the label of one registered card."""
+
+    mask: str
+    label: str | None
+
+
+def parse_statement(
+    pdf_path: Path, password: str | None = None, bank: str = "auto"
+) -> ParsedStatement:
     """Parse a CC statement PDF. Returns a ParsedStatement."""
     return parse_cc_statement_pdf(pdf_path, password, bank=bank)
 
@@ -519,7 +533,7 @@ def _same_merchant(row_narration: str | None, db_txn: Transaction) -> bool:
     return SequenceMatcher(None, narration, stored).ratio() >= MERCHANT_SIMILARITY
 
 
-def _counterparty_singles_out(row_narration: str | None, db_txn) -> bool:
+def _counterparty_singles_out(row_narration: str | None, db_txn: Transaction) -> bool:
     """Whether a statement row specifically names one DB candidate.
 
     True when the candidate's counterparty appears as a whole word-bounded run
@@ -1083,7 +1097,7 @@ def _pair_foreign_alerts(
 
 
 def reconcile_statement(
-    parsed,
+    parsed: ParsedStatement,
     db_transactions: list,
     account_id: int,
     account_card_masks: list[str],
@@ -1454,7 +1468,7 @@ def reconcile_statement(
     }
 
 
-def _calculate_adjustment_total(pairs, direction: str) -> str:
+def _calculate_adjustment_total(pairs: list[AdjustmentPair], direction: str) -> str:
     """Calculate total adjustment amount for high-confidence pairs in given direction."""
     from decimal import Decimal
 
@@ -1481,9 +1495,7 @@ def card_holder_name(person: str | None) -> str | None:
     return " ".join(person.split()).title() if person and person.strip() else None
 
 
-def addon_card_label(
-    person: str | None, cards: Iterable[tuple[str, str | None]]
-) -> str | None:
+def addon_card_label(person: str | None, cards: Iterable[CardLabel]) -> str | None:
     """Return the label of the add-on card that a statement names by its digits.
 
     Args:
@@ -1523,7 +1535,9 @@ async def statement_card_holder(
             .where(Card.account_id == account_id)
             .order_by(Card.id)
         )
-        if label := addon_card_label(person, cards):
+        if label := addon_card_label(
+            person, (CardLabel(row.card_mask, row.label) for row in cards)
+        ):
             return label
     return card_holder_name(person)
 
@@ -1704,7 +1718,7 @@ def _take_copy(
 
 
 async def resolve_cc_card_mask(
-    session,
+    session: AsyncSession,
     account: Account | None,
     raw: str | None,
 ) -> str | None:
@@ -1926,9 +1940,9 @@ async def import_cc_row(
 
 
 async def import_missing_cc_txns(
-    session,
+    session: AsyncSession,
     upload: StatementUpload,
-    parsed,
+    parsed: ParsedStatement,
     account: Account | None,
     recon: dict,
     *,
@@ -2537,7 +2551,7 @@ def extract_pdf_from_email(raw_bytes: bytes) -> list[PdfAttachment]:
 
 def _parse_pdf_bytes_sync(
     pdf_bytes: bytes, password: str | None = None, bank: str = "auto"
-):
+) -> ParsedStatement:
     """Save PDF bytes to temp file, parse, and clean up. Returns ParsedStatement."""
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
         f.write(pdf_bytes)
@@ -2548,7 +2562,7 @@ def _parse_pdf_bytes_sync(
         tmp_path.unlink(missing_ok=True)
 
 
-async def _find_account(bank: str, parsed) -> Account | None:
+async def _find_account(bank: str, parsed: ParsedStatement) -> Account | None:
     """Find an existing credit_card account matching the statement's card.
 
     Returns None if nothing matches — statements must not auto-create accounts.
@@ -2858,14 +2872,14 @@ async def process_statement_email(
             session, upload, parsed, account, recon
         )
 
-        imported_txns: list[tuple[int, dict]] = []
+        imported_txns: list[NotifiedTransaction] = []
         for txn in imported_rows:
             account_obj = (
                 await session.get(Account, txn.account_id) if txn.account_id else None
             )
             card_obj = await session.get(Card, txn.card_id) if txn.card_id else None
             imported_txns.append(
-                (
+                NotifiedTransaction(
                     txn.id,
                     {
                         "bank": txn.bank,

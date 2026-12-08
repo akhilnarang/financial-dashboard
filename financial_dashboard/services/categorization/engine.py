@@ -2,8 +2,9 @@
 selection query used by the sweep."""
 
 import json
+from collections.abc import Sequence
 
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import (
@@ -23,7 +24,10 @@ from financial_dashboard.services.categorization.family import (
     load_family_cards,
     requeue_family_spend,
 )
-from financial_dashboard.services.categorization.fewshot import get_similar_examples
+from financial_dashboard.services.categorization.fewshot import (
+    FewShotExample,
+    get_similar_examples,
+)
 from financial_dashboard.services.categorization.llm import NEEDS_REVIEW, LlmResult
 from financial_dashboard.services.categorization.hashing import (
     build_input_payload,
@@ -97,7 +101,12 @@ def _active_model_name() -> str:
     return get_setting("openai.model") or "gpt-4o-mini"
 
 
-async def _llm_classify(*, fields, examples, active_slugs) -> LlmResult:
+async def _llm_classify(
+    *,
+    fields,  # convention: allow ANN001 (see PR note)
+    examples: Sequence[FewShotExample],
+    active_slugs: list[str],
+) -> LlmResult:
     # Thin indirection so tests can monkeypatch the network call.
     return await openai_provider.classify(
         fields=fields,
@@ -433,7 +442,7 @@ async def categorize_one(
     return "llm"
 
 
-def select_needs_work_stmt(*, llm: bool, limit: int):
+def select_needs_work_stmt(*, llm: bool, limit: int) -> Select[Transaction]:
     """Rows needing (re)categorization.
 
     State machine for category_method:

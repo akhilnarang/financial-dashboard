@@ -103,7 +103,9 @@ class PromptContext(NamedTuple):
         return len(json.dumps(data, ensure_ascii=False))
 
 
-def _quoted(value: object, limit: int = 2000) -> str:
+def _quoted(
+    value: object, limit: int = 2000
+) -> str:  # convention: allow object-annotation (turns any prompt value into text)
     text = str(value).replace("\x00", " ")
     return text[:limit]
 

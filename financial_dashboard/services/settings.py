@@ -12,7 +12,8 @@ refreshed on every write.
 import json
 import logging
 from dataclasses import dataclass
-from typing import Literal, Mapping
+from typing import Literal, Mapping, NamedTuple
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import select
 
@@ -244,6 +245,13 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
 _cache: dict[str, str] = {}
 
 
+class FormUpdates(NamedTuple):
+    """The parsed values of a settings form, and the reasons it is invalid."""
+
+    updates: dict[str, str]
+    errors: list[str]
+
+
 def get_all_settings() -> dict[str, str]:
     """Return a snapshot of all cached settings."""
     return dict(_cache)
@@ -276,7 +284,7 @@ def get_setting_int(key: str, default: int = 0) -> int:
         return default
 
 
-def get_setting_json(key: str, default=None):
+def get_setting_json(key: str, default: list[int] | None = None) -> list[int] | None:
     val = get_setting(key)
     if val is None:
         return default
@@ -413,7 +421,7 @@ def get_grouped_settings() -> dict[str, list[dict]]:
 
 def parse_form_updates(
     form: Mapping[object, object],
-) -> tuple[dict[str, str], list[str]]:
+) -> FormUpdates:
     """Parse and validate a settings form submission.
 
     Returns (updates, errors). If errors is non-empty, updates should not
@@ -461,10 +469,10 @@ def parse_form_updates(
                     )
                     continue
                 updates[key] = raw
-    return updates, errors
+    return FormUpdates(updates, errors)
 
 
-async def assert_master_key_or_no_secrets(session) -> None:
+async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
     """Fail fast at startup if encrypted data exists but no master key is set.
 
     With EMAIL_SOURCE_MASTER_KEY unset, get_fernet() mints an ephemeral key,
