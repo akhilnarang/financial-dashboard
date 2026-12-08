@@ -120,7 +120,15 @@ def _db_url(db_path: Path) -> str:
 
 
 async def create_synthetic_engine(db_path: str | Path) -> AsyncEngine:
-    """Create an async engine for the (already-validated) synthetic DB path."""
+    """Create an async engine for the (already-validated) synthetic DB path.
+
+    Args:
+        db_path: The path of the synthetic database. The function refuses a path that is
+            not a synthetic target.
+
+    Returns:
+        The engine. The tables exist. The caller must dispose of the engine.
+    """
     path = assert_synthetic_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_async_engine(_db_url(path), echo=False)
@@ -131,7 +139,11 @@ async def create_synthetic_engine(db_path: str | Path) -> AsyncEngine:
 
 async def drop_synthetic_db(db_path: str | Path) -> None:
     """Delete the synthetic DB file (and SQLite sidecars). Path must pass the
-    synthetic guard. Caller must have already confirmed via ``safety``."""
+    synthetic guard. Caller must have already confirmed via ``safety``.
+
+    Args:
+        db_path: The path of the synthetic database.
+    """
     path = assert_synthetic_db_path(db_path)
     for suffix in ("", "-wal", "-shm", "-journal"):
         candidate = Path(str(path) + suffix)
@@ -164,6 +176,16 @@ async def load_scenario(
       stale rows and no PK collisions. The identity stamp is written *only* on
       full success, so a failed/partial load leaves a stale/missing stamp and
       the next run resets and rebuilds (recoverable).
+
+    Args:
+        scenario: The generated scenario.
+        db_path: The path of the synthetic database. The function refuses a path that is
+            not a synthetic target.
+        fidelity_txn_count: The number of transactions for the fidelity lane. None uses
+            the default of the profile.
+
+    Returns:
+        The number of rows inserted per table in this run.
     """
     path = assert_synthetic_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -957,7 +979,15 @@ async def count_rows(db_path: str | Path) -> dict[str, int]:
     coerced to zero: swallowing it would let manifest drift pass verification
     undetected. Only SQLite's ``no such table`` (error code 1 / message) is
     treated as "absent → 0"; everything else re-raises so a broken count is
-    loud."""
+    loud.
+
+    Args:
+        db_path: The path of the synthetic database.
+
+    Returns:
+        The row count per table, with the same keys as ``Scenario.counts``. The ``_raw``
+        key holds the count of each database table.
+    """
     path = assert_synthetic_db_path(db_path)
     engine = create_async_engine(_db_url(path), echo=False)
     raw_tables = (

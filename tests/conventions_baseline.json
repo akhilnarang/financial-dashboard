@@ -104,20 +104,6 @@
   "financial_dashboard/services/transaction_attachments.py": 8,
   "financial_dashboard/services/transaction_reads.py": 4,
   "financial_dashboard/services/transactions.py": 6,
-  "financial_dashboard/services/txn_merge.py": 14,
-  "scripts/backfill_balance_snapshots.py": 1,
-  "scripts/export_assistant_eval_data.py": 2,
-  "scripts/main.py": 8,
-  "scripts/seed.py": 1,
-  "scripts/synth/cli.py": 6,
-  "scripts/synth/coverage.py": 3,
-  "scripts/synth/identity.py": 4,
-  "scripts/synth/ids.py": 5,
-  "scripts/synth/loader.py": 4,
-  "scripts/synth/manifest.py": 5,
-  "scripts/synth/models.py": 2,
-  "scripts/synth/reconcile.py": 2,
-  "scripts/synth/safety.py": 4,
-  "scripts/synth/scenario.py": 7
+  "financial_dashboard/services/txn_merge.py": 14
  }
 }
