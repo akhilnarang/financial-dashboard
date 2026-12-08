@@ -334,6 +334,7 @@ scripts/
 | `FetchRule` | `fetch_rules` | Sender/subject/folder/bank match rule linked to a source |
 | `Email` | `emails` | One row per fetched email; tracks parse status and links to a rule |
 | `Transaction` | `transactions` | Parsed financial transaction; links to email, account, card |
+| `SmsMessage` | `sms_messages` | One row per forwarded bank SMS; tracks parse status and links to the transaction it produced |
 | `Account` | `accounts` | Bank account, savings account, or credit card |
 | `Card` | `cards` | Physical payment card linked to an account (supports addon cards) |
 | `StatementUpload` | `statement_uploads` | CC statement PDF upload with reconciliation results stored as JSON, and the held rows the owner ignored |
@@ -376,6 +377,7 @@ erDiagram
         string sync_cursor
         datetime last_synced_at
         string last_error
+        datetime cas_last_polled_at
     }
 
     ACCOUNTS {
@@ -410,6 +412,7 @@ erDiagram
         string email_kind
         bool enabled
         datetime initial_backfill_done_at
+        bool auto_managed
     }
 
     EMAILS {
@@ -564,6 +567,7 @@ erDiagram
         int card_id FK
         int statement_upload_id FK
         int bank_statement_upload_id FK
+        int sms_message_id FK
         string bank
         string email_type
         string direction
@@ -572,6 +576,7 @@ erDiagram
         date transaction_date
         time transaction_time
         bool transaction_time_is_received_time
+        string identifies_by
         string counterparty
         string counterparty_source
         string amount_source
@@ -598,6 +603,22 @@ erDiagram
         datetime last_notified_at
         int notify_attempts
         datetime screenshot_flagged_at
+        string source
+        string notified_channel
+        datetime enriched_at
+        datetime created_at
+    }
+
+    SMS_MESSAGES {
+        int id PK
+        int transaction_id FK
+        string bank
+        string sender
+        text body
+        datetime received_at
+        string status
+        text parse_error
+        datetime parsed_at
         datetime created_at
     }
 
@@ -830,7 +851,7 @@ erDiagram
     CARDS ||--o{ TRANSACTIONS : linked_card
     STATEMENT_UPLOADS ||--o{ TRANSACTIONS : imported_from_cc_statement
     BANK_STATEMENT_UPLOADS ||--o{ TRANSACTIONS : imported_from_bank_statement
-    CATEGORIES ||--o{ TRANSACTIONS : categorizes
+    TRANSACTIONS ||--o| SMS_MESSAGES : parsed_from
     TRANSACTIONS ||--o{ TELEGRAM_CONVERSATIONS : discusses
     TELEGRAM_CONVERSATIONS ||--o{ TELEGRAM_MESSAGE_CONTEXTS : contains
     TRANSACTIONS ||--o{ TELEGRAM_MESSAGE_CONTEXTS : identifies
