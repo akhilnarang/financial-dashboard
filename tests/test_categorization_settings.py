@@ -15,9 +15,11 @@ def test_self_and_redact_name_tokens(monkeypatch):
         settings_mod._cache, "categorization.hidden_identifiers", "doe, bob"
     )
     assert get_self_identifier_tokens() == ("alex", "doe")
+    monkeypatch.setitem(settings_mod._cache, "categorization.family_payers", "bob, pat")
     tokens = get_redact_name_tokens()
     assert tokens.count("doe") == 1
-    assert set(tokens) == {"alex", "doe", "bob"}
+    assert tokens.count("bob") == 1
+    assert set(tokens) == {"alex", "doe", "bob", "pat"}
 
 
 def test_vocab_version_is_internal_and_not_form_editable():

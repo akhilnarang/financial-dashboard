@@ -117,6 +117,29 @@ def test_load_rule_config_self_identifier_triggers_rule(monkeypatch):
         assert r is not None and r.slug == "self_transfer", cp
 
 
+def test_family_payer_credit_into_a_bank_account_is_family(monkeypatch):
+    monkeypatch.setitem(settings_mod._cache, "categorization.self_identifiers", "alex")
+    monkeypatch.setitem(
+        settings_mod._cache, "categorization.family_payers", "lee, jo, pat smith"
+    )
+    cfg = load_rule_config()
+    cases = [
+        (_f(cp="PAT SMITH", direction="credit"), "family"),
+        (_f(cp="LEE", direction="credit"), "family"),
+        # An own account can carry a parent's name: the self check wins.
+        (_f(cp="ALEX LEE", direction="credit"), "self_transfer"),
+        # A debit to family can be a card bill they pay for you.
+        (_f(cp="PAT SMITH", direction="debit"), None),
+        # A token under three characters matches too much, so it is dropped.
+        (_f(cp="JOHNSON", direction="credit"), None),
+    ]
+    for fields, slug in cases:
+        r = match_rules(fields, cfg)
+        assert (r.slug if r else None) == slug, fields["counterparty"]
+    card = _f(cp="PAT SMITH", direction="credit") | {"account_type": "credit_card"}
+    assert match_rules(card, cfg).slug == "credit_card_payment"
+
+
 def test_dividend_is_a_whole_token_credit_off_card():
     r = match_rules(
         _f(raw="ACME HOTELS COMPANY LTD FINAL DIV 25 26", direction="credit"), CFG

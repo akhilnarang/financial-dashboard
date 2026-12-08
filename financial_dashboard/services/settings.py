@@ -211,6 +211,15 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
         description="Comma-separated family/private tokens to censor before sending to the "
         "LLM but NOT treat as self. e.g. names of family members whose transfers you receive",
     ),
+    "categorization.family_payers": SettingDef(
+        default="",
+        data_type="str",
+        category="Categorization",
+        label="Family Payers",
+        description="Comma-separated names of family members, as bank narrations print "
+        "them. A credit from them into a bank account gets the family category. A debit "
+        "to them is not changed. These names are also censored before the LLM sees text.",
+    ),
     "categorization.family_card_holders": SettingDef(
         default="",
         data_type="str",
@@ -283,18 +292,35 @@ def get_self_identifier_tokens() -> tuple[str, ...]:
     return tuple(t.strip() for t in raw.split(",") if t.strip())
 
 
+def get_family_payer_tokens() -> tuple[str, ...]:
+    """Give the names of family members whose credits are family money.
+
+    Returns:
+        The comma-separated tokens of ``categorization.family_payers``.
+    """
+    raw = get_setting("categorization.family_payers") or ""
+    return tuple(t.strip() for t in raw.split(",") if t.strip())
+
+
 def get_redact_name_tokens() -> tuple[str, ...]:
     """Name fragments to mask before sending text to the LLM.
 
-    Returns the deduplicated union of self_identifiers and hidden_identifiers.
-    Both sets are censored before the LLM sees them; only self_identifiers
-    also trigger self_transfer detection.
+    Returns the deduplicated union of self_identifiers, hidden_identifiers and
+    family_payers. All are censored before the LLM sees them; only
+    self_identifiers also trigger self_transfer detection.
     """
-    self_raw = get_setting("categorization.self_identifiers") or ""
-    hidden_raw = get_setting("categorization.hidden_identifiers") or ""
-    self_tokens = [t.strip() for t in self_raw.split(",") if t.strip()]
-    hidden_tokens = [t.strip() for t in hidden_raw.split(",") if t.strip()]
-    return tuple(dict.fromkeys(self_tokens + hidden_tokens))
+    keys = (
+        "categorization.self_identifiers",
+        "categorization.hidden_identifiers",
+        "categorization.family_payers",
+    )
+    tokens = [
+        t.strip()
+        for key in keys
+        for t in (get_setting(key) or "").split(",")
+        if t.strip()
+    ]
+    return tuple(dict.fromkeys(tokens))
 
 
 def get_openai_api_key() -> str:
