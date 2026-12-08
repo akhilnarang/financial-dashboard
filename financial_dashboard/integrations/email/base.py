@@ -33,10 +33,37 @@ class EmailProvider(Protocol):
         *,
         fetch_limit: int,
         existing_remote_ids: set[str],
-    ) -> FetchSourceResult: ...
+    ) -> FetchSourceResult:
+        """Fetch the new emails of one source for all its rules.
+
+        Args:
+            source: The email source. Its stored credentials open
+                the mailbox.
+            rules: The fetch rules of the source.
+            fetch_limit: The maximum number of new emails to fetch
+                per rule.
+            existing_remote_ids: The provider IDs of the emails that
+                are already stored. The provider does not fetch them
+                again.
+
+        Returns:
+            The fetched emails per rule ID, a flag that tells if the
+            fetch succeeded, and the IDs of the rules whose search
+            completed.
+        """
+        ...
 
 
 def get_provider(source: EmailSource) -> EmailProvider:
+    """Return the provider client for the provider of an email source.
+
+    Args:
+        source: The email source.
+
+    Returns:
+        A Gmail or Fastmail provider. The function raises ``ValueError`` for any other
+        provider.
+    """
     # function-local: breaks cycle with integrations.email.imap_gmail and jmap_fastmail
     # (both providers import symbols from this module at top level).
     if source.provider == "gmail":

@@ -46,6 +46,13 @@ async def mcp(request: Request, session: AsyncSessionDep) -> Response:
 
     A request gets a JSON reply. A notification or a client response gets 202
     with no body. A body that is not one valid JSON-RPC message gets 400.
+
+    Args:
+        request: The incoming request. Its body is the JSON-RPC message.
+        session: The database session of the request.
+
+    Returns:
+        The HTTP response for the message.
     """
     try:
         message = json.loads(await request.body())
@@ -62,13 +69,21 @@ async def mcp(request: Request, session: AsyncSessionDep) -> Response:
 
 @router.get("/mcp", dependencies=[Depends(verify_mcp_request)])
 async def mcp_stream() -> Response:
-    """Refuse the event stream. This server answers each POST and sends nothing else."""
+    """Refuse the event stream. This server answers each POST and sends nothing else.
+
+    Returns:
+        A 405 response that allows only POST.
+    """
     return Response(status_code=405, headers={"Allow": "POST"})
 
 
 @router.delete("/mcp", dependencies=[Depends(verify_mcp_request)])
 async def mcp_end_session() -> Response:
-    """Refuse a session end. The server keeps no session."""
+    """Refuse a session end. The server keeps no session.
+
+    Returns:
+        A 405 response that allows only POST.
+    """
     return Response(status_code=405, headers={"Allow": "POST"})
 
 

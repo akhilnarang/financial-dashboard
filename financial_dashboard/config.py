@@ -60,7 +60,11 @@ class Settings(BaseSettings):
 
     @property
     def removed_keys_set(self) -> list[str]:
-        """Return the names of the removed settings that the .env still sets."""
+        """Return the names of the removed settings that the .env still sets.
+
+        Returns:
+            The names in upper case. The list is empty when none is set.
+        """
         return [
             name.upper()
             for name in (
@@ -81,6 +85,15 @@ _fernet_instance: Fernet | None = None
 
 
 def get_fernet() -> Fernet:
+    """Return the Fernet cipher that encrypts stored secrets.
+
+    The cipher is built once from ``EMAIL_SOURCE_MASTER_KEY``. When the key is not set,
+    the function makes a temporary key and gives a warning. Secrets encrypted with a
+    temporary key cannot be read after a restart.
+
+    Returns:
+        The shared cipher instance.
+    """
     global _fernet_instance
     if _fernet_instance is not None:
         return _fernet_instance

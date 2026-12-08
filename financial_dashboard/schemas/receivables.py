@@ -42,7 +42,11 @@ class ReceivableUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null(self) -> Self:
-        """Refuse a null amount, status or person, and any kind."""
+        """Refuse a null amount, status or person, and any kind.
+
+        Returns:
+            The validated update.
+        """
         if "kind" in self.model_fields_set:
             raise ValueError("kind is set at create time")
         if None in self.model_dump(exclude_unset=True, exclude={"note"}).values():

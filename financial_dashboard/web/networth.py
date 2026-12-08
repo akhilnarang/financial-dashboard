@@ -31,6 +31,15 @@ async def networth_index(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the net-worth page with the current assets and liabilities.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The net-worth page.
+    """
     summary = await current_networth(session)
     return templates.TemplateResponse(
         request,
@@ -44,6 +53,18 @@ async def manual_items_index(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the manual assets and liabilities with their value history.
+
+    Active items come first. Each item shows its latest value and all its dated values,
+    newest first.
+
+    Args:
+        request: The incoming request. An ``error`` query parameter shows as a message.
+        session: The database session of the request.
+
+    Returns:
+        The manual items page.
+    """
     items = (
         (
             await session.execute(
@@ -127,6 +148,20 @@ async def manual_item_create(
     notes: str = Form(""),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Create a manual asset or liability with its first value.
+
+    Args:
+        name: The name of the item.
+        kind: Asset or liability.
+        category: The category of the item.
+        value: The value on ``as_of_date``.
+        as_of_date: The date of the value.
+        notes: Free text about the item.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the manual items page.
+    """
     await create_item(
         session,
         name=name,
@@ -147,6 +182,17 @@ async def manual_item_update_value(
     as_of_date: datetime.date = Form(...),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Record the value of a manual item on a date.
+
+    Args:
+        item_id: The ID of the manual item.
+        value: The value on ``as_of_date``.
+        as_of_date: The date of the value.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the manual items page.
+    """
     await update_value(session, item_id=item_id, value=value, as_of_date=as_of_date)
     await session.commit()
     return RedirectResponse(url="/networth/manual", status_code=303)
@@ -157,6 +203,17 @@ async def manual_item_deactivate(
     item_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Mark a manual item as inactive.
+
+    The item and its value history stay in the database.
+
+    Args:
+        item_id: The ID of the manual item.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the manual items page.
+    """
     await deactivate(session, item_id=item_id)
     await session.commit()
     return RedirectResponse(url="/networth/manual", status_code=303)
@@ -188,6 +245,18 @@ async def manual_snapshot_edit(
     as_of_date: datetime.date = Form(...),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Change the value and the date of one recorded value of a manual item.
+
+    Args:
+        snapshot_id: The ID of the recorded value.
+        value: The new value.
+        as_of_date: The new date.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the manual items page. The redirect carries an error message when
+        the change is refused.
+    """
     return await _snapshot_action(
         session,
         lambda: edit_snapshot(
@@ -201,6 +270,16 @@ async def manual_snapshot_delete(
     snapshot_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Delete one recorded value of a manual item.
+
+    Args:
+        snapshot_id: The ID of the recorded value.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the manual items page. The redirect carries an error message when
+        the value does not exist.
+    """
     return await _snapshot_action(
         session, lambda: delete_snapshot(session, snapshot_id=snapshot_id)
     )

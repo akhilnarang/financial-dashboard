@@ -41,6 +41,11 @@ class DuplicateResolutionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_apply_token(self) -> Self:
+        """Require a preview token for an apply, and refuse one for a preview.
+
+        Returns:
+            The validated request.
+        """
         if self.apply and not self.preview_token:
             raise ValueError("preview_token is required when apply=true")
         if not self.apply and self.preview_token is not None:
