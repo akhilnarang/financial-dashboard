@@ -51,6 +51,14 @@ def is_fd_counterparty(counterparty: str | None, bank: str | None) -> bool:
     self-extends to any bank whose parser emits the label. It is also stricter
     than a " FD" suffix test: an unrelated "ACME FD" never matches, because it is
     not "<this row's bank> FD".
+
+    Args:
+        counterparty: The counterparty of the row, or None.
+        bank: The bank of the row, or None.
+
+    Returns:
+        True when the counterparty equals the bank name plus " FD". The match
+        ignores case.
     """
     bank_norm = (bank or "").strip().lower()
     if not bank_norm:
@@ -137,6 +145,12 @@ def has_marker(text_norm: str, markers: tuple[str, ...]) -> bool:
 
 
 def default_rule_config() -> RuleConfig:
+    """Build the rule configuration that needs no settings.
+
+    Returns:
+        A configuration with the word "self" as the only self-name token and
+        no merchant rules.
+    """
     return RuleConfig(
         self_name_tokens=("self",),
         merchant_rules=(),
@@ -144,6 +158,12 @@ def default_rule_config() -> RuleConfig:
 
 
 def load_rule_config() -> RuleConfig:
+    """Build the rule configuration from the settings and the merchant-rule cache.
+
+    Returns:
+        The default configuration plus the self-identifier tokens, the cached
+        merchant rules and the family payer tokens of the user.
+    """
     # Drop tokens shorter than 3 chars: substring-matched against the normalized
     # counterparty, a 1-2 char token would false-positive on many merchants.
     extra = [t for t in get_self_identifier_tokens() if len(t) >= 3]
@@ -159,6 +179,19 @@ def load_rule_config() -> RuleConfig:
 
 
 def match_rules(fields: dict, config: RuleConfig) -> RuleResult | None:
+    """Categorize one transaction with the fixed rules.
+
+    The first rule that matches wins, so the order of the rules is part of the
+    behavior.
+
+    Args:
+        fields: The fields of the transaction, such as counterparty, narration,
+            channel, direction, bank and account type.
+        config: The name tokens and merchant rules to match against.
+
+    Returns:
+        The category and its confidence, or None when no rule matches.
+    """
     text_norm = normalize_text(
         " ".join(
             filter(None, (fields.get("counterparty"), fields.get("raw_description")))

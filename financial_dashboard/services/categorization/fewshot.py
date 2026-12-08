@@ -43,6 +43,15 @@ async def get_similar_examples(
     to query on; we cap the DB scan at a recent 200-row window so this stays
     cheap. Returns ``[]`` when ``counterparty`` normalizes to empty (nothing to
     match against).
+
+    Args:
+        session: The database session to read from.
+        counterparty: The counterparty of the transaction to categorize.
+        direction: The direction of that transaction.
+        limit: The maximum number of examples.
+
+    Returns:
+        The matching past transactions as examples, newest first.
     """
     target = normalize_counterparty(counterparty)
     if not target:

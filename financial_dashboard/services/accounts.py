@@ -27,6 +27,14 @@ async def ensure_default_primary_card(
     """For credit_card accounts with no cards, seed a primary card from the account number.
 
     Returns the new Card if one was inserted, else None. Caller must commit.
+
+    Args:
+        session: The database session. The new card is added but not committed.
+        account: The account to check.
+
+    Returns:
+        The new primary card, or None when the account is not a credit card,
+        has no account number, or already has a card.
     """
     if account.type != "credit_card" or not account.account_number:
         return None
@@ -47,7 +55,12 @@ async def ensure_default_primary_card(
 
 
 async def auto_link_account(session: AsyncSession, account: Account) -> None:
-    """Link orphan transactions to a newly created or updated account."""
+    """Link orphan transactions to a newly created or updated account.
+
+    Args:
+        session: The database session. The function commits it.
+        account: The account that can now own transactions of its bank.
+    """
     bank_lower = account.bank.strip().lower()
     ctx = await build_link_context(session)
     stmt = (
@@ -66,6 +79,20 @@ async def retry_password_required_statements(
     account_id: int,
     password: str,
 ) -> dict:
+    """Retry each statement of an account that waits for a PDF password.
+
+    A new or changed account password can unlock statements that failed
+    earlier. One failed retry does not stop the others.
+
+    Args:
+        session: The database session used to find the waiting statements.
+        account_id: The account whose statements must be retried.
+        password: The PDF password to try.
+
+    Returns:
+        The counts of retried and failed uploads, under the keys
+        ``cc_retried``, ``cc_failed``, ``bank_retried`` and ``bank_failed``.
+    """
     result = {"cc_retried": 0, "bank_retried": 0, "cc_failed": 0, "bank_failed": 0}
     cc_ids = (
         (

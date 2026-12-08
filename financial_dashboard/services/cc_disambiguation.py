@@ -84,7 +84,14 @@ class _CandidateAccount:
 def is_cc_payment_received_email(email_type: str | None) -> bool:
     """True if the parsed alert represents a credit-card bill-payment
     credit hitting one of the user's CCs (regardless of bank or whether
-    the source was an email body or an SMS)."""
+    the source was an email body or an SMS).
+
+    Args:
+        email_type: The parser type of the alert, or None.
+
+    Returns:
+        True when the type is a payment-received type of a credit card.
+    """
     if not email_type:
         return False
     return any(email_type.endswith(s) for s in _CC_PAYMENT_RECEIVED_SUFFIXES)
@@ -99,6 +106,13 @@ def should_auto_reconcile_statement(txn_row: Transaction) -> bool:
     they're only invoking this for *newly created* rows — a second
     source enriching an existing row must NOT re-fire the check, since
     ``payment_paid_amount`` is cumulative and would double-count.
+
+    Args:
+        txn_row: The transaction that was just created.
+
+    Returns:
+        True when the row is a credit to a linked account and its alert type is
+        a credit card payment.
     """
     return (
         txn_row.direction == "credit"
@@ -261,6 +275,10 @@ async def resolve_cc_payment_account(
     Callers must invoke this AFTER the linker has run (so account_id is
     None only when the linker couldn't resolve), and BEFORE building any
     notification payload that needs to read txn_row.account_id.
+
+    Args:
+        session: The database session. The function flushes an auto-resolve.
+        txn_row: The transaction to resolve. Its ``account_id`` can change.
     """
     if (
         txn_row.account_id is not None

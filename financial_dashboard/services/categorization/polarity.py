@@ -110,6 +110,14 @@ def resolve_direction(
       credit on a CREDIT CARD + (EXPENSE slug, 'unknown', or an inbound-money
         slug that a card cannot receive) -> CC_CREDIT_DEFAULT
       otherwise unchanged.
+
+    Args:
+        slug: The proposed category slug.
+        direction: The direction of the transaction, debit or credit.
+        account_type: The type of the account, or None. A credit card has its own rule.
+
+    Returns:
+        The slug to use and a flag that tells if it differs from the proposal.
     """
     if direction == "debit":
         if is_income_slug(slug) or slug == UNKNOWN_SLUG:

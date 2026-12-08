@@ -379,6 +379,26 @@ async def apply_transaction_changes(
 
     A rejected later field must roll back earlier field changes while leaving
     the outer transaction usable for the audited error response.
+
+    Args:
+        session: The database session. The caller commits.
+        request: The transaction and the changes to apply.
+        current_user_message: The text of the current user turn. The intent checks read
+            it.
+        interaction_id: The interaction to record on the audit actions, or None.
+        direction_policy: How to treat a category that does not fit the direction of the
+            transaction.
+        consumed_decision_id: The category review decision that this change answers, or
+            None.
+        confirmed_pending: True when the user confirmed a stored action. The intent
+            checks are then skipped.
+
+    Returns:
+        The states before and after the change, and the ids of the audit
+        actions.
+
+    Raises:
+        MutationRejected: A change is not safe to apply. No field changes.
     """
     # Python's sqlite3 legacy mode does not BEGIN for SELECT, so a first
     # SAVEPOINT can otherwise become the outermost transaction. A no-op write
@@ -632,7 +652,19 @@ async def _apply_transaction_changes(
 async def undo_merchant_rule(
     session: AsyncSession, action_id: int, *, interaction_id: int | None = None
 ) -> bool:
-    """Use compare-and-swap to claim and reverse one merchant-rule action in this transaction."""
+    """Use compare-and-swap to claim and reverse one merchant-rule action in this
+    transaction.
+
+    Args:
+        session: The database session. The caller commits.
+        action_id: The id of the merchant-rule audit action to reverse.
+        interaction_id: The interaction that asked for the undo, or None.
+
+    Returns:
+        True when the rule is back in its earlier state. False when the action
+        is not a merchant-rule action, is already claimed, or the rule changed
+        since the action.
+    """
     action = await session.get(AuditAction, action_id)
     if action is None or action.action_type != "merchant_rule":
         return False
@@ -689,7 +721,12 @@ async def undo_merchant_rule(
 
 
 async def refresh_caches_after_commit(session: AsyncSession) -> None:
-    """Called only after commit by the interaction owner."""
+    """Called only after commit by the interaction owner.
+
+    Args:
+        session: The database session to reload the category vocabulary and the merchant
+            rules from.
+    """
     await refresh_vocab_cache(session)
     from financial_dashboard.services.categorization.merchant_rules import (
         load_merchant_rules,

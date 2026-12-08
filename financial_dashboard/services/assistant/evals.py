@@ -13,7 +13,14 @@ from financial_dashboard.db import AuditAction, AuditInteraction
 async def iter_audit_eval_rows(
     session: AsyncSession,
 ) -> AsyncIterator[dict[str, object]]:
-    """Yield stable, attachment-free evaluation records oldest first."""
+    """Yield stable, attachment-free evaluation records oldest first.
+
+    Args:
+        session: The database session to read from.
+
+    Yields:
+        One record per audit interaction, with its prompts, outputs and actions.
+    """
     interactions = (
         (await session.execute(select(AuditInteraction).order_by(AuditInteraction.id)))
         .scalars()

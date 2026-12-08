@@ -393,6 +393,18 @@ async def parse_email_by_kind(
     Transaction and statement successes populate their respective result field.
     Recognized no-ledger notices instead set ``recognized_non_transaction``;
     all other result-less outcomes retain an error so they remain retryable.
+
+    Args:
+        bank: The bank of the fetch rule.
+        email_kind: The email kind of the fetch rule. None lets the content decide.
+        raw_bytes: The raw email message.
+        subject: The subject line of the email.
+        source_id: The id of the email source, or None.
+        log_ref: A short reference to the email for log lines.
+
+    Returns:
+        The dispatch result. It holds transaction data, a statement result, a
+        recognized-notice flag, or an error.
     """
     # CAS emails short-circuit: the bank/CC HTML parser doesn't apply, and we
     # don't want statement-fallback routing to run on them.
@@ -560,6 +572,24 @@ async def handle_polled_email(
     link_context: LinkContext,
     stats: dict,
 ) -> None:
+    """Process one newly fetched email from end to end.
+
+    Parse the email, store its row, and create or enrich the transaction or
+    statement that it describes. Then send the notifications.
+
+    Args:
+        rule: The fetch rule that matched the email.
+        provider: The name of the email provider.
+        source_id: The id of the email source.
+        msg_id: The Message-ID of the email.
+        remote_id: The id of the email at the provider.
+        raw_bytes: The raw email message.
+        should_notify: True to send Telegram notifications for this email.
+        link_context: The preloaded accounts and cards used to link the
+            transaction.
+        stats: The poll counters. The function adds to ``parsed``, ``skipped``
+            or ``failed``.
+    """
     metadata = _extract_message_metadata(raw_bytes)
     received_at = _parse_email_date(raw_bytes)
 

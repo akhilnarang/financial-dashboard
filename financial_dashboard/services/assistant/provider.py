@@ -54,7 +54,16 @@ class UsageResult(NamedTuple):
 
 
 class AssistantProvider(Protocol):
-    async def complete(self, context: PromptContext) -> StructuredResult: ...
+    async def complete(self, context: PromptContext) -> StructuredResult:
+        """Run one model step.
+
+        Args:
+            context: The data of the step.
+
+        Returns:
+            The validated response with the prompt and the provider data.
+        """
+        ...
 
 
 class OpenAICompatibleProvider:
@@ -75,6 +84,20 @@ class OpenAICompatibleProvider:
         )
 
     async def complete(self, context: PromptContext) -> StructuredResult:
+        """Run one model step against an OpenAI-compatible chat API.
+
+        Ask for strict JSON-schema output first. When the endpoint does not
+        support the schema, ask for a JSON object and validate it here.
+
+        Args:
+            context: The data of the step.
+
+        Returns:
+            The validated response with the prompt and the provider data.
+
+        Raises:
+            ProviderFailure: The request fails or the output is not valid.
+        """
         prompt = build_prompt(context)
         started = time.monotonic()
         kwargs: dict[str, object] = {

@@ -91,10 +91,26 @@ class CategoryPatch(StrictModel):
     @field_validator("value")
     @classmethod
     def normalize_slug(cls, value: str | None) -> str | None:
+        """Put the category slug in its stored form.
+
+        Args:
+            value: The slug from the model, or None.
+
+        Returns:
+            The slug in lower case without outer spaces, or None.
+        """
         return value.lower().strip() if value is not None else None
 
     @model_validator(mode="after")
     def validate_operation(self) -> "CategoryPatch":
+        """Check that the operation and the value agree.
+
+        Returns:
+            The patch itself.
+
+        Raises:
+            ValueError: A set has no value, or a clear has a value.
+        """
         if self.op == "set" and self.value is None:
             raise ValueError("category set requires a value")
         if self.op == "clear" and self.value is not None:
@@ -117,6 +133,14 @@ class MerchantRuleRequest(StrictModel):
     @field_validator("category")
     @classmethod
     def normalize_category(cls, value: str) -> str:
+        """Put the category slug in its stored form.
+
+        Args:
+            value: The slug from the model.
+
+        Returns:
+            The slug in lower case without outer spaces.
+        """
         return value.lower().strip()
 
 
@@ -419,6 +443,14 @@ class MerchantRuleConfirmation(StrictModel):
     @field_validator("category")
     @classmethod
     def normalize_category(cls, value: str) -> str:
+        """Put the category slug in its stored form.
+
+        Args:
+            value: The slug from the model.
+
+        Returns:
+            The slug in lower case without outer spaces.
+        """
         return value.lower().strip()
 
 
@@ -446,6 +478,15 @@ class TransactionChangesConfirmation(StrictModel):
 
     @model_validator(mode="after")
     def validate_choice(self) -> "TransactionChangesConfirmation":
+        """Check that the choice and the candidates agree.
+
+        Returns:
+            The confirmation itself.
+
+        Raises:
+            ValueError: Only one of the choice and the candidates is given, or the
+                choice points past the requests.
+        """
         if (self.choose is None) != (not self.candidates):
             raise ValueError("a choice needs candidates, and candidates a choice")
         if self.choose is not None and self.choose >= len(self.requests):
@@ -542,6 +583,13 @@ class ScreenshotTransaction(StrictModel):
 
         The column holds 10 integer digits and 2 decimals. The bound comes
         first, because quantize fails on a huge value.
+
+        Args:
+            value: The amount that the model read, or None.
+
+        Returns:
+            The amount, or None when it is not positive, is too large, or has more
+            than two decimals.
         """
         if (
             value is None
@@ -554,12 +602,30 @@ class ScreenshotTransaction(StrictModel):
     @field_validator("utr")
     @classmethod
     def strip_utr_spaces(cls, value: str | None) -> str | None:
-        """Drop spaces and uppercase the reference, as banks print a UTR."""
+        """Drop spaces and uppercase the reference, as banks print a UTR.
+
+        Args:
+            value: The reference that the model read, or None.
+
+        Returns:
+            The reference in upper case without white space, or None.
+        """
         return re.sub(r"\s", "", value).upper() if value is not None else None
 
     @field_validator("occurred_at")
     @classmethod
     def as_ist(cls, value: datetime.datetime | None) -> datetime.datetime | None:
+        """Convert an aware time to naive India time.
+
+        The database stores naive India time. A naive value is taken as India time
+        already.
+
+        Args:
+            value: The time that the model read, or None.
+
+        Returns:
+            The time without a time zone, or None.
+        """
         if value is None or value.tzinfo is None:
             return value
         return value.astimezone(IST).replace(tzinfo=None)
@@ -650,6 +716,17 @@ class CategoryProposal(StrictModel):
     def unique_candidates(
         cls, values: list[CategoryCandidate]
     ) -> list[CategoryCandidate]:
+        """Refuse a proposal that offers the same category twice.
+
+        Args:
+            values: The candidate categories.
+
+        Returns:
+            The candidates, unchanged.
+
+        Raises:
+            ValueError: Two candidates have the same slug.
+        """
         if len({candidate.slug for candidate in values}) != len(values):
             raise ValueError("category candidates must be unique")
         return values
@@ -844,7 +921,12 @@ def _used_defs(schema: JsonSchema, defs: dict[str, JsonSchema]) -> set[str]:
 
 
 def screenshot_json_schema() -> JsonSchema:
-    """Return the strict provider schema of a screenshot read."""
+    """Return the strict provider schema of a screenshot read.
+
+    Returns:
+        The JSON schema of ``ScreenshotTransaction`` in the strict form that
+        the provider accepts.
+    """
     return _model_schema(ScreenshotTransaction)
 
 
@@ -853,6 +935,13 @@ def parse_response(
 ) -> (
     AssistantResponse
 ):  # convention: allow object-annotation (validates any decoded value)
-    """Validate an already decoded provider object; never parse prose."""
+    """Validate an already decoded provider object; never parse prose.
+
+    Args:
+        data: The decoded JSON value from the provider.
+
+    Returns:
+        The validated assistant response.
+    """
 
     return _RESPONSE_ADAPTER.validate_python(data)

@@ -52,6 +52,14 @@ async def resolve_assistant_category_slug(
     Returns ``(slug, was_corrected)``.  Exact active matches are returned as
     supplied; near matches require a clear 0.08 ratio margin.  Existing manual,
     API, and web callers must continue using exact assignment below.
+
+    Args:
+        session: The database session to read from.
+        raw_category: The category text from the assistant.
+
+    Returns:
+        The active slug and a flag that tells if the text was corrected. The
+        slug is None when no active category is a clear match.
     """
     slug = canonicalize_slug(raw_category)
     active = list(
@@ -106,6 +114,16 @@ async def assign_category_manual(
 
     The slug must already exist in the controlled vocabulary. A typo like
     'goceries' is rejected. It does not mint a junk category.
+
+    Args:
+        session: The database session. The function commits on success.
+        txn_id: The id of the transaction.
+        raw_category: The category slug. An empty value clears the category.
+        actor: Who makes the change. The value is stored with the category.
+
+    Returns:
+        A success flag and the assigned slug. The flag is False when the
+        transaction or the category does not exist.
     """
     result = await assign_category_no_commit(session, txn_id, raw_category, actor=actor)
     if result[0]:
@@ -122,7 +140,21 @@ async def assign_category_no_commit(
     direction_policy: CategoryDirectionPolicy = CategoryDirectionPolicy.EXPLICIT_MANUAL_OVERRIDE,
     preserve_decision_id: int | None = None,
 ) -> CategoryAssignment:
-    """Apply a manual category while leaving commit/rollback to the caller."""
+    """Apply a manual category while leaving commit/rollback to the caller.
+
+    Args:
+        session: The database session. The caller commits.
+        txn_id: The id of the transaction.
+        raw_category: The category slug. An empty value clears the category.
+        actor: Who makes the change. The value is stored with the category.
+        direction_policy: The strict policy refuses an inactive category and a category
+            that does not fit the direction. The manual override accepts both.
+        preserve_decision_id: A review decision to leave active, because the caller
+            consumes it.
+
+    Returns:
+        A success flag and the assigned slug.
+    """
     txn = await session.get(Transaction, txn_id)
     if not txn:
         return CategoryAssignment(False, None)

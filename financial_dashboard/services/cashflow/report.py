@@ -135,7 +135,14 @@ class CashflowRange(NamedTuple):
 
 
 def is_blank_counterparty(value: str | None) -> bool:
-    """The Python half: True when a query-string counterparty names nobody."""
+    """The Python half: True when a query-string counterparty names nobody.
+
+    Args:
+        value: The counterparty from the query string, or None.
+
+    Returns:
+        True when the value is None or has only blank characters.
+    """
     return value is None or value.strip(BLANK_CHARS) == ""
 
 
@@ -191,6 +198,14 @@ def resolve_range(
     the other: a missing or unparseable ``date_from`` defaults to the first of
     ``today``'s month, a missing or unparseable ``date_to`` defaults to
     ``today``.
+
+    Args:
+        date_from: The lower bound as an ISO date, or None.
+        date_to: The upper bound as an ISO date, or None.
+        today: The date to use as today. None means the system date.
+
+    Returns:
+        The start date and the end date, both inclusive.
     """
     today = today or datetime.date.today()
     try:
@@ -228,6 +243,14 @@ async def cashflow_summary(
     add-on-card swipe is counted alongside a family bank transfer), and the
     unaccounted/undated footnotes, which exist precisely to count what the bank
     scope leaves out.
+
+    Args:
+        session: The database session to read from.
+        date_from: The first day of the range.
+        date_to: The last day of the range.
+
+    Returns:
+        The bucket totals, the detail lines and the footnotes of the range.
     """
     await load_user_buckets(session)
     in_range = Transaction.transaction_date.between(date_from, date_to)
@@ -568,6 +591,15 @@ def trend_ranges(
     The newest month is a partial one, so its upper bound is ``today`` rather than
     a month end in the future: selecting it means the same days the "This month"
     preset does.
+
+    Args:
+        months: The number of trailing months. The value is clamped to the allowed
+            window.
+        today: The date to use as today. None means the system date.
+
+    Returns:
+        A mapping of month key to a pair of ISO dates, the first day and the
+        last day of the range.
     """
     today = today or datetime.date.today()
     months = max(1, min(months, MAX_TREND_MONTHS))
@@ -592,6 +624,15 @@ async def cashflow_trend(
     what keeps a ``repayment`` out of it, and the scope is the bank, which is what
     keeps the chart from telling a different story month by month than the tiles
     above it tell for the selected range.
+
+    Args:
+        session: The database session to read from.
+        months: The number of trailing months. The value is clamped to the allowed
+            window.
+        today: The date to use as today. None means the system date.
+
+    Returns:
+        One point per month, oldest first. A month without rows is included.
     """
     await load_user_buckets(session)
     today = today or datetime.date.today()
