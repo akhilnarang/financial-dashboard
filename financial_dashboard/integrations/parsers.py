@@ -80,6 +80,18 @@ def parse_bank_statement_pdf(
 
 
 def parse_cas_pdf(pdf_path: Path, password: str | None = None) -> CasStatement:
+    """Parse a depository consolidated account statement PDF.
+
+    The function detects the depository from the PDF and uses its parser. It tries the
+    password as given and in upper case.
+
+    Args:
+        pdf_path: The path of the PDF.
+        password: The password of the PDF, or None for an unprotected file.
+
+    Returns:
+        The parsed statement.
+    """
     extractor = import_module("cas_parser.extractor")
     factory = import_module("cas_parser.parsers.factory")
 

@@ -24,6 +24,15 @@ logger = logging.getLogger(__name__)
 
 
 def get_poll_status(poll_status: dict) -> dict:
+    """Make a JSON-safe copy of the poll status.
+
+    Args:
+        poll_status: The status record that ``poll_all`` updates.
+
+    Returns:
+        The state, the start and finish times as text, the last statistics, the last
+        error and the progress.
+    """
     status = poll_status
     return {
         "state": status["state"],
@@ -36,6 +45,19 @@ def get_poll_status(poll_status: dict) -> dict:
 
 
 async def poll_all(*, poll_lock: asyncio.Lock, poll_status: dict) -> dict:
+    """Fetch and process the new emails of every active source.
+
+    Only one poll runs at a time. A second call during a poll returns immediately. An
+    error in one source or one email does not stop the poll.
+
+    Args:
+        poll_lock: The lock that keeps polls from an overlap.
+        poll_status: The status record. The function updates it during the poll.
+
+    Returns:
+        The counts of rules, fetched, parsed, failed and skipped emails. A call that
+        finds a poll in progress also gets the status ``already_running``.
+    """
     if poll_lock.locked():
         logger.info(
             "Poll requested while another poll is already running; skipping overlap"

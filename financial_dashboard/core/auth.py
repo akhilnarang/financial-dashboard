@@ -120,7 +120,11 @@ def hash_secret(secret: str) -> str:
 
 
 def new_api_token() -> str:
-    """Return a new random API token with the ``fd_`` prefix."""
+    """Return a new random API token with the ``fd_`` prefix.
+
+    Returns:
+        The token text. Store only its hash.
+    """
     return TOKEN_PREFIX + secrets.token_urlsafe(32)
 
 

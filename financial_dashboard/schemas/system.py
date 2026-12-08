@@ -168,6 +168,14 @@ class SystemBackupManifest(BaseModel):
     @field_validator("created_at")
     @classmethod
     def require_utc_created_at(cls, value: datetime) -> datetime:
+        """Refuse a creation time that has no timezone or is not in UTC.
+
+        Args:
+            value: The creation time from the manifest.
+
+        Returns:
+            The creation time in UTC.
+        """
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("created_at must include a timezone")
         if value.utcoffset() != UTC.utcoffset(value):

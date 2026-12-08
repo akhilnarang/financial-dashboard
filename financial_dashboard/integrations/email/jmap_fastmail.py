@@ -210,6 +210,21 @@ class FastmailProvider:
         fetch_limit: int,
         existing_remote_ids: set[str],
     ) -> FetchSourceResult:
+        """Fetch the new emails of one Fastmail source over JMAP.
+
+        The blocking HTTP work runs in a worker thread.
+
+        Args:
+            source: The email source. Its stored credentials open the mailbox.
+            rules: The fetch rules of the source.
+            fetch_limit: The maximum number of new emails to fetch per rule.
+            existing_remote_ids: The provider IDs of the emails that are already stored.
+                The provider does not fetch them again.
+
+        Returns:
+            The fetched emails per rule ID, a flag that tells if the fetch succeeded,
+            and the IDs of the rules whose search completed.
+        """
         creds = decrypt_credentials(source.credentials)
         return await asyncio.to_thread(
             _fetch_fastmail_source_sync,
