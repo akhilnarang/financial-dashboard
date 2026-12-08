@@ -214,6 +214,11 @@ class ProcessingLeaseLost(Exception):
     """Another worker reclaimed this interaction while a turn was running."""
 
 
+class SavedProposal(NamedTuple):
+    decision_id: int
+    proposal: CategoryProposal
+
+
 def _format_exception_detail(exc: BaseException) -> str:
     """Format an exception with its full stack trace for audit storage.
 
@@ -1305,11 +1310,6 @@ async def _fitting_slugs(
         if slug not in MANUAL_ONLY_SLUGS
         and resolve_direction(slug, target.direction, account_type).slug == slug
     ]
-
-
-class SavedProposal(NamedTuple):
-    decision_id: int
-    proposal: CategoryProposal
 
 
 async def _save_proposal(

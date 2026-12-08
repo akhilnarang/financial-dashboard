@@ -258,6 +258,11 @@ class CardLabel(NamedTuple):
     label: str | None
 
 
+class PdfAttachment(NamedTuple):
+    filename: str
+    content: bytes
+
+
 def parse_statement(
     pdf_path: Path, password: str | None = None, bank: str = "auto"
 ) -> ParsedStatement:
@@ -2518,11 +2523,6 @@ async def _match_account_by_mask(
         if acc.id == matched_id:
             return acc
     return None
-
-
-class PdfAttachment(NamedTuple):
-    filename: str
-    content: bytes
 
 
 def extract_pdf_from_email(raw_bytes: bytes) -> list[PdfAttachment]:

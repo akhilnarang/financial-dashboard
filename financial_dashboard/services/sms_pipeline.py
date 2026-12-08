@@ -52,6 +52,13 @@ class ProcessSmsOutcome:
     """Deferred SMS duplicate prompt payload for post-commit dispatch."""
 
 
+class CompletionMatch(NamedTuple):
+    """The result of matching a completion leg to its primary row."""
+
+    primary: Transaction | None
+    count: int
+
+
 def parsed_sms_to_txn_data(parsed: ParsedSms, sms_row: SmsMessage) -> dict | None:
     """Map ``ParsedSms.transaction`` → ``txn_data`` dict shape used by
     ``merge_transaction``. Returns ``None`` if ``parsed.transaction`` is
@@ -124,13 +131,6 @@ COMPLETION_ROLE = "completion"
 # bounded, and hitting the cap makes the completion skip (fail-closed) rather
 # than trust a truncated set.
 _COMPLETION_COARSE_CAP = 25
-
-
-class CompletionMatch(NamedTuple):
-    """The result of matching a completion leg to its primary row."""
-
-    primary: Transaction | None
-    count: int
 
 
 async def _find_completion_primary(

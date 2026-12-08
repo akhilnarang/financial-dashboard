@@ -127,6 +127,13 @@ BLANK_COUNTERPARTY = Transaction.counterparty.is_(None) | (
 )
 
 
+class CashflowRange(NamedTuple):
+    """The inclusive bounds a cashflow figure covers. Both ends are counted."""
+
+    date_from: datetime.date
+    date_to: datetime.date
+
+
 def is_blank_counterparty(value: str | None) -> bool:
     """The Python half: True when a query-string counterparty names nobody."""
     return value is None or value.strip(BLANK_CHARS) == ""
@@ -170,13 +177,6 @@ UNCATEGORIZED = (
         )
     )
 )
-
-
-class CashflowRange(NamedTuple):
-    """The inclusive bounds a cashflow figure covers. Both ends are counted."""
-
-    date_from: datetime.date
-    date_to: datetime.date
 
 
 def resolve_range(

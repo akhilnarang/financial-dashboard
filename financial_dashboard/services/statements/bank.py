@@ -202,6 +202,43 @@ class BankStatementProcessingError(Exception):
 # ---------------------------------------------------------------------------
 
 
+class CompatibleCandidates(NamedTuple):
+    """Candidate IDs from one date bucket that could match a statement row.
+
+    ``strong_ids`` is the subset with reference-substring evidence;
+    ``compatible_ids`` contains every candidate that passed the gates.
+    """
+
+    strong_ids: list[int]
+    compatible_ids: list[int]
+
+
+class RefreshIdentity(NamedTuple):
+    """What distinguishes two statement rows competing for the same DB row.
+
+    Two rows with equal identities are interchangeable as *winners*: pairing
+    either with the same DB row leaves it in the same state. ``counterparty``
+    holds the value enrichment would land — falling back to the narration
+    exactly as enrichment does — not the raw field, which would read two rows
+    with merely *absent* counterparties as identical. ``channel`` is not
+    written by any refresh today but stays as a semantic discriminator: rows
+    arriving through different channels are not obviously the same event, and
+    keeping it can only err toward a spare demotion.
+    """
+
+    counterparty: str
+    channel: str | None
+
+
+class ManualBankUploadResult(NamedTuple):
+    """Outcome of one manual bank statement upload."""
+
+    parsed: ParsedBankStatement | None
+    recon: dict | None
+    upload: BankStatementUpload | None
+    error: str | None
+
+
 def parse_bank_statement(
     pdf_path: Path, bank: str, password: str | None = None
 ) -> ParsedBankStatement:
@@ -443,17 +480,6 @@ def _is_statement_candidate_compatible(
     return False
 
 
-class CompatibleCandidates(NamedTuple):
-    """Candidate IDs from one date bucket that could match a statement row.
-
-    ``strong_ids`` is the subset with reference-substring evidence;
-    ``compatible_ids`` contains every candidate that passed the gates.
-    """
-
-    strong_ids: list[int]
-    compatible_ids: list[int]
-
-
 def _compatible_candidates(
     candidate_ids: list[int] | None,
     consumed_ids: set[int],
@@ -532,23 +558,6 @@ def _select_unique_compatible(candidates: CompatibleCandidates) -> int | None:
     if len(pool_to_use) == 1:
         return pool_to_use[0]
     return None
-
-
-class RefreshIdentity(NamedTuple):
-    """What distinguishes two statement rows competing for the same DB row.
-
-    Two rows with equal identities are interchangeable as *winners*: pairing
-    either with the same DB row leaves it in the same state. ``counterparty``
-    holds the value enrichment would land — falling back to the narration
-    exactly as enrichment does — not the raw field, which would read two rows
-    with merely *absent* counterparties as identical. ``channel`` is not
-    written by any refresh today but stays as a semantic discriminator: rows
-    arriving through different channels are not obviously the same event, and
-    keeping it can only err toward a spare demotion.
-    """
-
-    counterparty: str
-    channel: str | None
 
 
 def _refresh_identity(txn: BankTransaction) -> RefreshIdentity:
@@ -1392,15 +1401,6 @@ async def import_missing_bank_txns(
             imported.append(txn)
 
     return imported
-
-
-class ManualBankUploadResult(NamedTuple):
-    """Outcome of one manual bank statement upload."""
-
-    parsed: ParsedBankStatement | None
-    recon: dict | None
-    upload: BankStatementUpload | None
-    error: str | None
 
 
 async def upload_bank_statement(

@@ -122,17 +122,6 @@ _RUPEES = re.compile(
 )
 
 
-def _saved_status(read: ScreenshotTransaction) -> bool:
-    """Tell if the read shows a payment that a provisional row can hold.
-
-    A card screenshot saves only a refund. A card bill payment or a card
-    spend has its own alert, and that alert must create the row.
-    """
-    return read.status == "reversed" or (
-        read.status == "success" and read.channel != "card"
-    )
-
-
 class ScreenshotTarget(NamedTuple):
     """The account and card that a read points at, or the cards it may mean.
 
@@ -165,6 +154,17 @@ class ScreenshotReview(NamedTuple):
 
     text: str
     action: ScreenshotTransactionConfirmation | None
+
+
+def _saved_status(read: ScreenshotTransaction) -> bool:
+    """Tell if the read shows a payment that a provisional row can hold.
+
+    A card screenshot saves only a refund. A card bill payment or a card
+    spend has its own alert, and that alert must create the row.
+    """
+    return read.status == "reversed" or (
+        read.status == "success" and read.channel != "card"
+    )
 
 
 def _is_owner(party: UpiParty | None, self_tokens: tuple[str, ...]) -> bool:

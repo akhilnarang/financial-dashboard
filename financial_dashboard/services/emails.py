@@ -67,6 +67,25 @@ logger = logging.getLogger(__name__)
 NON_TRANSACTION_EMAIL_TYPES = frozenset({"icici_cc_usage_control_notice"})
 
 
+class ProcessedEmailParse(NamedTuple):
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    parsed_email: ParsedEmail | None
+
+
+class EmailDispatchResult(NamedTuple):
+    """Outcome of dispatching one raw email to the parse+route pipeline."""
+
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    stmt_result: dict | None
+    recognized_non_transaction: bool
+    # Kept out of txn_data, which is unpacked into a Transaction row.
+    ledger_role: str = "primary"
+
+
 def _serialize_datetime(value: datetime.datetime | None) -> str | None:
     if value is None:
         return None
@@ -152,13 +171,6 @@ def _disambiguate_am_pm(
         if best is None or gap < best[0]:
             best = (gap, cand_time)
     return best[1] if best is not None else parsed_time
-
-
-class ProcessedEmailParse(NamedTuple):
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    parsed_email: ParsedEmail | None
 
 
 def _process_email_full(bank: str, raw_bytes: bytes) -> ProcessedEmailParse:
@@ -306,18 +318,6 @@ _STATEMENT_KINDS = {
     EmailKind.BANK_STATEMENT,
     EmailKind.STATEMENT,
 }
-
-
-class EmailDispatchResult(NamedTuple):
-    """Outcome of dispatching one raw email to the parse+route pipeline."""
-
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    stmt_result: dict | None
-    recognized_non_transaction: bool
-    # Kept out of txn_data, which is unpacked into a Transaction row.
-    ledger_role: str = "primary"
 
 
 async def _dispatch_email_summary(

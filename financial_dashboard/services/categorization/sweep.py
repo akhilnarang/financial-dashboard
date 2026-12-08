@@ -47,6 +47,20 @@ _MAX_NOTIFY_ATTEMPTS = 5
 _DETAILS_PREVIEW_CHARS = 300
 
 
+class ImportKey(NamedTuple):
+    """The statement upload that created a row, by its dashboard page path."""
+
+    path: str
+    upload_id: int
+
+
+class PromptBatch(NamedTuple):
+    """Rows to prompt one by one, and the imports that went over the cap."""
+
+    prompt: list[Transaction]
+    overflow: list[ImportKey]
+
+
 def _needs_llm(txn: Transaction) -> bool:
     """Whether a row is still eligible for the LLM pass at write time.
 
@@ -125,20 +139,6 @@ async def run_llm_sweep(*, batch_limit: int = 100) -> int:
                 break
             await asyncio.sleep(1.0)
     return count
-
-
-class ImportKey(NamedTuple):
-    """The statement upload that created a row, by its dashboard page path."""
-
-    path: str
-    upload_id: int
-
-
-class PromptBatch(NamedTuple):
-    """Rows to prompt one by one, and the imports that went over the cap."""
-
-    prompt: list[Transaction]
-    overflow: list[ImportKey]
 
 
 def _import_key(txn: Transaction) -> ImportKey | None:

@@ -42,23 +42,6 @@ class ApplySnapshot(NamedTuple):
     amount_source: str
 
 
-def _apply_snapshot(txn: Transaction) -> ApplySnapshot:
-    return ApplySnapshot(
-        category=txn.category,
-        category_method=txn.category_method,
-        category_confidence=txn.category_confidence,
-        category_model=txn.category_model,
-        category_vocab_version=txn.category_vocab_version,
-        review_status=txn.review_status,
-        note=txn.note,
-        exclude_from_cashflow=txn.exclude_from_cashflow,
-        voided=txn.voided,
-        amount=txn.amount,
-        currency=txn.currency,
-        amount_source=txn.amount_source,
-    )
-
-
 class NoteResult(NamedTuple):
     ok: bool
     note: str | None
@@ -80,6 +63,38 @@ class RelinkResult:
     account_label: str | None
     card_label: str | None
     statement_marked_paid: bool
+
+
+class ExcludeResult(NamedTuple):
+    ok: bool
+    exclude_from_cashflow: bool
+
+
+class VoidResult(NamedTuple):
+    ok: bool
+    voided: bool
+
+
+class ApplyResult(NamedTuple):
+    changed: list[transaction_schemas.TransactionApplyRow]
+    unchanged: list[int]
+
+
+def _apply_snapshot(txn: Transaction) -> ApplySnapshot:
+    return ApplySnapshot(
+        category=txn.category,
+        category_method=txn.category_method,
+        category_confidence=txn.category_confidence,
+        category_model=txn.category_model,
+        category_vocab_version=txn.category_vocab_version,
+        review_status=txn.review_status,
+        note=txn.note,
+        exclude_from_cashflow=txn.exclude_from_cashflow,
+        voided=txn.voided,
+        amount=txn.amount,
+        currency=txn.currency,
+        amount_source=txn.amount_source,
+    )
 
 
 async def update_transaction_note(
@@ -107,11 +122,6 @@ async def update_transaction_note_no_commit(
     return NoteResult(ok=True, note=cleaned or None)
 
 
-class ExcludeResult(NamedTuple):
-    ok: bool
-    exclude_from_cashflow: bool
-
-
 async def set_transaction_excluded(
     session: AsyncSession,
     txn_id: int,
@@ -137,11 +147,6 @@ async def set_transaction_excluded_no_commit(
         return ExcludeResult(ok=False, exclude_from_cashflow=False)
     txn.exclude_from_cashflow = excluded
     return ExcludeResult(ok=True, exclude_from_cashflow=excluded)
-
-
-class VoidResult(NamedTuple):
-    ok: bool
-    voided: bool
 
 
 async def check_voidable(session: AsyncSession, txn: Transaction, voided: bool) -> None:
@@ -236,11 +241,6 @@ async def update_transaction_category(
     if not assigned.ok:
         raise ValueError(f"Invalid category: {category!r}")
     return assigned
-
-
-class ApplyResult(NamedTuple):
-    changed: list[transaction_schemas.TransactionApplyRow]
-    unchanged: list[int]
 
 
 async def _validate_change(

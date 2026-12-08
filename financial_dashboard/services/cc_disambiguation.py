@@ -75,6 +75,12 @@ _CC_PAYMENT_RECEIVED_SUFFIXES = (
 )
 
 
+@dataclass(frozen=True)
+class _CandidateAccount:
+    id: int
+    label: str
+
+
 def is_cc_payment_received_email(email_type: str | None) -> bool:
     """True if the parsed alert represents a credit-card bill-payment
     credit hitting one of the user's CCs (regardless of bank or whether
@@ -99,12 +105,6 @@ def should_auto_reconcile_statement(txn_row: Transaction) -> bool:
         and txn_row.account_id is not None
         and is_cc_payment_received_email(txn_row.email_type)
     )
-
-
-@dataclass(frozen=True)
-class _CandidateAccount:
-    id: int
-    label: str
 
 
 async def _load_cc_candidates(

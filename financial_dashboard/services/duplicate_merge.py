@@ -110,6 +110,15 @@ class CycleChoice(NamedTuple):
     conflicts: list[str]
 
 
+class _Proof(NamedTuple):
+    """An overridden merge that today's parse must back."""
+
+    ids: dict[str, int]
+    keep: Transaction
+    dup: Transaction
+    statement: ParsedStoredStatement | str
+
+
 def _normalized_ref(ref: str | None) -> str:
     """Return the reference without spaces or leading zeros."""
     return (ref or "").strip().lstrip("0")
@@ -371,15 +380,6 @@ def _pair_checks(
     if duplicate_ids.count(dup.id) > 1 or dup.id in keep_ids:
         return PairChecks(["the duplicate appears in another pair"], [])
     return _refusal_reasons(keep, dup, pair.override)
-
-
-class _Proof(NamedTuple):
-    """An overridden merge that today's parse must back."""
-
-    ids: dict[str, int]
-    keep: Transaction
-    dup: Transaction
-    statement: ParsedStoredStatement | str
 
 
 async def _merge_pair(

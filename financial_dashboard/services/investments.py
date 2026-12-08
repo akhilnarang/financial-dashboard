@@ -47,17 +47,6 @@ from financial_dashboard.services.investment_types import (
 logger = logging.getLogger(__name__)
 
 
-def _decode_cas_payload(raw_payload: str | None) -> dict | None:
-    """Decode one preserved CAS payload, accepting JSON objects only."""
-    if raw_payload is None:
-        return None
-    try:
-        payload = json.loads(raw_payload)
-    except json.JSONDecodeError, TypeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
 class CurrentValuation(NamedTuple):
     """An explicit current holding valuation, separate from acquisition cost.
 
@@ -90,6 +79,17 @@ class LotBackfillResult(NamedTuple):
     uploads_scanned: int
     lots_created: int
     malformed_upload_ids: tuple[int, ...]
+
+
+def _decode_cas_payload(raw_payload: str | None) -> dict | None:
+    """Decode one preserved CAS payload, accepting JSON objects only."""
+    if raw_payload is None:
+        return None
+    try:
+        payload = json.loads(raw_payload)
+    except json.JSONDecodeError, TypeError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 async def create_investment_lots(

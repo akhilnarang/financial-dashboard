@@ -32,6 +32,17 @@ from financial_dashboard.services.settings import (
 RULESET_VERSION = "rules-v1"
 
 
+class RuleConfig(NamedTuple):
+    self_name_tokens: tuple[str, ...]
+    merchant_rules: tuple[MerchantPattern, ...]
+    family_payer_tokens: tuple[str, ...] = ()
+
+
+class RuleResult(NamedTuple):
+    slug: str
+    confidence: float
+
+
 def is_fd_counterparty(counterparty: str | None, bank: str | None) -> bool:
     """True when the counterparty is the parser's "<Bank> FD" fixed-deposit label.
 
@@ -123,17 +134,6 @@ def has_marker(text_norm: str, markers: tuple[str, ...]) -> bool:
     """
     padded = f" {text_norm} "
     return any(f" {marker} " in padded for marker in markers)
-
-
-class RuleConfig(NamedTuple):
-    self_name_tokens: tuple[str, ...]
-    merchant_rules: tuple[MerchantPattern, ...]
-    family_payer_tokens: tuple[str, ...] = ()
-
-
-class RuleResult(NamedTuple):
-    slug: str
-    confidence: float
 
 
 def default_rule_config() -> RuleConfig:

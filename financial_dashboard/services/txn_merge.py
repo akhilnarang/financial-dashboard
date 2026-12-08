@@ -80,6 +80,46 @@ class TimeWindow(NamedTuple):
     hi: datetime
 
 
+class MatchDecision(NamedTuple):
+    action: MatchAction
+    # Only set when action == "match".
+    transaction: Transaction | None = None
+    kind: MatchKind | None = None
+    deferral_reason: DeferralReason | None = None
+    resolution_candidate_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class EnrichmentDiff:
+    """What changed when a second source enriched an existing Transaction."""
+
+    filled: dict[str, object] = field(default_factory=dict)
+    """Fields that were NULL before and now have a value. {field_name: new_value}"""
+    overwritten: dict[str, tuple[object, object]] = field(default_factory=dict)
+    """Fields that had a value and were overwritten. {field_name: (old, new)}"""
+    deferral_reason: DeferralReason | None = None
+    resolution_candidate_ids: tuple[int, ...] = ()
+
+    @property
+    def changed_fields(self) -> list[str]:
+        return list(self.filled.keys()) + list(self.overwritten.keys())
+
+
+class MergeTransactionResult(NamedTuple):
+    outcome: MergeOutcome
+    # None only when outcome == "deferred" (no row created).
+    transaction: Transaction | None
+    diff: EnrichmentDiff
+
+    @property
+    def deferral_reason(self) -> DeferralReason | None:
+        return self.diff.deferral_reason
+
+    @property
+    def resolution_candidate_ids(self) -> tuple[int, ...]:
+        return self.diff.resolution_candidate_ids
+
+
 def _record_match_evidence(
     evidence: MatchEvidence | None,
     *,
@@ -97,15 +137,6 @@ def _record_match_evidence(
     evidence.candidate_ids_truncated = len(candidates) > _MATCH_EVIDENCE_LIMIT
     evidence.gates = list(gates)
     evidence.reason = reason
-
-
-class MatchDecision(NamedTuple):
-    action: MatchAction
-    # Only set when action == "match".
-    transaction: Transaction | None = None
-    kind: MatchKind | None = None
-    deferral_reason: DeferralReason | None = None
-    resolution_candidate_ids: tuple[int, ...] = ()
 
 
 # Sentinel prefix on the channel-specific error note for a deferred row, so
@@ -138,37 +169,6 @@ def _slot_open(candidate: Transaction, channel: Channel) -> bool:
     if channel == "sms":
         return candidate.sms_message_id is None
     return candidate.email_id is None
-
-
-@dataclass(frozen=True)
-class EnrichmentDiff:
-    """What changed when a second source enriched an existing Transaction."""
-
-    filled: dict[str, object] = field(default_factory=dict)
-    """Fields that were NULL before and now have a value. {field_name: new_value}"""
-    overwritten: dict[str, tuple[object, object]] = field(default_factory=dict)
-    """Fields that had a value and were overwritten. {field_name: (old, new)}"""
-    deferral_reason: DeferralReason | None = None
-    resolution_candidate_ids: tuple[int, ...] = ()
-
-    @property
-    def changed_fields(self) -> list[str]:
-        return list(self.filled.keys()) + list(self.overwritten.keys())
-
-
-class MergeTransactionResult(NamedTuple):
-    outcome: MergeOutcome
-    # None only when outcome == "deferred" (no row created).
-    transaction: Transaction | None
-    diff: EnrichmentDiff
-
-    @property
-    def deferral_reason(self) -> DeferralReason | None:
-        return self.diff.deferral_reason
-
-    @property
-    def resolution_candidate_ids(self) -> tuple[int, ...]:
-        return self.diff.resolution_candidate_ids
 
 
 # Fields considered for enrichment. Match key fields (bank, direction,
