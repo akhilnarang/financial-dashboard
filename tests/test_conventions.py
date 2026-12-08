@@ -5,7 +5,7 @@ rise above ``conventions_baseline.json``. When a count falls, run
 ``uv run python -m tests.test_conventions`` to lower the baseline.
 
 A genuine exception carries a marker on the line of the finding. For a
-function rule that is the ``def`` line::
+finding in a function signature, any line of the signature will do::
 
     def narrow(value: object) -> str:  # convention: allow object-annotation (why)
 
@@ -60,7 +60,7 @@ class Finding(NamedTuple):
 class AllowMarker(NamedTuple):
     rule: str
     path: str
-    line: int
+    lines: range
     reason: str
 
 
@@ -212,6 +212,24 @@ def _ruff_findings() -> Iterator[Finding]:
         yield Finding(item["code"], path, item["location"]["row"])
 
 
+def _signature_spans(tree: ast.Module) -> dict[int, range]:
+    """Map each line of a function signature to the lines of that signature.
+
+    Args:
+        tree: The parsed module.
+
+    Returns:
+        The line range from ``def`` to the line before the body, for each line
+        in it. The formatter can move a comment to any of these lines.
+    """
+    spans: dict[int, range] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            span = range(node.lineno, max(node.lineno, node.body[0].lineno - 1) + 1)
+            spans.update(dict.fromkeys(span, span))
+    return spans
+
+
 def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
     """Yield each allow marker in the comments of one file.
 
@@ -221,14 +239,18 @@ def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
 
     Yields:
         One marker per ``convention: allow`` comment. The rule or the reason
-        is empty when the comment does not give it.
+        is empty when the comment does not give it. A marker in a function
+        signature covers all lines of the signature.
     """
+    spans = _signature_spans(ast.parse(source))
     for token in tokenize.generate_tokens(StringIO(source).readline):
         if token.type != tokenize.COMMENT:
             continue
+        line = token.start[0]
         for found in ALLOW_MARKER.finditer(token.string):
             reason = (found.group(2) or "").strip()
-            yield AllowMarker(found.group(1), path, token.start[0], reason)
+            lines = spans.get(line, range(line, line + 1))
+            yield AllowMarker(found.group(1), path, lines, reason)
 
 
 def _apply_allow_markers(
@@ -244,21 +266,20 @@ def _apply_allow_markers(
         The findings that still count. A marker is a finding itself when it
         names an unknown rule, gives no reason, or allows nothing.
     """
-    found = {(finding.rule, finding.path, finding.line) for finding in findings}
-    allowed: set[tuple[str, str, int]] = set()
     kept: list[Finding] = []
+    allowed: set[Finding] = set()
     for marker in markers:
-        key = (marker.rule, marker.path, marker.line)
-        known = marker.rule in RUFF_RULES + AST_RULES
-        if known and marker.reason and key in found:
-            allowed.add(key)
+        covered = {
+            finding
+            for finding in findings
+            if (finding.rule, finding.path) == (marker.rule, marker.path)
+            and finding.line in marker.lines
+        }
+        if marker.rule in RUFF_RULES + AST_RULES and marker.reason and covered:
+            allowed |= covered
         else:
-            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, marker.line))
-    kept.extend(
-        finding
-        for finding in findings
-        if (finding.rule, finding.path, finding.line) not in allowed
-    )
+            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, marker.lines[0]))
+    kept.extend(finding for finding in findings if finding not in allowed)
     return kept
 
 
@@ -366,6 +387,10 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
     allowed = "  # convention: allow object-annotation (narrows any value)"
 
     assert _rules_in(signature + allowed + body) == []
+    # The formatter moves the comment of a long signature to its last line.
+    assert (
+        _rules_in("def _narrow(\n    value: object,\n) -> str:" + allowed + body) == []
+    )
     assert _rules_in(signature + body) == ["object-annotation"]
     assert _rules_in(signature + "  # convention: allow object-annotation" + body) == [
         ALLOW_MARKER_RULE,
