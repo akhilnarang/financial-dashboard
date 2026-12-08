@@ -51,6 +51,13 @@ class LoadedSms(NamedTuple):
     transaction: Transaction | None
 
 
+class ReparseAllSmsResponse(BaseModel):
+    processed: int
+    enriched: int
+    still_error: int
+    skipped: int
+
+
 @router.post("/sms/{sms_id}/reparse", response_model=ReparseSmsResponse)
 async def reparse_sms(
     sms_id: int,
@@ -149,13 +156,6 @@ async def reparse_sms(
         txn_id=outcome.transaction_id,
         diff=diff_list,
     )
-
-
-class ReparseAllSmsResponse(BaseModel):
-    processed: int
-    enriched: int
-    still_error: int
-    skipped: int
 
 
 @router.post("/sms/reparse-all-failed", response_model=ReparseAllSmsResponse)

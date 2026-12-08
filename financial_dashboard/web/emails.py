@@ -115,6 +115,23 @@ class LoadedEmail(NamedTuple):
     transaction: Transaction | None
 
 
+class _ReparseTxnResult(NamedTuple):
+    """Side-effects of upserting one reparsed email's transaction, surfaced to
+    the caller so it can fire Telegram / payment-check / disambiguation
+    outside the DB transaction boundary."""
+
+    txn_id: int | None
+    deferred_noop: bool
+    pending_payment_check: tuple[int, int, Decimal] | None
+    pending_disambiguation: dict | None
+    enrichment_diff: EnrichmentDiff | None = None
+    """Set when this email changed a row that already existed. The caller
+    then sends an enrichment message."""
+    joined_existing_row: bool = False
+    """True when this email joined a row that already existed. The caller
+    then sends no message about a new transaction."""
+
+
 @router.get("/emails", response_class=HTMLResponse)
 async def email_list(
     request: FastAPIRequest,
@@ -329,23 +346,6 @@ async def view_original_email(
             "Cache-Control": "no-store",
         },
     )
-
-
-class _ReparseTxnResult(NamedTuple):
-    """Side-effects of upserting one reparsed email's transaction, surfaced to
-    the caller so it can fire Telegram / payment-check / disambiguation
-    outside the DB transaction boundary."""
-
-    txn_id: int | None
-    deferred_noop: bool
-    pending_payment_check: tuple[int, int, Decimal] | None
-    pending_disambiguation: dict | None
-    enrichment_diff: EnrichmentDiff | None = None
-    """Set when this email changed a row that already existed. The caller
-    then sends an enrichment message."""
-    joined_existing_row: bool = False
-    """True when this email joined a row that already existed. The caller
-    then sends no message about a new transaction."""
 
 
 async def _mark_recognized_non_transaction_skipped(

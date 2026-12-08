@@ -201,6 +201,27 @@ class JmapSession:
             return resp.read()
 
 
+class FastmailProvider:
+    async def fetch_source(
+        self,
+        source: EmailSource,
+        rules: list[FetchRule],
+        *,
+        fetch_limit: int,
+        existing_remote_ids: set[str],
+    ) -> FetchSourceResult:
+        creds = decrypt_credentials(source.credentials)
+        return await asyncio.to_thread(
+            _fetch_fastmail_source_sync,
+            rules,
+            token=creds.get("token", ""),
+            fetch_limit=fetch_limit,
+            source_id=source.id,
+            existing_remote_ids=existing_remote_ids,
+            last_synced_at=source.last_synced_at,
+        )
+
+
 def _jmap_request[T: BaseModel](
     token: str, url: str, model: type[T], body: _RequestBody | None = None
 ) -> T:
@@ -527,24 +548,3 @@ def _fetch_fastmail_single_sync(token: str, remote_id: str) -> bytes | None:
     except Exception as e:
         logger.error("Failed to fetch Fastmail message %s: %s", remote_id, e)
         return None
-
-
-class FastmailProvider:
-    async def fetch_source(
-        self,
-        source: EmailSource,
-        rules: list[FetchRule],
-        *,
-        fetch_limit: int,
-        existing_remote_ids: set[str],
-    ) -> FetchSourceResult:
-        creds = decrypt_credentials(source.credentials)
-        return await asyncio.to_thread(
-            _fetch_fastmail_source_sync,
-            rules,
-            token=creds.get("token", ""),
-            fetch_limit=fetch_limit,
-            source_id=source.id,
-            existing_remote_ids=existing_remote_ids,
-            last_synced_at=source.last_synced_at,
-        )

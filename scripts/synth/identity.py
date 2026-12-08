@@ -39,6 +39,10 @@ IDENTITY_SETTING_KEY = "synthetic.identity"
 GENERATOR_VERSION_SETTING_KEY = "synthetic.generator_version"
 
 
+class _HasStableId(Protocol):
+    stable_id: str
+
+
 def _fold_transaction(h: hashlib._Hash, t: SynthTransaction) -> None:  # noqa: SLF001
     h.update(b"T|")
     h.update(t.stable_id.encode())
@@ -58,10 +62,6 @@ def _fold_transaction(h: hashlib._Hash, t: SynthTransaction) -> None:  # noqa: S
     h.update((t.category_method or "").encode())
     h.update(b"|")
     h.update((t.review_status or "").encode())
-
-
-class _HasStableId(Protocol):
-    stable_id: str
 
 
 def _fold_stable_ids(
