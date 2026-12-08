@@ -3,13 +3,14 @@
 import datetime
 import logging
 from decimal import Decimal
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import IST, email_received_at_ist
 from financial_dashboard.db import (
+    FetchRule,
     Account,
     BankStatementUpload,
     Card,
@@ -35,7 +36,7 @@ from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
 from financial_dashboard.services.ledger_gate import non_ledger_kind
-from financial_dashboard.services.linker import link_transaction
+from financial_dashboard.services.linker import LinkContext, link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.settings import (
     get_setting_int,
@@ -57,6 +58,9 @@ from financial_dashboard.services.telegram import (
     send_enrichment_notification,
     send_transaction_notification,
 )
+
+if TYPE_CHECKING:
+    from financial_dashboard.services.txn_merge import EnrichmentDiff
 
 logger = logging.getLogger(__name__)
 
@@ -546,14 +550,14 @@ async def parse_email_by_kind(
 
 async def handle_polled_email(
     *,
-    rule,
+    rule: FetchRule,
     provider: str,
     source_id: int,
     msg_id: str,
     remote_id: str,
     raw_bytes: bytes,
     should_notify: bool,
-    link_context,
+    link_context: LinkContext,
     stats: dict,
 ) -> None:
     metadata = _extract_message_metadata(raw_bytes)
@@ -603,8 +607,8 @@ async def handle_polled_email(
             logger.warning("Could not save failed email to spool: %s", save_err)
 
     pending_notifications: list[NotifiedTransaction] = []
-    pending_enrichment_notifications: list[tuple[int, object, dict]] = []
-    pending_payment_checks: list[tuple[int, int, object]] = []
+    pending_enrichment_notifications: list[tuple[int, EnrichmentDiff, dict]] = []
+    pending_payment_checks: list[tuple[int, int, Decimal]] = []
     pending_disambiguations: list[dict] = []
 
     async with async_session() as session:

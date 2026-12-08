@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import (
+    Account,
     BankStatementUpload,
     Card,
     StatementUpload,
@@ -20,7 +21,9 @@ from financial_dashboard.services.statements.shared import (
 logger = logging.getLogger(__name__)
 
 
-async def ensure_default_primary_card(session: AsyncSession, account) -> Card | None:
+async def ensure_default_primary_card(
+    session: AsyncSession, account: Account
+) -> Card | None:
     """For credit_card accounts with no cards, seed a primary card from the account number.
 
     Returns the new Card if one was inserted, else None. Caller must commit.
@@ -43,7 +46,7 @@ async def ensure_default_primary_card(session: AsyncSession, account) -> Card | 
     return card
 
 
-async def auto_link_account(session: AsyncSession, account) -> None:
+async def auto_link_account(session: AsyncSession, account: Account) -> None:
     """Link orphan transactions to a newly created or updated account."""
     bank_lower = account.bank.strip().lower()
     ctx = await build_link_context(session)

@@ -64,7 +64,7 @@ async def bank_statement_upload(
     password: str = Form(""),
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = await session.get(Account, account_id)
     if not account or account.type != "bank_account":
         return RedirectResponse(url="/statements", status_code=303)
@@ -81,7 +81,7 @@ async def bank_statement_detail(
     upload_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
 
     upload = await session.get(BankStatementUpload, upload_id)
     if not upload:
@@ -110,7 +110,7 @@ async def bank_statement_retry(
     password: str = Form(...),
     save_password: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     if not (upload := await session.get(BankStatementUpload, upload_id)):
         return RedirectResponse(url="/statements", status_code=303)
     account_id = upload.account_id
@@ -181,7 +181,7 @@ async def bank_statement_decide_held_row(
 async def bank_statement_delete(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     upload = await session.get(BankStatementUpload, upload_id)
     if not upload:
         return RedirectResponse(url="/statements", status_code=303)

@@ -50,7 +50,7 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
     async_session when None).
     """
 
-    async def _query(s) -> None:
+    async def _query(s: AsyncSession) -> None:
         stmt = (
             select(MerchantRule.pattern, MerchantRule.category)
             .where(MerchantRule.active.is_(True))

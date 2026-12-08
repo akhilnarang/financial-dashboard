@@ -13,6 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Literal, Mapping, NamedTuple
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import select
 
@@ -283,7 +284,7 @@ def get_setting_int(key: str, default: int = 0) -> int:
         return default
 
 
-def get_setting_json(key: str, default=None):
+def get_setting_json(key: str, default: list[int] | None = None) -> list[int] | None:
     val = get_setting(key)
     if val is None:
         return default
@@ -471,7 +472,7 @@ def parse_form_updates(
     return FormUpdates(updates, errors)
 
 
-async def assert_master_key_or_no_secrets(session) -> None:
+async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
     """Fail fast at startup if encrypted data exists but no master key is set.
 
     With EMAIL_SOURCE_MASTER_KEY unset, get_fernet() mints an ephemeral key,

@@ -10,7 +10,7 @@ from collections import defaultdict
 from typing import NamedTuple, cast
 
 from financial_dashboard.core.crypto import decrypt_credentials
-from financial_dashboard.db.models import FetchRule
+from financial_dashboard.db.models import EmailSource, FetchRule
 from financial_dashboard.integrations.email.base import (
     INITIAL_BACKFILL_DAYS,
     NETWORK_TIMEOUT_SECONDS,
@@ -157,7 +157,7 @@ def _search_rule(
 
 
 def _fetch_gmail_source_sync(
-    rules,
+    rules: list[FetchRule],
     *,
     user: str,
     password: str,
@@ -469,8 +469,8 @@ def _fetch_gmail_single_sync(user: str, password: str, remote_id: str) -> bytes 
 class GmailProvider:
     async def fetch_source(
         self,
-        source,
-        rules,
+        source: EmailSource,
+        rules: list[FetchRule],
         *,
         fetch_limit: int,
         existing_remote_ids: set[str],

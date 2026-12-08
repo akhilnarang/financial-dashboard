@@ -39,7 +39,9 @@ router = APIRouter(prefix="/auth")
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, next: Annotated[str, Query()] = "/"):
+async def login_page(
+    request: Request, next: Annotated[str, Query()] = "/"
+) -> HTMLResponse:
     """Show the passkey sign-in button."""
     return templates.TemplateResponse(
         request, "auth_login.html", {"next": _safe_next(next), "hide_nav": True}
@@ -75,7 +77,7 @@ async def login_verify(
 
 
 @router.get("/enroll", response_class=HTMLResponse)
-async def enroll_page(request: Request, session: AsyncSessionDep):
+async def enroll_page(request: Request, session: AsyncSessionDep) -> HTMLResponse:
     """Show the form that adds a passkey."""
     signed_in = await web_session_is_valid(session, request.cookies.get(SESSION_COOKIE))
     return templates.TemplateResponse(

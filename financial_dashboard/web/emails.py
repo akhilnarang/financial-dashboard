@@ -68,6 +68,7 @@ from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.txn_merge import (
+    EnrichmentDiff,
     DUP_DEFER_NOTE,
     DUP_DEFER_PREFIX,
     merge_transaction,
@@ -136,7 +137,7 @@ async def email_list(
         str | None, Query(description="Case-insensitive search over sender and subject")
     ] = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     stmt = select(Email)
     needs_rule_join = bool(bank)
     if needs_rule_join:
@@ -242,7 +243,7 @@ async def email_detail(
     email_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     loaded = await _load_email(session, email_id)
     if loaded is None:
         return HTMLResponse("<p>Email not found.</p>", 404)
@@ -259,7 +260,7 @@ async def email_page(
     email_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     loaded = await _load_email(session, email_id)
     if loaded is None:
         return HTMLResponse("<p>Email not found.</p>", 404)
@@ -279,7 +280,7 @@ async def email_page(
 async def view_original_email(
     email_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     email_row = await session.get(Email, email_id)
     if not email_row or not email_row.source_id or not email_row.remote_id:
         return HTMLResponse("<p>Original email not available.</p>", 404)
@@ -339,7 +340,7 @@ class _ReparseTxnResult(NamedTuple):
     deferred_noop: bool
     pending_payment_check: tuple[int, int, Decimal] | None
     pending_disambiguation: dict | None
-    enrichment_diff: object | None = None
+    enrichment_diff: EnrichmentDiff | None = None
     """Set when this email changed a row that already existed. The caller
     then sends an enrichment message."""
     joined_existing_row: bool = False

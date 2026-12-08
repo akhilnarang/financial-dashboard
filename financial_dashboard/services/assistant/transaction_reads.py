@@ -181,7 +181,7 @@ def _redacted(value: str | None, name_tokens: tuple[str, ...]) -> str | None:
 
 
 def _projection(
-    row: Row[Any],
+    row: Row,
     *,
     name_tokens: tuple[str, ...],
     review_gate_reason: str | None = None,

@@ -143,7 +143,9 @@ def _response_diff(diff: EnrichmentDiff) -> DuplicateEnrichmentDiff:
     )
 
 
-def _jsonable(value):
+def _jsonable(
+    value: object,
+) -> object:  # convention: allow object-annotation (converts any payload value)
     if isinstance(value, Decimal):
         return format(value, "f")
     if isinstance(value, datetime.datetime | datetime.date | datetime.time):

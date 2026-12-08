@@ -2,11 +2,11 @@
 
 import logging
 from datetime import date as _date, datetime as _datetime
-from typing import TYPE_CHECKING, Annotated, NamedTuple, cast
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 from urllib.parse import urlencode
 
 if TYPE_CHECKING:
-    from financial_dashboard.services.txn_merge import EnrichmentDiff
+    pass
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import Request as FastAPIRequest
@@ -141,11 +141,7 @@ async def reparse_sms(
     diff_list = None
     if outcome.enrichment_notification is not None:
         _, diff_obj, _ = outcome.enrichment_notification
-        # ProcessSmsOutcome.enrichment_notification's second element is
-        # typed `object` to avoid a circular import in the dataclass;
-        # the runtime type is always EnrichmentDiff. Cast here so the
-        # attribute access types cleanly.
-        diff_list = cast("EnrichmentDiff", diff_obj).changed_fields
+        diff_list = diff_obj.changed_fields
 
     return ReparseSmsResponse(
         message=f"SMS #{sms_id} → {outcome.status}",
@@ -310,7 +306,7 @@ async def sms_list(
     date_to: Annotated[str | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     stmt = select(SmsMessage)
     if bank:
         stmt = stmt.where(SmsMessage.bank == bank)
@@ -417,7 +413,7 @@ async def sms_detail(
     sms_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     loaded = await _load_sms(session, sms_id)
     if loaded is None:
         return HTMLResponse("<p>SMS not found.</p>", 404)
@@ -434,7 +430,7 @@ async def sms_page(
     sms_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     loaded = await _load_sms(session, sms_id)
     if loaded is None:
         return HTMLResponse("<p>SMS not found.</p>", 404)

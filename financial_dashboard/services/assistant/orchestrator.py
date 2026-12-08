@@ -14,6 +14,7 @@ import re
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import NamedTuple, cast
+from telegram.ext import ContextTypes
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
@@ -2284,7 +2285,7 @@ async def _conversation_for_message(
     chat_id: int,
     trigger: str,
     mapped,
-):
+) -> TelegramConversation:
     from financial_dashboard.services.assistant.conversations import (
         start_conversation,
         touch_conversation,
@@ -2503,7 +2504,9 @@ async def _process_text_interaction(
         await dispatch_saved_delivery(delivery_id)
 
 
-async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
+async def resume_claimed_interactions(
+    *, bot: Bot | None = None, limit: int = 50
+) -> int:
     """Resume persisted text and attachment turns after an interrupted worker."""
     from financial_dashboard.db import AuditInteraction, async_session
     from financial_dashboard.services.assistant.audit import (
@@ -2645,7 +2648,9 @@ async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
     return resumed
 
 
-async def handle_telegram_update(update, context, *, trigger: str) -> None:
+async def handle_telegram_update(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
     """Narrow Telegram transport entrypoint with durable claim and replay."""
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
@@ -2805,7 +2810,7 @@ async def handle_telegram_update(update, context, *, trigger: str) -> None:
 
 async def _process_attachment_interaction(
     *,
-    bot,
+    bot: Bot,
     interaction_id: int,
     worker_token: str,
     transaction_id: int | None,
@@ -3693,7 +3698,9 @@ async def _confirm_from_button(
     return result
 
 
-async def _handle_assistant_callback(update, context, *, trigger: str) -> None:
+async def _handle_assistant_callback(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
         claim_interaction,

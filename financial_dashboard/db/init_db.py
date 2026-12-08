@@ -3,7 +3,7 @@
 import json
 
 from sqlalchemy import Table, text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from financial_dashboard.db.active_statement import set_active_statement
 from financial_dashboard.db.models import Base, InvestmentLot
@@ -31,7 +31,7 @@ _RETIRED_TRIGGERS = tuple(
 )
 
 
-async def _ensure_investment_lot_occurrence(conn) -> None:
+async def _ensure_investment_lot_occurrence(conn: AsyncConnection) -> None:
     """Upgrade the interim lot table to occurrence-preserving uniqueness.
 
     SQLite cannot drop the old table-level UNIQUE constraint, so an existing
@@ -79,7 +79,7 @@ async def _ensure_investment_lot_occurrence(conn) -> None:
     await conn.execute(text("DROP TABLE investment_lots_legacy_occurrence"))
 
 
-async def _backfill_legacy_investment_lots(conn) -> None:
+async def _backfill_legacy_investment_lots(conn: AsyncConnection) -> None:
     """Run the one-time, idempotent CAS raw-payload lot backfill."""
     async with AsyncSession(
         bind=conn,
@@ -224,7 +224,7 @@ async def _label_addon_card_holders(conn: AsyncConnection) -> None:
     )
 
 
-async def init_db(engine) -> None:
+async def init_db(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

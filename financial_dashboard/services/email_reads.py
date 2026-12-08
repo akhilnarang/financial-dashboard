@@ -2,9 +2,9 @@
 
 import datetime
 import logging
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Row, SQLColumnExpression, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import (
@@ -71,7 +71,7 @@ def _raw_load_reason(error: str | None) -> str:
     return "loader-failed"
 
 
-def _email_columns():
+def _email_columns() -> tuple[SQLColumnExpression[Any], ...]:
     """Build the bounded SQL projection shared by email summary reads."""
     return (
         Email.id,
@@ -232,7 +232,7 @@ async def _load_links(
 
 
 def _summary(
-    row,
+    row: Row,
     *,
     transactions: dict[int, list[email_schemas.EmailTransactionLink]],
     transactions_truncated: set[int],

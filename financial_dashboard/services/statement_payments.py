@@ -18,7 +18,7 @@ self-healing: no staging table to clean up.
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import func, select
@@ -106,7 +106,14 @@ class PaymentsView:
     remaining: str | None
 
 
-def _fmt_amount(value) -> str:
+class ProvisionalParse(NamedTuple):
+    """Today's parse of an SMS that can be a pending payment."""
+
+    txn_data: dict
+    ledger_role: Literal["primary", "provisional", "restatement", "completion"]
+
+
+def _fmt_amount(value: Decimal | float | str) -> str:
     return f"{Decimal(str(value)):,.2f}"
 
 
@@ -392,7 +399,7 @@ def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def _parse_provisional_cc_payment(sms: SmsMessage):
+def _parse_provisional_cc_payment(sms: SmsMessage) -> ProvisionalParse | None:
     """Re-parse one SMS. Return ``(txn_data, ledger_role)`` or ``None``.
 
     Side-effect free. Swallows parser errors: a body that no longer parses is
@@ -409,7 +416,7 @@ def _parse_provisional_cc_payment(sms: SmsMessage):
     txn_data = parsed_sms_to_txn_data(parsed, sms)
     if txn_data is None or txn_data.get("direction") != "credit":
         return None
-    return txn_data, parsed.ledger_role
+    return ProvisionalParse(txn_data, parsed.ledger_role)
 
 
 def _account_masks(account: Account) -> list[str]:

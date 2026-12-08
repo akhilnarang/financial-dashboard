@@ -18,6 +18,8 @@ import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from telegram.ext import ContextTypes
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -249,7 +251,13 @@ async def check_and_send_reminders() -> int:
     return sent_count
 
 
-async def _send_reminder_notification(upload, due, amount_due, days_until_due, chat_id):
+async def _send_reminder_notification(
+    upload: StatementUpload,
+    due: date,
+    amount_due: Decimal,
+    days_until_due: int,
+    chat_id: int,
+) -> None:
     """Send a single reminder notification with a Mark as Paid button.
 
     days_until_due: positive = days remaining, 0 = today, negative = overdue.
@@ -309,7 +317,7 @@ async def _send_reminder_notification(upload, due, amount_due, days_until_due, c
         logger.warning("Failed to send reminder for statement #%s: %s", upload.id, e)
 
 
-async def handle_mark_paid_callback(update, context) -> None:
+async def handle_mark_paid_callback(update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle the 'Mark as Paid' inline button callback."""
     query = update.callback_query
     if not query or not query.data:
@@ -363,7 +371,9 @@ async def handle_mark_paid_callback(update, context) -> None:
         pass
 
 
-async def _qualifying_payment_credit_sum(session, upload: StatementUpload) -> Decimal:
+async def _qualifying_payment_credit_sum(
+    session: AsyncSession, upload: StatementUpload
+) -> Decimal:
     """Sum the CC bill-payment credits that belong to ``upload``'s cycle.
 
     The cycle window is due-date anchored — see ``cc_cycle_window``. A payment
@@ -441,7 +451,7 @@ async def _qualifying_payment_credit_sum(session, upload: StatementUpload) -> De
 
 
 async def recompute_cc_payment_state(
-    session, upload: StatementUpload, *, unpaid_when_zero: bool = False
+    session: AsyncSession, upload: StatementUpload, *, unpaid_when_zero: bool = False
 ) -> Decimal:
     """Recompute ``payment_paid_amount`` + status for ``upload`` from scratch,
     then emit its cc-outstanding snapshot. Returns the recomputed paid sum.
@@ -486,7 +496,7 @@ async def recompute_cc_payment_state(
 
 
 async def _latest_active_cycle(
-    session, account_id: int, *, include_paid: bool = False
+    session: AsyncSession, account_id: int, *, include_paid: bool = False
 ) -> StatementUpload | None:
     """Return the active CC statement for ``account_id`` if its payment is open.
 
@@ -508,7 +518,9 @@ async def _latest_active_cycle(
     ).scalar_one_or_none()
 
 
-async def resync_tracked_cc_payment_state(session, upload: StatementUpload) -> bool:
+async def resync_tracked_cc_payment_state(
+    session: AsyncSession, upload: StatementUpload
+) -> bool:
     """Re-derive an ALREADY-TRACKED statement's paid state from current credits.
 
     For the reparse self-heal. Recomputes only an ACTIVE cycle (unpaid /
@@ -531,7 +543,7 @@ async def resync_tracked_cc_payment_state(session, upload: StatementUpload) -> b
     return True
 
 
-async def check_payment_received(txn_id: int, account_id: int, amount) -> bool:
+async def check_payment_received(txn_id: int, account_id: int, amount: Decimal) -> bool:
     """Check if a credit transaction satisfies a pending statement payment.
 
     Called after a credit transaction is committed. Recomputes the latest
@@ -602,12 +614,12 @@ async def check_payment_received(txn_id: int, account_id: int, amount) -> bool:
 
 
 async def _send_payment_received_notification(
-    account_label_raw,
-    account_bank_raw,
-    credit_amount,
-    total_paid,
-    amount_due,
-    chat_id,
+    account_label_raw: str,
+    account_bank_raw: str,
+    credit_amount: Decimal,
+    total_paid: Decimal,
+    amount_due: Decimal,
+    chat_id: int,
 ) -> None:
     """Send a Telegram notification about a detected payment."""
     app = telegram_service.tg_app

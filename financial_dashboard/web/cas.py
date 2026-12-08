@@ -28,7 +28,7 @@ router = APIRouter()
 
 
 @router.get("/cas/upload", response_class=HTMLResponse)
-async def cas_upload_form(request: FastAPIRequest):
+async def cas_upload_form(request: FastAPIRequest) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "cas/upload.html",
@@ -45,7 +45,7 @@ async def cas_upload(
     force_replace: bool = Form(False),
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     try:
         payload = await read_bounded_pdf(file)
     except PayloadTooLargeException as exc:

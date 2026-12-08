@@ -3,7 +3,7 @@
 from collections import defaultdict
 from typing import NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import Row, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload
 
@@ -29,7 +29,7 @@ class AccountCards(NamedTuple):
     truncated: bool
 
 
-def _card_read(row) -> account_schemas.AccountCardRead:
+def _card_read(row: Row) -> account_schemas.AccountCardRead:
     """Map one projected card row to its redacted API schema."""
     return account_schemas.AccountCardRead(
         id=row.id,

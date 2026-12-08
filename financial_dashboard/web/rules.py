@@ -4,7 +4,7 @@ import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Form, Query, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,7 +51,7 @@ async def rule_list(
         str | None, Query(description="Filter by enabled status: true or false")
     ] = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     stmt = select(FetchRule)
     if bank:
         stmt = stmt.where(FetchRule.bank == bank)
@@ -103,7 +103,7 @@ async def rule_create(
     provider: str = Form(""),
     email_kind: EmailKindForm = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     resolved_provider = provider.strip()
     if source_id:
         source = await session.get(EmailSource, source_id)
@@ -130,7 +130,7 @@ async def rule_edit_form(
     request: FastAPIRequest,
     rule_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
     rule = await session.get(FetchRule, rule_id)
     if not rule:
         return RedirectResponse(url="/rules", status_code=303)
@@ -166,7 +166,7 @@ async def rule_update(
     provider: str = Form(""),
     email_kind: EmailKindForm = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     rule = await session.get(FetchRule, rule_id)
     if not rule:
         return RedirectResponse(url="/rules", status_code=303)
@@ -195,7 +195,7 @@ async def rule_update(
 async def rule_delete(
     rule_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     rule = await session.get(FetchRule, rule_id)
     if rule:
         await session.delete(rule)
@@ -208,7 +208,7 @@ async def rule_delete(
 async def rule_toggle(
     rule_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     rule = await session.get(FetchRule, rule_id)
     if rule:
         rule.enabled = not rule.enabled

@@ -3,6 +3,7 @@
 import datetime
 from decimal import Decimal
 from typing import Literal, NamedTuple
+from bank_sms_parser.models import ParsedSms
 
 from bank_sms_parser import parse_sms
 from bank_sms_parser.exceptions import ParseError, UnsupportedSmsTypeError
@@ -40,6 +41,13 @@ class SmsDuplicateResolutionResult(NamedTuple):
     notification: dict | None = None
 
 
+class StoredSmsParse(NamedTuple):
+    """Today's parse of a stored SMS."""
+
+    parsed: ParsedSms
+    txn_data: dict
+
+
 async def _lock_sms(session: AsyncSession, sms_id: int) -> SmsMessage | None:
     """Take the SMS write lock before reading resolution state."""
     if session.get_bind().dialect.name == "sqlite":
@@ -51,7 +59,7 @@ async def _lock_sms(session: AsyncSession, sms_id: int) -> SmsMessage | None:
     ).one_or_none()
 
 
-def _parse_stored_sms(sms: SmsMessage):
+def _parse_stored_sms(sms: SmsMessage) -> StoredSmsParse:
     received_at = sms.received_at
     if received_at.tzinfo is None:
         received_at = received_at.replace(tzinfo=datetime.UTC)
@@ -71,7 +79,7 @@ def _parse_stored_sms(sms: SmsMessage):
         raise SmsDuplicateResolutionError(
             "Stored SMS no longer parses as a transaction"
         )
-    return parsed, txn_data
+    return StoredSmsParse(parsed, txn_data)
 
 
 async def _linked_transaction_id(session: AsyncSession, sms: SmsMessage) -> int | None:
@@ -161,7 +169,7 @@ async def _resolve_merge(
 async def _resolve_create_new(
     session: AsyncSession,
     sms: SmsMessage,
-    parsed,
+    parsed: ParsedSms,
     txn_data: dict,
 ) -> SmsDuplicateResolutionResult:
     decision = await find_match(session, txn_data, "sms")

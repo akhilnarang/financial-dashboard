@@ -37,7 +37,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import InvalidOperation
 from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
@@ -149,7 +149,7 @@ async def cc_cycle_window(
     return CycleWindow(start=start, end=end)
 
 
-def transactions_in_cycle(window: CycleWindow):
+def transactions_in_cycle(window: CycleWindow) -> ColumnElement[bool]:
     """SQLAlchemy predicate: a Transaction row falls in ``window``.
 
     A dated row is placed by its ``transaction_date``. A date-less row (unusual;
