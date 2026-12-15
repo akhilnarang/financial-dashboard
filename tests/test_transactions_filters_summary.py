@@ -203,3 +203,55 @@ async def test_financial_year_presets_use_april_to_march():
     }
     assert presets["Previous month"]["date_from"] == "2026-06-01"
     assert presets["Previous month"]["date_to"] == "2026-06-30"
+
+
+async def test_counterparty_search_updates_totals_and_selection_controls(
+    client, session
+):
+    session.add_all(
+        [
+            Transaction(
+                bank="synthetic-bank",
+                email_type="synthetic_alert",
+                direction="credit",
+                amount=Decimal("125.50"),
+                counterparty="Synthetic Travel Shop",
+                currency="INR",
+                transaction_date=datetime.date(2030, 4, 11),
+            ),
+            Transaction(
+                bank="synthetic-bank",
+                email_type="synthetic_alert",
+                direction="debit",
+                amount=Decimal("25.25"),
+                counterparty="Synthetic Cafe",
+                currency="INR",
+                transaction_date=datetime.date(2030, 4, 12),
+            ),
+            Transaction(
+                bank="synthetic-bank",
+                email_type="synthetic_alert",
+                direction="debit",
+                amount=Decimal("999.00"),
+                counterparty="Other Shop",
+                currency="INR",
+                transaction_date=datetime.date(2030, 4, 13),
+            ),
+        ]
+    )
+    await session.flush()
+
+    response = await client.get("/transactions?counterparty_search=SYNTHETIC")
+    assert response.status_code == 200
+    summary = _totals_card(response.text)
+    assert _summary_total(summary, "credits") == "+₹125.50"
+    assert _summary_total(summary, "debits") == "−₹25.25"
+    assert _summary_total(summary, "net") == "+₹100.25"
+    assert "Other Shop" not in response.text
+    assert response.text.count('class="txn-select"') == 2
+
+    assert 'id="select-all-transactions"' in response.text
+    assert re.search(r'id="selected-totals-card"[^>]*hidden', response.text)
+    assert 'data-selected-total="credits"' in response.text
+    assert 'data-selected-total="debits"' in response.text
+    assert 'data-selected-total="net"' in response.text

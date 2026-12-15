@@ -84,6 +84,40 @@
     .table.transactions-table {
         overflow-x: auto;
     }
+    .transactions-table th.col-select,
+    .transactions-table td.col-select {
+        width: 2.4rem;
+        min-width: 2.4rem;
+        padding-left: 0.5rem;
+        padding-right: 0.25rem;
+        text-align: center;
+    }
+    .transactions-table .col-select input[type="checkbox"] {
+        cursor: pointer;
+        vertical-align: middle;
+    }
+    .transactions-table tr.is-selected {
+        background: color-mix(in srgb, var(--clr-credit) 10%, transparent);
+    }
+    .selected-totals-head {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin-bottom: 0.45rem;
+    }
+    .selected-totals-head .text-sm {
+        flex: 1;
+    }
+    .selected-totals-clear {
+        padding: 0.2rem 0.6rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        color: inherit;
+        background: var(--surface-muted);
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
     @media (max-width: 700px) {
         .transactions-filter {
             grid-template-columns: 1fr;
@@ -144,6 +178,10 @@
             {% endfor %}
         </select>
     </label>
+    <label data-field>
+        Counterparty
+        <input type="text" name="counterparty_search" id="counterparty-search" value="{{ filters.counterparty_search or '' }}" placeholder="Search counterparty..." autocomplete="off">
+    </label>
     <label data-field data-checkbox style="flex-direction: row; align-items: center; gap: 0.4rem; min-width: auto;">
         <input type="checkbox" name="uncategorized" value="1" id="uncategorized-toggle" {% if filters.uncategorized == "1" %}checked{% endif %}>
         Uncategorized only
@@ -162,7 +200,7 @@
         <input type="hidden" name="date_to" id="date-to-iso" value="{{ filters.date_to or '' }}">
         <input type="text" id="date-to-display" value="{{ date_to_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
-    {% if filters.bank or filters.direction or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.uncategorized or filters.provisional %}
+    {% if filters.bank or filters.direction or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional %}
     <a
         href="/transactions"
         aria-label="Clear filters"
@@ -195,6 +233,21 @@
         <p class="text-sm text-muted" data-total="foreign" style="margin: 0.45rem 0 0;">{{ summary.foreign_count }} foreign-currency {{ "row" if summary.foreign_count == 1 else "rows" }} not counted.</p>
         {% endif %}
     </article>
+    <article class="card" id="selected-totals-card" hidden style="margin: 0; padding: 0.85rem 1rem;">
+        <div class="selected-totals-head">
+            <span class="text-sm text-muted">Selected totals (<span data-selected-total="count">0</span>)</span>
+            <button type="button" id="clear-selection-btn" class="selected-totals-clear">Clear</button>
+        </div>
+        <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
+            <dt>Credits</dt>
+            <dd class="amt amt-credit" data-selected-total="credits" style="margin: 0; text-align: right;">+₹0.00</dd>
+            <dt>Debits</dt>
+            <dd class="amt amt-debit" data-selected-total="debits" style="margin: 0; text-align: right;">&minus;₹0.00</dd>
+            <dt>Net</dt>
+            <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">₹0.00</dd>
+        </dl>
+        <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
+    </article>
 </section>
 
 <section>
@@ -204,6 +257,7 @@
         <table>
             <thead>
                 <tr>
+                    <th class="col-select"><input type="checkbox" id="select-all-transactions" aria-label="Select all transactions on this page"></th>
                     <th>{{ sort_link('date', 'Date') }}</th>
                     <th>{{ sort_link('bank', 'Bank') }}</th>
                     <th>Direction</th>
@@ -218,6 +272,9 @@
             <tbody>
                 {% for txn in transactions %}
                 <tr onclick="openDetailModal('/transactions/{{ txn.id }}/detail')" style="cursor: pointer;">
+                    <td class="col-select" onclick="event.stopPropagation();">
+                        <input type="checkbox" class="txn-select" aria-label="Select transaction {{ txn.id }}" data-txn-id="{{ txn.id }}" data-direction="{{ txn.direction }}" data-amount="{{ txn.amount }}" data-currency="{{ txn.currency or 'INR' }}" data-voided="{{ '1' if txn.voided else '0' }}">
+                    </td>
                     <td class="text-sm">{{ txn.transaction_date.strftime("%d %b %Y") if txn.transaction_date else "&mdash;"|safe }}</td>
                     <td><span class="badge">{{ txn.bank }}</span></td>
                     <td>
@@ -417,6 +474,16 @@
             display.addEventListener("input", () => display.setCustomValidity(""));
             display.addEventListener("change", requestFilterSubmit);
         }
+        const counterpartySearch = document.getElementById("counterparty-search");
+        if (counterpartySearch) {
+            counterpartySearch.addEventListener("change", requestFilterSubmit);
+            counterpartySearch.addEventListener("keydown", (event) => {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    requestFilterSubmit();
+                }
+            });
+        }
         transactionsFilterForm.addEventListener("submit", (event) => {
             if (!syncDisplayDates()) {
                 event.preventDefault();
@@ -444,5 +511,110 @@
             }
         });
     }
+
+    const txnCheckboxes = Array.from(document.querySelectorAll(".txn-select"));
+    const selectAllTransactions = document.getElementById("select-all-transactions");
+    const selectedTotalsCard = document.getElementById("selected-totals-card");
+    const clearSelectionButton = document.getElementById("clear-selection-btn");
+    const inrFormatter = new Intl.NumberFormat("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    let lastCheckedIndex = null;
+
+    function selectedTotalElement(key) {
+        return document.querySelector(`[data-selected-total="${key}"]`);
+    }
+
+    function setSelectedAmount(key, paise) {
+        const element = selectedTotalElement(key);
+        const magnitude = "₹" + inrFormatter.format(Math.abs(paise) / 100);
+        if (key === "credits") {
+            element.textContent = "+" + magnitude;
+        } else if (key === "debits") {
+            element.textContent = "−" + magnitude;
+        } else if (paise < 0) {
+            element.textContent = "−" + magnitude;
+        } else {
+            element.textContent = "+" + magnitude;
+        }
+        if (key === "net") {
+            element.classList.toggle("amt-debit", paise < 0);
+            element.classList.toggle("amt-credit", paise >= 0);
+        }
+    }
+
+    function updateSelectedTotals() {
+        let selectedCount = 0;
+        let credits = 0;
+        let debits = 0;
+        let foreignCount = 0;
+        for (const checkbox of txnCheckboxes) {
+            checkbox.closest("tr").classList.toggle("is-selected", checkbox.checked);
+            if (!checkbox.checked) continue;
+            selectedCount += 1;
+            if (checkbox.dataset.voided === "1") continue;
+            const currency = (checkbox.dataset.currency || "INR").trim().toUpperCase();
+            if (currency && currency !== "INR") {
+                if (checkbox.dataset.direction === "credit" || checkbox.dataset.direction === "debit") {
+                    foreignCount += 1;
+                }
+                continue;
+            }
+            const paise = Math.round(Number(checkbox.dataset.amount) * 100);
+            if (checkbox.dataset.direction === "credit") credits += paise;
+            else if (checkbox.dataset.direction === "debit") debits += paise;
+        }
+        if (selectedTotalsCard) {
+            selectedTotalsCard.hidden = selectedCount === 0;
+            selectedTotalElement("count").textContent = String(selectedCount);
+            setSelectedAmount("credits", credits);
+            setSelectedAmount("debits", debits);
+            setSelectedAmount("net", credits - debits);
+            const foreignNote = selectedTotalElement("foreign");
+            foreignNote.style.display = foreignCount ? "" : "none";
+            foreignNote.textContent = `${foreignCount} foreign-currency ${foreignCount === 1 ? "row" : "rows"} not counted.`;
+        }
+        if (selectAllTransactions) {
+            const checkedCount = txnCheckboxes.filter((checkbox) => checkbox.checked).length;
+            selectAllTransactions.disabled = txnCheckboxes.length === 0;
+            selectAllTransactions.checked = txnCheckboxes.length > 0 && checkedCount === txnCheckboxes.length;
+            selectAllTransactions.indeterminate = checkedCount > 0 && checkedCount < txnCheckboxes.length;
+        }
+    }
+
+    txnCheckboxes.forEach((checkbox, index) => {
+        checkbox.addEventListener("click", (event) => {
+            if (event.shiftKey && lastCheckedIndex !== null) {
+                const [start, end] = [lastCheckedIndex, index].sort((a, b) => a - b);
+                for (let i = start; i <= end; i += 1) {
+                    txnCheckboxes[i].checked = checkbox.checked;
+                }
+            }
+            lastCheckedIndex = index;
+            updateSelectedTotals();
+        });
+    });
+
+    if (selectAllTransactions) {
+        selectAllTransactions.addEventListener("change", () => {
+            for (const checkbox of txnCheckboxes) {
+                checkbox.checked = selectAllTransactions.checked;
+            }
+            updateSelectedTotals();
+        });
+    }
+
+    if (clearSelectionButton && selectedTotalsCard) {
+        clearSelectionButton.addEventListener("click", () => {
+            for (const checkbox of txnCheckboxes) {
+                checkbox.checked = false;
+            }
+            lastCheckedIndex = null;
+            updateSelectedTotals();
+        });
+    }
+
+    updateSelectedTotals();
 </script>
 {% endblock %}

@@ -92,6 +92,19 @@ CATEGORY_METHOD_LABELS: dict[str, str] = {
 }
 
 
+def _clean_str(value: str | None) -> str | None:
+    """Strip whitespace and map an empty value to None.
+
+    Args:
+        value: Raw query value.
+
+    Returns:
+        The stripped value, or ``None`` when it is empty.
+    """
+    stripped = value.strip() if value else ""
+    return stripped or None
+
+
 def _normalize_query_date(value: str | None, field: str) -> NormalizedQueryDate:
     """Validate and normalize one ISO date query parameter.
 
@@ -272,6 +285,9 @@ async def transaction_list(
         str | None,
         Query(description="Filter by counterparty; blank matches no counterparty"),
     ] = None,
+    counterparty_search: Annotated[
+        str | None, Query(description="Substring to find in counterparty")
+    ] = None,
     card_holder: Annotated[
         str | None, Query(description="Filter by the statement's cardholder")
     ] = None,
@@ -343,6 +359,7 @@ async def transaction_list(
         category: Optional exact category-slug filter.
         counterparty: Optional exact counterparty; a blank value selects rows with
             no counterparty.
+        counterparty_search: Optional case-insensitive counterparty substring.
         card_holder: Optional cardholder that the card statement names.
         uncategorized: ``"1"`` selects rows outside the known category buckets.
         category_null: ``"1"`` selects rows whose category is null or blank.
@@ -394,6 +411,7 @@ async def transaction_list(
         )
     date_from = normalized_date_from.query_value
     date_to = normalized_date_to.query_value
+    clean_counterparty_search = _clean_str(counterparty_search)
 
     page_filters = TransactionFilters(
         bank=bank or None,
@@ -404,6 +422,7 @@ async def transaction_list(
         date_to=normalized_date_to.parsed_date,
         category=category or None,
         counterparty=counterparty,
+        counterparty_search=clean_counterparty_search,
         card_holder=card_holder or None,
         uncategorized=uncategorized == "1",
         category_null=category_null == "1",
@@ -507,6 +526,7 @@ async def transaction_list(
         "account_id": account_id[0] if account_id else None,
         "card_id": card_id[0] if card_id else None,
         "direction": direction,
+        "counterparty_search": clean_counterparty_search,
         "date_from": date_from,
         "date_to": date_to,
     }

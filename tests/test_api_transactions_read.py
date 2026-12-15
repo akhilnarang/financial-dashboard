@@ -182,6 +182,10 @@ async def test_transaction_list_text_category_and_exclusion_filters(client, sess
 
     assert await _names({"q": "Alpha"}) == {"counterparty", "description", "note"}
     assert await _names({"q": "Alph_"}) == set()
+    assert await _names({"counterparty_search": "alpha"}) == {"counterparty"}
+    assert await _names({"counterparty_search": "ALPHA ST"}) == {"counterparty"}
+    assert await _names({"counterparty_search": "%"}) == set()
+    assert await _names({"counterparty_search": "_"}) == set()
     assert await _names({"category": ["dining", "groceries"]}) == {
         "counterparty",
         "description",

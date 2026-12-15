@@ -27,6 +27,20 @@ _DETAIL_TEXT_LIMIT = 50_000
 _LIST_TEXT_LIMIT = 1_000
 
 
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard characters in a search value.
+
+    Args:
+        value: The text to escape.
+
+    Returns:
+        The text with backslash, percent, and underscore escaped.
+    """
+    for char in ("\\", "%", "_"):
+        value = value.replace(char, "\\" + char)
+    return value
+
+
 def build_transaction_filter_clauses(
     *,
     transaction_id: int | None = None,
@@ -50,6 +64,7 @@ def build_transaction_filter_clauses(
     reference_number: str | None = None,
     reference: str | None = None,
     search: str | None = None,
+    counterparty_search: str | None = None,
     excluded: bool | None = None,
 ) -> list:
     """Build the shared, allowlisted transaction filter population.
@@ -94,10 +109,13 @@ def build_transaction_filter_clauses(
         )
     if bank is not None:
         clauses.append(func.lower(Transaction.bank) == bank.strip().lower())
+    if counterparty_search is not None and counterparty_search.strip():
+        term = _escape_like(counterparty_search.strip().lower())
+        clauses.append(
+            func.lower(Transaction.counterparty).like(f"%{term}%", escape="\\")
+        )
     if search is not None and search.strip():
-        term = search.strip().lower()
-        for char in ("\\", "%", "_"):
-            term = term.replace(char, "\\" + char)
+        term = _escape_like(search.strip().lower())
         clauses.append(
             or_(
                 *(
@@ -206,6 +224,7 @@ def _filters(
     review_status: str | None,
     reference_number: str | None,
     search: str | None,
+    counterparty_search: str | None,
     excluded: bool | None,
 ) -> list:
     """Build clauses for optional transaction filters."""
@@ -228,6 +247,7 @@ def _filters(
         review_status=review_status,
         reference_number=reference_number,
         search=search,
+        counterparty_search=counterparty_search,
         excluded=excluded,
     )
 
@@ -255,6 +275,7 @@ async def list_transactions(
     review_status: str | None,
     reference_number: str | None,
     search: str | None = None,
+    counterparty_search: str | None = None,
     excluded: bool | None = None,
 ) -> transaction_schemas.TransactionListResponse:
     """Return one stable transaction page matching optional filters."""
@@ -277,6 +298,7 @@ async def list_transactions(
         review_status=review_status,
         reference_number=reference_number,
         search=search,
+        counterparty_search=counterparty_search,
         excluded=excluded,
     )
     with session.no_autoflush:

@@ -2,6 +2,7 @@ import datetime
 import html
 import re
 from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import null, select
@@ -417,3 +418,61 @@ async def test_listed_accounts_and_cards_select_their_rows(client, session):
     assert "SAMPLE GROCER" in _transaction_rows_html(card_and_other_account.text)
     assert _count_rows(by_text.text) == 1
     assert "SAMPLE FOODS" in _transaction_rows_html(by_text.text)
+
+
+async def test_counterparty_search_filters_literally_and_preserves_links(
+    client, session
+):
+    account_id = await ensure_account(session, 701, "bank_account")
+    for _ in range(49):
+        await _add(
+            session,
+            amount="18",
+            account_id=account_id,
+            counterparty="Klook filler",
+        )
+    await _add(
+        session,
+        amount="11",
+        account_id=account_id,
+        counterparty="KlookTravelTechnologyU",
+    )
+    await _add(session, amount="12", account_id=account_id, counterparty="KLOOKTravel")
+    await _add(session, amount="13", account_id=account_id, counterparty="OTHER SHOP")
+    await _add(session, amount="14", account_id=account_id, counterparty="100% CAFE")
+    await _add(session, amount="15", account_id=account_id, counterparty="1000 CAFE")
+    await _add(session, amount="16", account_id=account_id, counterparty="A_B")
+    await _add(session, amount="17", account_id=account_id, counterparty="AxB")
+
+    page = await client.get("/transactions?counterparty_search=klook")
+    assert page.status_code == 200
+    assert _count_rows(page.text) == 50
+    paged = await client.get("/transactions?counterparty_search=KlookTravelTechnologyU")
+    assert _count_rows(paged.text) == 1
+    assert "KlookTravelTechnologyU" in _transaction_rows_html(paged.text)
+    assert "OTHER SHOP" not in _transaction_rows_html(page.text)
+    assert 'id="counterparty-search"' in page.text
+    assert 'value="klook"' in page.text
+    assert 'class="filter-clear"' in page.text
+
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    page_link = next(h for h in hrefs if "page=2" in h)
+    for link in (page_link, sort_link):
+        assert parse_qs(urlsplit(link).query).get("counterparty_search") == ["klook"]
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
+    assert preset_link is not None
+    assert parse_qs(urlsplit(html.unescape(preset_link.group(1))).query).get(
+        "counterparty_search"
+    ) == ["klook"]
+
+    percent = await client.get("/transactions?counterparty_search=%25")
+    assert _count_rows(percent.text) == 1
+    assert "100% CAFE" in _transaction_rows_html(percent.text)
+    underscore = await client.get("/transactions?counterparty_search=_")
+    assert _count_rows(underscore.text) == 1
+    assert "A_B" in _transaction_rows_html(underscore.text)
+
+    exact = await client.get("/transactions?counterparty=KlookTravelTechnologyU")
+    assert _count_rows(exact.text) == 1
+    assert "KlookTravelTechnologyU" in _transaction_rows_html(exact.text)

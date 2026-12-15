@@ -81,6 +81,8 @@ class TransactionFilters(BaseModel):
         category: The category slug.
         counterparty: The exact counterparty. A blank text selects the rows
             with no counterparty.
+        counterparty_search: A case-insensitive literal substring of the
+            counterparty.
         card_holder: The cardholder that the card statement names.
         uncategorized: Only rows outside the known category buckets.
         category_null: Only rows with no category.
@@ -108,6 +110,7 @@ class TransactionFilters(BaseModel):
     date_to: datetime.date | None = None
     category: str | None = None
     counterparty: str | None = None
+    counterparty_search: str | None = None
     card_holder: str | None = None
     uncategorized: bool = False
     category_null: bool = False
@@ -140,6 +143,7 @@ class TransactionFilters(BaseModel):
             review_status=self.review_status,
             reference=self.reference,
             search=self.q,
+            counterparty_search=self.counterparty_search,
             excluded=self.excluded,
         )
         if self.account_ids or self.card_ids:
@@ -214,6 +218,7 @@ class TransactionFilters(BaseModel):
             ("date_to", self.date_to.isoformat() if self.date_to else None),
             ("category", self.category),
             ("counterparty", self.counterparty),
+            ("counterparty_search", self.counterparty_search),
             ("card_holder", self.card_holder),
             ("uncategorized", _flag(self.uncategorized)),
             ("category_null", _flag(self.category_null)),

@@ -91,6 +91,9 @@ async def transactions_list(
         Query(max_length=50),
     ] = None,
     q: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
+    counterparty_search: Annotated[
+        str | None, Query(min_length=1, max_length=256)
+    ] = None,
     exclude_from_cashflow: bool | None = None,
     review_status: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
     reference_number: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
@@ -124,6 +127,7 @@ async def transactions_list(
         review_status=review_status,
         reference_number=reference_number,
         search=q,
+        counterparty_search=counterparty_search,
         excluded=exclude_from_cashflow,
     )
 
