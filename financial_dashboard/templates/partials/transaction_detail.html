@@ -214,13 +214,15 @@
         const box = document.getElementById(boxId);
         const status = document.getElementById(statusId);
         if (!box || !status) return;
-        box.addEventListener('change', async () => {
+        // Send one request at a time, so the last response has the stored state.
+        let saving = Promise.resolve();
+        async function save(checked) {
             status.textContent = 'Saving...';
             try {
                 const resp = await fetch(`/api/transactions/${txnId}/${endpoint}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ [field]: box.checked }),
+                    body: JSON.stringify({ [field]: checked }),
                 });
                 status.textContent = resp.ok ? 'Saved' : 'Error saving';
                 if (resp.ok && onSaved) onSaved(await resp.json());
@@ -228,6 +230,10 @@
                 status.textContent = 'Error saving';
             }
             setTimeout(() => { status.textContent = ''; }, 2000);
+        }
+        box.addEventListener('change', () => {
+            const checked = box.checked;
+            saving = saving.then(() => save(checked));
         });
     }
 
