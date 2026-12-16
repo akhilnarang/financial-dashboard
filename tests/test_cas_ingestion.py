@@ -11,9 +11,11 @@ from financial_dashboard.db.models import (
     InvestmentLot,
     SnapshotHolding,
 )
+import financial_dashboard.integrations.parsers as parsers_module
 from financial_dashboard.services.cas_ingestion import (
     CasIngestError,
     ingest_cas_payload,
+    ingest_cas_pdf,
 )
 
 pytestmark = pytest.mark.anyio
@@ -219,6 +221,38 @@ async def test_cdsl_refuses_to_replace_existing_nsdl_without_override(
     assert len(uploads) == 1
     assert uploads[0].depository_source == "nsdl"
     assert uploads[0].grand_total == Decimal("200000.00")
+
+
+async def test_masked_pan_statement_joins_the_pan_portfolio_or_is_refused(
+    session, cas_statement_payload, monkeypatch, tmp_path
+):
+    pan = cas_statement_payload["meta"]["pan"]
+    cas_statement_payload["meta"]["source"] = "cdsl"
+    await ingest_cas_payload(session, cas_statement_payload)
+    await session.flush()
+
+    masked = json.loads(json.dumps(cas_statement_payload))
+    masked["meta"].update(source="nsdl", pan=None)
+    masked["summary"]["grand_total"] = "250000.00"
+
+    with pytest.raises(CasIngestError):
+        await ingest_cas_payload(session, masked)
+
+    class _Parsed:
+        def model_dump(self, mode):
+            return json.loads(json.dumps(masked))
+
+    monkeypatch.setattr(
+        parsers_module, "parse_cas_pdf", lambda path, password: _Parsed()
+    )
+    await ingest_cas_pdf(session, tmp_path / "cas.pdf", password=pan.lower())
+    await session.flush()
+
+    uploads = (await session.execute(select(CasUpload))).scalars().all()
+    assert [(u.portfolio_key, u.depository_source) for u in uploads] == [
+        (pan.upper(), "nsdl")
+    ]
+    assert uploads[0].grand_total == Decimal("250000.00")
 
 
 async def test_force_replace_overrides_nsdl_canonical_guard_and_recreates_lots(

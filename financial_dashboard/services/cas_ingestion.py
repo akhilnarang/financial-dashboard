@@ -1,6 +1,7 @@
 """CAS import service."""
 
 import json
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -17,6 +18,10 @@ from financial_dashboard.db.models import (
     InvestmentLot,
     SnapshotHolding,
 )
+
+
+_PAN_PATTERN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
+_NO_PAN_KEY = "PRIMARY"
 
 
 class CasIngestError(ValueError):
@@ -47,7 +52,8 @@ async def ingest_cas_payload(
 
     Raises:
         CasIngestError: The payload has no grand total or no valid period end,
-            or the replacement is refused.
+            the replacement is refused, or the payload has no PAN and a PAN
+            portfolio exists.
     """
     meta = payload.get("meta") or {}
     summary = payload.get("summary") or {}
@@ -66,7 +72,18 @@ async def ingest_cas_payload(
         ) from exc
 
     grand_total = _decimal(summary["grand_total"])
-    portfolio_key = (meta.get("pan") or "primary").upper()
+    portfolio_key = (meta.get("pan") or _NO_PAN_KEY).upper()
+    # A statement with no PAN must not start a second portfolio next to a
+    # PAN portfolio. Net worth would then count the holdings two times.
+    if portfolio_key == _NO_PAN_KEY and (
+        await session.scalar(
+            select(CasUpload.id).where(CasUpload.portfolio_key != _NO_PAN_KEY).limit(1)
+        )
+    ):
+        raise CasIngestError(
+            "CAS shows no PAN and a PAN portfolio exists; refusing to import. "
+            "Upload it with the PAN as the password."
+        )
     incoming_source = str(meta.get("source") or "unknown").lower()
 
     prior_uploads = (
@@ -196,7 +213,8 @@ async def ingest_cas_pdf(
     Args:
         session: The database session. The caller commits.
         pdf_path: The path of the PDF file.
-        password: The PDF password, or None for an open file.
+        password: The PDF password, or None for an open file. A password in
+            the form of a PAN gives the PAN when the statement shows none.
         force_replace: True to let a CDSL statement replace an NSDL statement
             of the same date.
 
@@ -206,6 +224,10 @@ async def ingest_cas_pdf(
     from financial_dashboard.integrations.parsers import parse_cas_pdf
 
     parsed = parse_cas_pdf(Path(pdf_path), password=password)
-    return await ingest_cas_payload(
-        session, parsed.model_dump(mode="json"), force_replace=force_replace
-    )
+    payload = parsed.model_dump(mode="json")
+    # Some statements print the PAN masked. The password of a CAS is the PAN.
+    meta = payload.setdefault("meta", {})
+    candidate = (password or "").strip().upper()
+    if not meta.get("pan") and _PAN_PATTERN.fullmatch(candidate):
+        meta["pan"] = candidate
+    return await ingest_cas_payload(session, payload, force_replace=force_replace)
