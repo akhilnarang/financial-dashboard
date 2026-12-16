@@ -219,24 +219,28 @@ def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
         tree: The parsed module.
 
     Returns:
-        For a function, the line range from ``def`` to the line before the
-        body. For a call, the line range of the call. The formatter can move a
-        comment to any of these lines. A line in more than one node covers
-        the lines of all those nodes.
+        For a line in a function signature, the lines from ``def`` to the line
+        before the body. For a line in a wrapped call, the lines of the
+        smallest wrapped call that holds it. A line in both covers the lines
+        of both. The formatter can move a comment to any of these lines.
     """
-    spans: dict[int, frozenset[int]] = {}
+    signatures: dict[int, frozenset[int]] = {}
+    calls: dict[int, frozenset[int]] = {}
     for node in ast.walk(tree):
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 end = max(node.lineno, node.body[0].lineno - 1)
+                span = frozenset(range(node.lineno, end + 1))
+                signatures.update(dict.fromkeys(span, span))
             case ast.Call(end_lineno=int(end)) if end > node.lineno:
-                pass
-            case _:
-                continue
-        span = frozenset(range(node.lineno, end + 1))
-        for line in span:
-            spans[line] = spans.get(line, frozenset()) | span
-    return spans
+                span = frozenset(range(node.lineno, end + 1))
+                for line in span:
+                    if len(calls.get(line, span)) >= len(span):
+                        calls[line] = span
+    return {
+        line: signatures.get(line, frozenset()) | calls.get(line, frozenset())
+        for line in signatures.keys() | calls.keys()
+    }
 
 
 def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
@@ -249,7 +253,7 @@ def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
     Yields:
         One marker per ``convention: allow`` comment. The rule or the reason
         is empty when the comment does not give it. A marker in a function
-        signature or a wrapped call covers all lines of that node.
+        signature or a wrapped call covers the lines of that node.
     """
     spans = _marker_spans(ast.parse(source))
     for token in tokenize.generate_tokens(StringIO(source).readline):
@@ -407,6 +411,11 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
         )
         == []
     )
+    # A marker in one wrapped call does not cover the next call.
+    assert _rules_in(
+        "x = f(\n    getattr(\n        v, 'x', None\n    ),  # convention: allow"
+        " getattr-default (why)\n    getattr(\n        v, 'y', None\n    ),\n)\n"
+    ) == ["getattr-default"]
     assert (
         _rules_in(
             "def _narrow(\n    value: object = dict(\n        a=1\n    ),"
