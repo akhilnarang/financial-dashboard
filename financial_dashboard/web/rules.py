@@ -52,6 +52,20 @@ async def rule_list(
     ] = None,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the fetch rules with optional filters.
+
+    Args:
+        request: The incoming request.
+        bank: Keep only the rules of this bank.
+        source_id: Keep only the rules of this email source. The route ignores a value
+            that is not a number.
+        enabled: The text ``true`` keeps enabled rules. The text ``false`` keeps
+            disabled rules.
+        session: The database session of the request.
+
+    Returns:
+        The rules page.
+    """
     stmt = select(FetchRule)
     if bank:
         stmt = stmt.where(FetchRule.bank == bank)
@@ -104,6 +118,25 @@ async def rule_create(
     email_kind: EmailKindForm = None,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Create a fetch rule from the form.
+
+    The rule takes its provider from the email source when a source is given.
+
+    Args:
+        request: The incoming request.
+        bank: The bank that the rule fetches emails for.
+        sender: Keep only emails from this sender. Empty means any sender.
+        subject: Keep only emails with this subject text. Empty means any subject.
+        folder: The mailbox folder to search. Empty means the default folder.
+        source_id: The ID of the email source that the rule reads.
+        provider: The mail provider. The route uses it only when no source is given.
+        email_kind: The kind of email that the rule fetches. ``auto`` lets the pipeline
+            detect the kind.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the rules page.
+    """
     resolved_provider = provider.strip()
     if source_id:
         source = await session.get(EmailSource, source_id)
@@ -131,6 +164,16 @@ async def rule_edit_form(
     rule_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Show the edit form of one fetch rule.
+
+    Args:
+        request: The incoming request.
+        rule_id: The ID of the rule.
+        session: The database session of the request.
+
+    Returns:
+        The edit page. A redirect to the rules page when the rule does not exist.
+    """
     rule = await session.get(FetchRule, rule_id)
     if not rule:
         return RedirectResponse(url="/rules", status_code=303)
@@ -167,6 +210,27 @@ async def rule_update(
     email_kind: EmailKindForm = None,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Save the edit form of one fetch rule.
+
+    The rule takes its provider from the email source when a source is given.
+
+    Args:
+        request: The incoming request.
+        rule_id: The ID of the rule.
+        bank: The bank that the rule fetches emails for.
+        sender: Keep only emails from this sender. Empty means any sender.
+        subject: Keep only emails with this subject text. Empty means any subject.
+        folder: The mailbox folder to search. Empty means the default folder.
+        enabled: Tells if the poll uses the rule.
+        source_id: The ID of the email source that the rule reads.
+        provider: The mail provider. The route uses it only when no source is given.
+        email_kind: The kind of email that the rule fetches. ``auto`` lets the pipeline
+            detect the kind. No value keeps the stored kind.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the rules page.
+    """
     rule = await session.get(FetchRule, rule_id)
     if not rule:
         return RedirectResponse(url="/rules", status_code=303)
@@ -196,6 +260,15 @@ async def rule_delete(
     rule_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Delete one fetch rule.
+
+    Args:
+        rule_id: The ID of the rule.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the rules page.
+    """
     rule = await session.get(FetchRule, rule_id)
     if rule:
         await session.delete(rule)
@@ -209,6 +282,15 @@ async def rule_toggle(
     rule_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Enable a disabled fetch rule, or disable an enabled one.
+
+    Args:
+        rule_id: The ID of the rule.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the rules page.
+    """
     rule = await session.get(FetchRule, rule_id)
     if rule:
         rule.enabled = not rule.enabled

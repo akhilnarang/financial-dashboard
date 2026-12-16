@@ -60,6 +60,19 @@ async def bank_statement_upload(
 
     ``dry_run`` defaults to true. A dry run writes nothing. A real run saves the
     PDF, records the upload, enriches matched rows and imports missing rows.
+
+    Args:
+        session: The database session of the request.
+        response: The outgoing response. The route sets its cache headers.
+        account_id: The ID of the bank account that the statement belongs to.
+        file: The statement PDF.
+        password: The password of the PDF. Leave it empty for an unprotected file.
+        dry_run_form: The ``dry_run`` form field. Only the text ``false`` starts a real
+            run.
+
+    Returns:
+        The parsed statement figures and the reconciliation lists. The route answers 404
+        for an unknown bank account and 422 when the PDF cannot be parsed.
     """
     dry_run = dry_run_form == "true"
     response.headers["Cache-Control"] = "no-store"
@@ -104,7 +117,25 @@ async def cc_statement_list(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
 ) -> statement_schemas.CcStatementListResponse:
-    """List bounded credit-card statement metadata and payment state."""
+    """List bounded credit-card statement metadata and payment state.
+
+    Args:
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+        limit: The maximum number of rows in the page.
+        offset: The number of rows to skip before the page starts.
+        statement_id: Keep only the statement with this ID.
+        account_id: Keep only the statements of this account.
+        email_id: Keep only the statements that came from this email.
+        bank: Keep only the statements of this bank.
+        status: Keep only the statements with this processing status.
+        date_from: The first day of the range. The range applies to the time the
+            statement was recorded.
+        date_to: The last day of the range.
+
+    Returns:
+        One page of credit-card statement summaries.
+    """
     response.headers["Cache-Control"] = "no-store"
     date_bounds = inclusive_datetime_bounds(date_from, date_to)
 
@@ -128,7 +159,16 @@ async def cc_statement_batch(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.CcStatementBatchResponse:
-    """Return CC statement summaries for an ordered, explicit set of IDs."""
+    """Return CC statement summaries for an ordered, explicit set of IDs.
+
+    Args:
+        payload: The IDs of the statements to load.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The summaries of the requested statements.
+    """
     response.headers["Cache-Control"] = "no-store"
     return await get_cc_statements_by_ids(session, payload.ids)
 
@@ -139,7 +179,16 @@ async def cc_statement_detail(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.CcStatementDetailResponse:
-    """Return one CC statement with bounded reconciliation evidence."""
+    """Return one CC statement with bounded reconciliation evidence.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The statement. The route answers 404 when the statement does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     if statement := await get_cc_statement_detail(session, statement_id):
         return statement
@@ -153,7 +202,17 @@ async def cc_statement_parse_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.StatementParsePreviewResponse:
-    """Reparse a stored CC statement PDF without imports or database writes."""
+    """Reparse a stored CC statement PDF without imports or database writes.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The result of the parse. The route answers 404 when the statement does not
+        exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         if preview := await preview_statement_parse(session, "cc", statement_id):
@@ -170,7 +229,17 @@ async def cc_statement_reconcile_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.StatementReconciliationPreviewResponse:
-    """Project CC statement matches and misses without enrichment or imports."""
+    """Project CC statement matches and misses without enrichment or imports.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The projected matches and misses. The route answers 404 when the statement does
+        not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         if preview := await preview_statement_reconciliation(
@@ -200,6 +269,16 @@ async def cc_statement_reparse(
     holds, that row takes the PDF and the response describes it.
     New rows of a statement that does not reconcile are held unless
     ``import_unreconciled`` is true.
+
+    Args:
+        statement_id: The ID of the statement.
+        payload: The PDF password and the reparse options.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The statement that holds the PDF after the reparse. The route answers 409 for a
+        statement without a PDF and 422 when the reparse fails.
     """
     response.headers["Cache-Control"] = "no-store"
     current_statement = await get_cc_statement_detail(session, statement_id)
@@ -241,7 +320,25 @@ async def bank_statement_list(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
 ) -> statement_schemas.BankStatementListResponse:
-    """List bounded bank-statement metadata and reconciliation counts."""
+    """List bounded bank-statement metadata and reconciliation counts.
+
+    Args:
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+        limit: The maximum number of rows in the page.
+        offset: The number of rows to skip before the page starts.
+        statement_id: Keep only the statement with this ID.
+        account_id: Keep only the statements of this account.
+        email_id: Keep only the statements that came from this email.
+        bank: Keep only the statements of this bank.
+        status: Keep only the statements with this processing status.
+        date_from: The first day of the range. The range applies to the time the
+            statement was recorded.
+        date_to: The last day of the range.
+
+    Returns:
+        One page of bank statement summaries.
+    """
     response.headers["Cache-Control"] = "no-store"
     date_bounds = inclusive_datetime_bounds(date_from, date_to)
 
@@ -265,7 +362,16 @@ async def bank_statement_batch(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.BankStatementBatchResponse:
-    """Return bank statement summaries for an ordered, explicit set of IDs."""
+    """Return bank statement summaries for an ordered, explicit set of IDs.
+
+    Args:
+        payload: The IDs of the statements to load.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The summaries of the requested statements.
+    """
     response.headers["Cache-Control"] = "no-store"
     return await get_bank_statements_by_ids(session, payload.ids)
 
@@ -276,7 +382,17 @@ async def bank_statement_parse_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.StatementParsePreviewResponse:
-    """Reparse a stored bank statement PDF without imports or database writes."""
+    """Reparse a stored bank statement PDF without imports or database writes.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The result of the parse. The route answers 404 when the statement does not
+        exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         if preview := await preview_statement_parse(session, "bank", statement_id):
@@ -293,7 +409,17 @@ async def bank_statement_reconcile_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.StatementReconciliationPreviewResponse:
-    """Project bank statement matches and misses without enrichment or imports."""
+    """Project bank statement matches and misses without enrichment or imports.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The projected matches and misses. The route answers 404 when the statement does
+        not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     try:
         if preview := await preview_statement_reconciliation(
@@ -320,6 +446,15 @@ async def bank_statement_reparse(
     A successful reparse may enrich matches, import missing transactions, and
     emit the corresponding account balance snapshot. New rows of a statement
     that does not reconcile are held unless ``import_unreconciled`` is true.
+
+    Args:
+        statement_id: The ID of the statement.
+        payload: The PDF password and the reparse options.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The statement after the reparse. The route answers 422 when the reparse fails.
     """
     response.headers["Cache-Control"] = "no-store"
     if await get_bank_statement_detail(session, statement_id) is None:
@@ -348,7 +483,16 @@ async def bank_statement_detail(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.BankStatementDetailResponse:
-    """Return one bank statement with bounded reconciliation evidence."""
+    """Return one bank statement with bounded reconciliation evidence.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The statement. The route answers 404 when the statement does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     if statement := await get_bank_statement_detail(session, statement_id):
         return statement
@@ -390,7 +534,17 @@ async def statement_held_rows(
     response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.HeldRowsResponse:
-    """Return the held, ignored and imported new rows of one statement."""
+    """Return the held, ignored and imported new rows of one statement.
+
+    Args:
+        kind: The statement kind: credit card or bank.
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The new rows of the statement, grouped by state.
+    """
     response.headers["Cache-Control"] = "no-store"
     recon = await stored_reconciliation(session, kind, statement_id)
     return _held_rows_response(kind, statement_id, recon)
@@ -412,6 +566,17 @@ async def statement_decide_held_rows(
     The decisions apply together or not at all. An unknown key gives 404. A
     row whose state does not allow the action gives 409. A decision already
     in effect does nothing, so a repeated import creates no second row.
+
+    Args:
+        kind: The statement kind: credit card or bank.
+        statement_id: The ID of the statement.
+        decisions: One decision per held row. Each decision names the row key and the
+            action.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The new rows of the statement after the decisions, grouped by state.
     """
     response.headers["Cache-Control"] = "no-store"
     review = await review_held_rows(

@@ -22,6 +22,14 @@ async def get_reconcile(
 
     Return the statement gaps, the months without a statement, the unpaired
     self-transfers and the duplicate candidates. Read only.
+
+    Args:
+        session: The database session of the request.
+        date_from: The first day of the range.
+        date_to: The last day of the range.
+
+    Returns:
+        The reconciliation report for the range.
     """
     validate_date_range(date_from, date_to)
     return await reconcile(session, date_from, date_to)

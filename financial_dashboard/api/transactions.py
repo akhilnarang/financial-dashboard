@@ -99,6 +99,34 @@ async def transactions_list(
 
     ``category`` repeats to match any of several slugs. ``q`` is a
     case-insensitive literal substring search over the row's text fields.
+
+    Args:
+        session: The database session of the request.
+        limit: The maximum number of rows in the page.
+        offset: The number of rows to skip before the page starts.
+        transaction_id: Keep only the transaction with this ID.
+        account_id: Keep only the transactions of this account.
+        card_id: Keep only the transactions of this card.
+        email_id: Keep only the transactions that came from this email.
+        sms_message_id: Keep only the transactions that came from this SMS.
+        statement_upload_id: Keep only the transactions of this credit-card statement.
+        bank_statement_upload_id: Keep only the transactions of this bank statement.
+        date_from: The first day of the transaction-date range.
+        date_to: The last day of the transaction-date range.
+        direction: Keep only debits or only credits.
+        amount: Keep only the transactions with this exact amount.
+        bank: Keep only the transactions of this bank.
+        email_type: Keep only the transactions with this parser type.
+        source: Keep only the transactions from this ingestion source.
+        category: Keep only the transactions in one of these category slugs.
+        q: Text to find in the text fields of the row.
+        exclude_from_cashflow: Keep only the rows excluded from cashflow when true, only
+            the included rows when false.
+        review_status: Keep only the transactions with this review status.
+        reference_number: Keep only the transactions with this reference number.
+
+    Returns:
+        One page of transaction summaries.
     """
     validate_date_range(date_from, date_to)
 
@@ -133,7 +161,15 @@ async def transactions_batch(
     payload: transaction_schemas.TransactionBatchRequest,
     session: AsyncSessionDep,
 ) -> transaction_schemas.TransactionBatchResponse:
-    """Return transaction summaries for an ordered, explicit set of IDs."""
+    """Return transaction summaries for an ordered, explicit set of IDs.
+
+    Args:
+        payload: The IDs of the transactions to load.
+        session: The database session of the request.
+
+    Returns:
+        The summaries of the requested transactions.
+    """
     return await get_transactions_by_ids(session, payload.ids)
 
 
@@ -145,6 +181,14 @@ async def transactions_merge_batch(
     """Merge duplicate rows into their keepers, all or nothing.
 
     A dry run writes nothing. A refused pair refuses the whole batch.
+
+    Args:
+        payload: The duplicate and keeper pairs, and the dry-run flag.
+        session: The database session of the request.
+
+    Returns:
+        The result of each merge. The route answers 409 with the refused pairs when a
+        pair is refused.
     """
     try:
         return await merge_duplicates(session, payload.pairs, dry_run=payload.dry_run)
@@ -160,6 +204,14 @@ async def transactions_delete_batch(
     """Delete phantom statement rows, all or nothing.
 
     A dry run writes nothing. A refused row refuses the whole batch.
+
+    Args:
+        payload: The IDs of the rows to delete, the reason and the dry-run flag.
+        session: The database session of the request.
+
+    Returns:
+        The result of the delete. The route answers 409 with the refused rows when a row
+        is refused.
     """
     try:
         return await delete_phantoms(
@@ -180,6 +232,13 @@ async def transactions_apply(
     the whole request with a 400 that lists each invalid change, and nothing is
     written. The response shows the before and after value of each field that
     changes, and the ids where nothing changes.
+
+    Args:
+        payload: The changes per transaction and the dry-run flag.
+        session: The database session of the request.
+
+    Returns:
+        The changed fields per transaction and the IDs without a change.
     """
     try:
         result = await apply_transaction_changes(
@@ -196,7 +255,14 @@ async def transactions_apply(
 async def categories_list(
     session: AsyncSessionDep,
 ) -> transaction_schemas.CategoryListResponse:
-    """List every category slug with its bank-scope cashflow bucket."""
+    """List every category slug with its bank-scope cashflow bucket.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The categories.
+    """
     return await list_categories(session)
 
 
@@ -233,7 +299,15 @@ async def transaction_detail(
     txn_id: Annotated[DatabaseId, Path()],
     session: AsyncSessionDep,
 ) -> transaction_schemas.TransactionDetailResponse:
-    """Return one transaction with attribution and source provenance."""
+    """Return one transaction with attribution and source provenance.
+
+    Args:
+        txn_id: The ID of the transaction.
+        session: The database session of the request.
+
+    Returns:
+        The transaction. The route answers 404 when the transaction does not exist.
+    """
     if transaction := await get_transaction_detail(session, txn_id):
         return transaction
 
@@ -245,7 +319,16 @@ async def transaction_attachment(
     txn_id: Annotated[DatabaseId, Path()],
     session: AsyncSessionDep,
 ) -> FileResponse:
-    """Serve one stored receipt through the API's normal auth dependency."""
+    """Serve one stored receipt through the API's normal auth dependency.
+
+    Args:
+        txn_id: The ID of the transaction.
+        session: The database session of the request.
+
+    Returns:
+        The receipt file. An image shows inline and any other type downloads. The route
+        answers 404 when the transaction has no readable receipt.
+    """
     from financial_dashboard.db import Transaction
 
     transaction = await session.get(Transaction, txn_id)
@@ -273,7 +356,16 @@ async def update_note(
     payload: TransactionNoteUpdate,
     session: AsyncSessionDep,
 ) -> TransactionNoteResponse:
-    """Replace the operator note on one transaction."""
+    """Replace the operator note on one transaction.
+
+    Args:
+        txn_id: The ID of the transaction.
+        payload: The new note.
+        session: The database session of the request.
+
+    Returns:
+        The stored note. The route answers 404 when the transaction does not exist.
+    """
     ok, note = await update_transaction_note(session, txn_id, payload.note)
     if ok:
         return TransactionNoteResponse(ok=True, note=note)
@@ -287,7 +379,17 @@ async def update_category(
     payload: TransactionCategoryUpdate,
     session: AsyncSessionDep,
 ) -> TransactionCategoryResponse:
-    """Set or clear the manual category on one transaction."""
+    """Set or clear the manual category on one transaction.
+
+    Args:
+        txn_id: The ID of the transaction.
+        payload: The category slug, or no slug to clear the manual category.
+        session: The database session of the request.
+
+    Returns:
+        The stored category. The route answers 400 for an invalid category and 404 when
+        the transaction does not exist.
+    """
     try:
         ok, category = await update_transaction_category(
             session, txn_id, payload.category
@@ -307,7 +409,17 @@ async def update_exclude(
     payload: TransactionExcludeUpdate,
     session: AsyncSessionDep,
 ) -> TransactionExcludeResponse:
-    """Set whether one transaction is dropped from the cashflow report."""
+    """Set whether one transaction is dropped from the cashflow report.
+
+    Args:
+        txn_id: The ID of the transaction.
+        payload: The new exclusion state.
+        session: The database session of the request.
+
+    Returns:
+        The stored exclusion state. The route answers 404 when the transaction does not
+        exist.
+    """
     ok, state = await set_transaction_excluded(
         session, txn_id, payload.exclude_from_cashflow
     )
@@ -323,7 +435,17 @@ async def update_void(
     payload: TransactionVoidUpdate,
     session: AsyncSessionDep,
 ) -> TransactionVoidResponse:
-    """Void a transaction, or undo the void."""
+    """Void a transaction, or undo the void.
+
+    Args:
+        txn_id: The ID of the transaction.
+        payload: The new void state.
+        session: The database session of the request.
+
+    Returns:
+        The stored void state. The route answers 400 when the change is not allowed and
+        404 when the transaction does not exist.
+    """
     try:
         ok, state = await set_transaction_voided(session, txn_id, payload.voided)
     except ValueError as exc:
@@ -344,6 +466,15 @@ async def relink(
 
     When only ``card_id`` is supplied, the service derives the account from the
     card. A newly linked CC payment may update statement payment tracking.
+
+    Args:
+        txn_id: The ID of the transaction.
+        payload: The account and card to link, or empty values to clear the link.
+        session: The database session of the request.
+
+    Returns:
+        The new account and card of the transaction. The route answers 400 for an
+        invalid link and 404 when the transaction does not exist.
     """
     try:
         result = await relink_transaction(

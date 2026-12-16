@@ -26,6 +26,50 @@ from financial_dashboard.services.rules import _matches_rule_filters
 logger = logging.getLogger(__name__)
 
 
+class _SearchQuery(NamedTuple):
+    """UID SEARCH criteria, and the UTF-8 literal that follows them."""
+
+    criteria: str
+    literal: bytes | None
+
+
+class GmailProvider:
+    async def fetch_source(
+        self,
+        source: EmailSource,
+        rules: list[FetchRule],
+        *,
+        fetch_limit: int,
+        existing_remote_ids: set[str],
+    ) -> FetchSourceResult:
+        """Fetch the new emails of one Gmail source over IMAP.
+
+        The blocking IMAP work runs in a worker thread.
+
+        Args:
+            source: The email source. Its stored credentials open the mailbox.
+            rules: The fetch rules of the source.
+            fetch_limit: The maximum number of new emails to fetch per rule.
+            existing_remote_ids: The provider IDs of the emails that are already stored.
+                The provider does not fetch them again.
+
+        Returns:
+            The fetched emails per rule ID, a flag that tells if the fetch succeeded,
+            and the IDs of the rules whose search completed.
+        """
+        creds = decrypt_credentials(source.credentials)
+        return await asyncio.to_thread(
+            _fetch_gmail_source_sync,
+            rules,
+            user=creds.get("user", ""),
+            password=creds.get("app_password", ""),
+            fetch_limit=fetch_limit,
+            source_id=source.id,
+            existing_remote_ids=existing_remote_ids,
+            last_synced_at=source.last_synced_at,
+        )
+
+
 def _imap_since_date(last_synced_at: datetime.datetime | None) -> str | None:
     """Return IMAP SINCE date string with 2-day margin, or None."""
     if last_synced_at is None:
@@ -36,13 +80,6 @@ def _imap_since_date(last_synced_at: datetime.datetime | None) -> str | None:
         return since.strftime("%d-%b-%Y")
     since = last_synced_at - datetime.timedelta(days=2)
     return since.strftime("%d-%b-%Y")
-
-
-class _SearchQuery(NamedTuple):
-    """UID SEARCH criteria, and the UTF-8 literal that follows them."""
-
-    criteria: str
-    literal: bytes | None
 
 
 def _build_search_query(rule: FetchRule, since_str: str | None) -> _SearchQuery:
@@ -464,25 +501,3 @@ def _fetch_gmail_single_sync(user: str, password: str, remote_id: str) -> bytes 
     except Exception as e:
         logger.error("Failed to fetch Gmail message %s: %s", remote_id, e)
         return None
-
-
-class GmailProvider:
-    async def fetch_source(
-        self,
-        source: EmailSource,
-        rules: list[FetchRule],
-        *,
-        fetch_limit: int,
-        existing_remote_ids: set[str],
-    ) -> FetchSourceResult:
-        creds = decrypt_credentials(source.credentials)
-        return await asyncio.to_thread(
-            _fetch_gmail_source_sync,
-            rules,
-            user=creds.get("user", ""),
-            password=creds.get("app_password", ""),
-            fetch_limit=fetch_limit,
-            source_id=source.id,
-            existing_remote_ids=existing_remote_ids,
-            last_synced_at=source.last_synced_at,
-        )

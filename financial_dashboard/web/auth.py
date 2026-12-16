@@ -42,7 +42,15 @@ router = APIRouter(prefix="/auth")
 async def login_page(
     request: Request, next: Annotated[str, Query()] = "/"
 ) -> HTMLResponse:
-    """Show the passkey sign-in button."""
+    """Show the passkey sign-in button.
+
+    Args:
+        request: The incoming request.
+        next: The path to open after the sign-in. An unsafe path becomes ``/``.
+
+    Returns:
+        The sign-in page.
+    """
     return templates.TemplateResponse(
         request, "auth_login.html", {"next": _safe_next(next), "hide_nav": True}
     )
@@ -50,7 +58,15 @@ async def login_page(
 
 @router.post("/login/options")
 async def login_options(request: Request) -> Response:
-    """Return the options for ``navigator.credentials.get``."""
+    """Return the options for ``navigator.credentials.get``.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        The options as JSON, with the challenge cookie. A refusal when the request
+        origin is not acceptable.
+    """
     if (rp := _rp(request)) is None:
         return _refused()
     return _ceremony_response(start_sign_in(rp))
@@ -62,7 +78,16 @@ async def login_verify(
     session: AsyncSessionDep,
     credential: Annotated[dict[str, JsonValue], Body(embed=True)],
 ) -> Response:
-    """Check the passkey assertion and sign the browser in."""
+    """Check the passkey assertion and sign the browser in.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+        credential: The assertion that the browser made.
+
+    Returns:
+        A JSON success with the session cookie, or a refusal.
+    """
     rp = _rp(request)
     if rp is None or not await finish_sign_in(
         session, rp, request.cookies.get(CHALLENGE_COOKIE), credential
@@ -78,7 +103,15 @@ async def login_verify(
 
 @router.get("/enroll", response_class=HTMLResponse)
 async def enroll_page(request: Request, session: AsyncSessionDep) -> HTMLResponse:
-    """Show the form that adds a passkey."""
+    """Show the form that adds a passkey.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The enrollment page.
+    """
     signed_in = await web_session_is_valid(session, request.cookies.get(SESSION_COOKIE))
     return templates.TemplateResponse(
         request, "auth_enroll.html", {"signed_in": signed_in, "hide_nav": not signed_in}
@@ -91,7 +124,17 @@ async def enroll_options(
     session: AsyncSessionDep,
     code: Annotated[str | None, Body(embed=True)] = None,
 ) -> Response:
-    """Return the options for ``navigator.credentials.create``."""
+    """Return the options for ``navigator.credentials.create``.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+        code: The one-time enrollment code. A signed-in browser does not need it.
+
+    Returns:
+        The options as JSON, with the challenge cookie. A refusal when the browser may
+        not enroll.
+    """
     if (rp := _rp(request)) is None:
         return _refused()
     signed_in = await web_session_is_valid(session, request.cookies.get(SESSION_COOKIE))
@@ -107,7 +150,17 @@ async def enroll_verify(
     credential: Annotated[dict[str, JsonValue], Body()],
     name: Annotated[ItemName, Body()],
 ) -> Response:
-    """Store the new passkey. A browser that was not signed in is signed in now."""
+    """Store the new passkey. A browser that was not signed in is signed in now.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+        credential: The new credential that the browser made.
+        name: The name that the user gives the passkey.
+
+    Returns:
+        A JSON success, or a refusal.
+    """
     rp = _rp(request)
     signed_in = await web_session_is_valid(session, request.cookies.get(SESSION_COOKIE))
     if rp is None or not await finish_enrollment(
@@ -130,7 +183,15 @@ async def enroll_verify(
 
 @router.post("/logout")
 async def logout(request: Request, session: AsyncSessionDep) -> Response:
-    """Sign this browser out."""
+    """Sign this browser out.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the sign-in page. The response deletes the session cookie.
+    """
     if cookie := request.cookies.get(SESSION_COOKIE):
         await end_web_session(session, cookie)
     response = RedirectResponse(LOGIN_PATH, status_code=303)

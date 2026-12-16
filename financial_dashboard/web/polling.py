@@ -26,6 +26,17 @@ async def trigger_poll(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Start an email poll in the background.
+
+    The route does nothing when a poll is in progress or the fetch service does not run.
+
+    Args:
+        request: The incoming request. It gives access to the fetch service.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the home page.
+    """
     logger.info("Manual poll triggered")
     fetch_service = getattr(request.app.state, "fetch_service", None)
     if fetch_service is None:

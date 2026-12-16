@@ -106,6 +106,9 @@ def _refresh_active_statements(
 
 
 async def init_db() -> None:
+    """Create and migrate the schema on the application engine, then load the cached
+    settings and rules.
+    """
     await _init_db(engine)
 
 

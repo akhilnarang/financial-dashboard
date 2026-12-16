@@ -114,6 +114,17 @@ def reconcile_cc_offline(
     list — the production path is exercised on both the matched and the
     unmatched branch. Returns ``None`` if the production import fails (the
     fidelity-boundary fallback).
+
+    Args:
+        scenario_txns: The transactions of the scenario.
+        account_pk: The primary key of the credit-card account.
+        window: The first and last transaction dates of the statement.
+        period_end: The last day of the statement period. The function does not read it.
+        include_missing: Ask for an unmatched statement row. The function does not read
+            it.
+
+    Returns:
+        The reconciliation result, or None.
     """
     try:
         from financial_dashboard.core.masks import normalize_mask
@@ -163,6 +174,16 @@ def reconcile_bank_offline(
     scenario's own rows exercises both passes plus the ref-mismatch refusal
     (a row carrying a ``SYN-MISMATCH`` reference still matches by date when the
     statement row omits the ref). Returns ``None`` on import/call failure.
+
+    Args:
+        scenario_txns: The transactions of the scenario.
+        account_pk: The primary key of the bank account.
+        window: The first and last transaction dates of the statement.
+        closing_balance: The balance of the statement. The function uses it as the
+            opening and the closing balance.
+
+    Returns:
+        The reconciliation result, or None.
     """
     try:
         from financial_dashboard.services.statements.bank import (

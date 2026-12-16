@@ -67,6 +67,14 @@ def _parse_as_of(value: str | None) -> datetime.date:
 
 
 async def cmd_generate(args: argparse.Namespace) -> int:
+    """Build the scenario and write its manifest. The command touches no database.
+
+    Args:
+        args: The parsed command-line arguments.
+
+    Returns:
+        The exit code. Zero means success.
+    """
     as_of = _parse_as_of(args.as_of)
     scenario = build_scenario(seed=args.seed, as_of=as_of, profile=args.profile)
     out_dir = _profile_dir(args.root, args.profile)
@@ -102,6 +110,16 @@ async def cmd_generate(args: argparse.Namespace) -> int:
 
 
 async def cmd_load(args: argparse.Namespace) -> int:
+    """Build the scenario and load it into the synthetic database.
+
+    The command refuses a database path that is not a synthetic target.
+
+    Args:
+        args: The parsed command-line arguments.
+
+    Returns:
+        The exit code. Zero means success.
+    """
     as_of = _parse_as_of(args.as_of)
     scenario = build_scenario(seed=args.seed, as_of=as_of, profile=args.profile)
     db_path = assert_synthetic_db_path(
@@ -116,6 +134,16 @@ async def cmd_load(args: argparse.Namespace) -> int:
 
 
 async def cmd_verify(args: argparse.Namespace) -> int:
+    """Check the manifest on disk, and the row counts of the synthetic database when it
+    exists.
+
+    Args:
+        args: The parsed command-line arguments.
+
+    Returns:
+        The exit code. Zero means intact. One means the check found a difference. Two
+        means the database path is not safe to read.
+    """
     out_dir = _profile_dir(args.root, args.profile)
     db_path = args.db_path or _default_db_path(args.root, args.profile)
 
@@ -148,6 +176,17 @@ async def cmd_verify(args: argparse.Namespace) -> int:
 
 
 async def cmd_reset(args: argparse.Namespace) -> int:
+    """Delete the synthetic database.
+
+    The command needs both ``--reset`` and the exact confirmation text. It refuses a
+    database path that is not a synthetic target.
+
+    Args:
+        args: The parsed command-line arguments.
+
+    Returns:
+        The exit code. Zero means success. Two means ``--reset`` is missing.
+    """
     if not args.reset:
         logger.error("reset requires --reset (and --confirm-reset); refusing.")
         return 2
@@ -173,6 +212,11 @@ def _add_common(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the argument parser with the generate, load, verify and reset commands.
+
+    Returns:
+        The parser. Each command stores its handler in ``func``.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m scripts.synth",
         description="Deterministic synthetic seed generator + safe loader.",
@@ -220,6 +264,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def main(argv: list[str] | None = None) -> int:
+    """Read the command line and run the chosen command.
+
+    Args:
+        argv: The arguments. None reads them from the process.
+
+    Returns:
+        The exit code. Two means the target is not safe. 130 means the user stopped the
+        run.
+    """
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)-7s %(message)s",

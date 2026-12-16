@@ -51,6 +51,19 @@ async def account_list(
     ] = None,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
+    """Show the accounts page with optional filters.
+
+    Args:
+        request: The incoming request.
+        bank: Keep only the accounts of this bank. The match is exact.
+        type: Keep only the accounts of this type.
+        active: The text ``true`` keeps active accounts. The text ``false`` keeps
+            inactive accounts.
+        session: The database session of the request.
+
+    Returns:
+        The accounts page.
+    """
     stmt = select(Account)
     if bank:
         stmt = stmt.where(Account.bank == bank)
@@ -95,6 +108,22 @@ async def account_create(
     account_number: str = Form(""),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Create an account from the form.
+
+    The route also gives a credit-card account a default primary card from its account
+    number, and links existing transactions that match the new account.
+
+    Args:
+        request: The incoming request.
+        bank: The bank name.
+        label: The display name of the account.
+        type: The account type.
+        account_number: The account number or its mask. Empty means unknown.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the accounts page.
+    """
     account = Account(
         bank=bank.strip(),
         label=label.strip(),
@@ -117,6 +146,18 @@ async def account_edit_form(
     account_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Show the edit form of one account.
+
+    The form shows the saved statement password in clear text.
+
+    Args:
+        request: The incoming request.
+        account_id: The ID of the account.
+        session: The database session of the request.
+
+    Returns:
+        The edit page. A redirect to the accounts page when the account does not exist.
+    """
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -157,6 +198,26 @@ async def account_update(
     statement_password_hint: str = Form(""),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Save the edit form of one account.
+
+    The route stores a new statement password encrypted. An empty password field clears
+    the saved password. With a new password, the route also retries the statements of
+    the account that wait for a password.
+
+    Args:
+        request: The incoming request.
+        account_id: The ID of the account.
+        bank: The bank name.
+        label: The display name of the account.
+        type: The account type.
+        account_number: The account number or its mask. Empty means unknown.
+        statement_password: The password of the statement PDFs.
+        statement_password_hint: A hint that helps the user recall the password.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the accounts page.
+    """
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -208,6 +269,17 @@ async def account_delete(
     account_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Delete one account.
+
+    The transactions of the account stay. They lose their link to the account.
+
+    Args:
+        account_id: The ID of the account.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the accounts page.
+    """
     account = await session.get(Account, account_id)
     if account:
         await session.execute(
@@ -230,6 +302,19 @@ async def card_add(
     is_family: str = Form(""),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Add a card to an account.
+
+    Args:
+        account_id: The ID of the account.
+        card_mask: The masked card number.
+        label: The name of the card holder or card. Empty means ``self``.
+        is_primary: The text ``1`` marks the card as the primary card.
+        is_family: The text ``1`` marks the card as a family member's card.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the edit page of the account.
+    """
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -255,6 +340,21 @@ async def card_edit(
     is_family: str = Form(""),
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Change the label and the flags of one card.
+
+    The route changes nothing when the card does not belong to the account.
+
+    Args:
+        account_id: The ID of the account.
+        card_id: The ID of the card.
+        label: The new label. A blank label keeps the old one.
+        is_primary: The text ``1`` marks the card as the primary card.
+        is_family: The text ``1`` marks the card as a family member's card.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the edit page of the account.
+    """
     card = await session.get(Card, card_id)
     if card and card.account_id == account_id:
         card.label = label.strip() or card.label
@@ -270,6 +370,19 @@ async def card_delete(
     card_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> RedirectResponse:
+    """Delete one card.
+
+    The transactions of the card stay. They lose their link to the card. The route
+    changes nothing when the card does not belong to the account.
+
+    Args:
+        account_id: The ID of the account.
+        card_id: The ID of the card.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the edit page of the account.
+    """
     card = await session.get(Card, card_id)
     if card and card.account_id == account_id:
         await session.execute(

@@ -107,6 +107,15 @@ async def cashflow_index(
     the identical range, i.e. the same aggregate queries run a second time to
     produce numbers already on the page. Only the trend is fetched, because its
     trailing-window figures are genuinely not on the page.
+
+    Args:
+        request: The incoming request.
+        date_from: The first day of the range, as ``YYYY-MM-DD``.
+        date_to: The last day of the range, as ``YYYY-MM-DD``.
+        session: The database session of the request.
+
+    Returns:
+        The cashflow page.
     """
     start, end = resolve_range(date_from, date_to)
     summary = await cashflow_summary(session, start, end)
