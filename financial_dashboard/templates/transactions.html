@@ -624,6 +624,15 @@
         });
     }
 
+    document.addEventListener("transaction-voided", (event) => {
+        const checkbox = txnCheckboxes.find(
+            (box) => Number(box.dataset.txnId) === event.detail.id,
+        );
+        if (!checkbox) return;
+        checkbox.dataset.voided = event.detail.voided ? "1" : "0";
+        updateSelectedTotals();
+    });
+
     updateSelectedTotals();
 </script>
 {% endblock %}

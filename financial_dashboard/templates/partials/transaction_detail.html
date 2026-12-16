@@ -210,7 +210,7 @@
 
     // A flag is a checkbox, not a text field. Post the state on change.
     // A retry lands the same value. It does not toggle.
-    function wireFlag(boxId, statusId, endpoint, field) {
+    function wireFlag(boxId, statusId, endpoint, field, onSaved) {
         const box = document.getElementById(boxId);
         const status = document.getElementById(statusId);
         if (!box || !status) return;
@@ -223,6 +223,7 @@
                     body: JSON.stringify({ [field]: box.checked }),
                 });
                 status.textContent = resp.ok ? 'Saved' : 'Error saving';
+                if (resp.ok && onSaved) onSaved(await resp.json());
             } catch (e) {
                 status.textContent = 'Error saving';
             }
@@ -231,7 +232,12 @@
     }
 
     wireFlag('txn-exclude', 'exclude-status', 'exclude', 'exclude_from_cashflow');
-    wireFlag('txn-voided', 'voided-status', 'void', 'voided');
+    // The transactions page listens for this event to update its selection totals.
+    wireFlag('txn-voided', 'voided-status', 'void', 'voided', (data) => {
+        document.dispatchEvent(new CustomEvent('transaction-voided', {
+            detail: { id: txnId, voided: data.voided },
+        }));
+    });
 
     // ----- Manual relink (only present when txn is orphaned). -----
     function wireRelink() {
