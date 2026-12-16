@@ -14,6 +14,7 @@ from financial_dashboard.db import (
     TransactionTag,
 )
 from financial_dashboard.services.transaction_references import move_references
+from financial_dashboard.services.transaction_tags import MAX_TAGS_PER_TRANSACTION
 
 pytestmark = pytest.mark.anyio
 
@@ -473,3 +474,35 @@ async def test_transaction_batch_preserves_requested_order_and_missing_ids(
 async def test_transaction_reads_validate_bounds(client, path, method, payload):
     response = await client.request(method, path, json=payload)
     assert response.status_code == 422
+
+
+async def test_tag_limit_holds_for_bulk_add_and_replace(client, session):
+    rows = [
+        Transaction(
+            bank="synthetic", email_type="synthetic", direction="debit", amount=amount
+        )
+        for amount in (Decimal("42.15"), Decimal("43.15"))
+    ]
+    session.add_all(rows)
+    await session.commit()
+    full, empty = (row.id for row in rows)
+    old_tags = [f"old-{n}" for n in range(MAX_TAGS_PER_TRANSACTION)]
+    await session.execute(
+        insert(TransactionTag),
+        [{"transaction_id": full, "tag": tag} for tag in old_tags],
+    )
+    await session.commit()
+
+    added = await client.post(
+        "/api/transactions/tags/bulk-add", json={"ids": [full, empty], "tag": "trip"}
+    )
+    assert added.status_code == 200, added.text
+    assert added.json()["updated_count"] == 1
+
+    new_tags = sorted(f"new-{n}" for n in range(MAX_TAGS_PER_TRANSACTION))
+    replaced = await client.post(
+        f"/api/transactions/{full}/tags", json={"tags": new_tags}
+    )
+    assert replaced.status_code == 200, replaced.text
+    detail = await client.get(f"/api/transactions/{full}")
+    assert detail.json()["tags"] == new_tags
