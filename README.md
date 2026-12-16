@@ -35,13 +35,16 @@ Once running:
 2. Assign sources to rules at `/rules` (re-run `scripts/seed.py` after adding sources to auto-link)
 3. Click "Poll Now" on the dashboard or wait for automatic polling every 15 minutes
 
-## Configuration (.env)
+## Configuration
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `EMAIL_SOURCE_MASTER_KEY` | (required) | Fernet key for encrypting credentials at rest. If unset, an ephemeral key is generated on each startup (credentials will not survive restarts). |
+| `EMAIL_SOURCE_MASTER_KEY` | (required) | Fernet key that encrypts credentials at rest. If it is unset and the database holds email credentials or secret settings, startup stops. On an empty database, startup makes a temporary key that does not survive a restart. |
+| `ALLOW_EPHEMERAL_MASTER_KEY` | `false` | Set to `true` to start with a temporary key even when the database holds them. They then do not decrypt. Use it only on a throwaway database. |
 | `DB_URL` | `sqlite+aiosqlite:///./data/financial_dashboard.db` | SQLAlchemy database URL |
 | `TRANSACTION_ATTACHMENT_ROOT` | `./data/transaction_attachments` | Folder for receipt files attached through Telegram |
+| `OPENAI_API_KEY` | (empty) | Key for the OpenAI-compatible categorization provider. The `openai.api_key` setting wins when it is set. |
+| `OPENAI_BASE_URL` | (empty) | Base URL for that provider. The `openai.base_url` setting wins when it is set. |
 
 The other options are on the **Settings** page (`/settings`), not in `.env`:
 

@@ -20,4 +20,4 @@ Linking is performed inline during polling.
 ## Encrypted Credential Storage
 - Email source credentials (Gmail app password, Fastmail API token) are encrypted with Fernet before storage.
 - CC statement passwords are also stored Fernet-encrypted on the Account row.
-- `EMAIL_SOURCE_MASTER_KEY` in `.env` is the Fernet key. Without it, a fresh ephemeral key is generated on each startup — stored credentials become unreadable across restarts.
+- `EMAIL_SOURCE_MASTER_KEY` in `.env` is the Fernet key. If it is unset and the database holds email credentials or secret settings, startup stops. `ALLOW_EPHEMERAL_MASTER_KEY=true` starts anyway with a temporary key, and the stored credentials do not decrypt.
