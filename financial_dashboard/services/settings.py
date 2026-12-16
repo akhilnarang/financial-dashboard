@@ -253,12 +253,24 @@ class FormUpdates(NamedTuple):
 
 
 def get_all_settings() -> dict[str, str]:
-    """Return a snapshot of all cached settings."""
+    """Return a snapshot of all cached settings.
+
+    Returns:
+        A copy of the cache. A change to the copy does not change the cache.
+    """
     return dict(_cache)
 
 
 def get_setting(key: str, default: str | None = None) -> str | None:
-    """Read a setting from cache. Falls back to registry default, then *default*."""
+    """Read a setting from cache. Falls back to registry default, then *default*.
+
+    Args:
+        key: The key of the setting.
+        default: The value for a key that is not in the cache and not in the registry.
+
+    Returns:
+        The value of the setting as text.
+    """
     if key in _cache:
         return _cache[key]
     defn = SETTINGS_REGISTRY.get(key)
@@ -268,6 +280,16 @@ def get_setting(key: str, default: str | None = None) -> str | None:
 
 
 def get_setting_bool(key: str, default: bool = False) -> bool:
+    """Read a setting as a boolean.
+
+    Args:
+        key: The key of the setting.
+        default: The value when the setting has no value.
+
+    Returns:
+        True when the text is ``true``, ``1`` or ``yes``. The match ignores
+        case.
+    """
     val = get_setting(key)
     if val is None:
         return default
@@ -275,6 +297,15 @@ def get_setting_bool(key: str, default: bool = False) -> bool:
 
 
 def get_setting_int(key: str, default: int = 0) -> int:
+    """Read a setting as an integer.
+
+    Args:
+        key: The key of the setting.
+        default: The value when the setting has no value or is not a number.
+
+    Returns:
+        The integer value.
+    """
     val = get_setting(key)
     if val is None:
         return default
@@ -285,6 +316,15 @@ def get_setting_int(key: str, default: int = 0) -> int:
 
 
 def get_setting_json(key: str, default: list[int] | None = None) -> list[int] | None:
+    """Read a setting that holds a JSON list.
+
+    Args:
+        key: The key of the setting.
+        default: The value when the setting has no value or is not valid JSON.
+
+    Returns:
+        The decoded value.
+    """
     val = get_setting(key)
     if val is None:
         return default
@@ -295,7 +335,12 @@ def get_setting_json(key: str, default: list[int] | None = None) -> list[int] | 
 
 
 def get_self_identifier_tokens() -> tuple[str, ...]:
-    """Tokens that identify the account holder's own accounts (for self_transfer detection)."""
+    """Tokens that identify the account holder's own accounts (for self_transfer
+    detection).
+
+    Returns:
+        The tokens of the comma-separated setting, without blank entries.
+    """
     raw = get_setting("categorization.self_identifiers") or ""
     return tuple(t.strip() for t in raw.split(",") if t.strip())
 
@@ -316,6 +361,9 @@ def get_redact_name_tokens() -> tuple[str, ...]:
     Returns the deduplicated union of self_identifiers, hidden_identifiers and
     family_payers. All are censored before the LLM sees them; only
     self_identifiers also trigger self_transfer detection.
+
+    Returns:
+        The tokens in the order of first use.
     """
     keys = (
         "categorization.self_identifiers",
@@ -333,12 +381,20 @@ def get_redact_name_tokens() -> tuple[str, ...]:
 
 def get_openai_api_key() -> str:
     """OpenAI-compatible API key. DB setting `openai.api_key` takes precedence;
-    falls back to the OPENAI_API_KEY .env value for local runs."""
+    falls back to the OPENAI_API_KEY .env value for local runs.
+
+    Returns:
+        The API key. Empty when none is set.
+    """
     return get_setting("openai.api_key") or settings.openai_api_key
 
 
 def get_openai_vision_model() -> str:
-    """Vision model that reads screenshots. A blank setting uses the default."""
+    """Vision model that reads screenshots. A blank setting uses the default.
+
+    Returns:
+        The model id.
+    """
     return (
         get_setting("openai.vision_model")
         or SETTINGS_REGISTRY["openai.vision_model"].default
@@ -347,11 +403,20 @@ def get_openai_vision_model() -> str:
 
 def get_openai_base_url() -> str:
     """OpenAI-compatible base URL. DB setting `openai.base_url` takes precedence;
-    falls back to the OPENAI_BASE_URL .env value."""
+    falls back to the OPENAI_BASE_URL .env value.
+
+    Returns:
+        The base URL. Empty when none is set.
+    """
     return get_setting("openai.base_url") or settings.openai_base_url
 
 
 def is_telegram_configured() -> bool:
+    """Tell if the Telegram bot can send messages.
+
+    Returns:
+        True when Telegram is enabled and has a bot token and a chat id.
+    """
     return (
         get_setting_bool("telegram.enabled")
         and bool(get_setting("telegram.bot_token"))
@@ -360,25 +425,48 @@ def is_telegram_configured() -> bool:
 
 
 def should_notify_transactions() -> bool:
+    """Tell if a new transaction must be announced on Telegram.
+
+    Returns:
+        True when Telegram is configured and transaction notifications are on.
+    """
     return is_telegram_configured() and get_setting_bool("telegram.notify_transactions")
 
 
 def get_telegram_chat_id() -> int:
+    """Read the one chat that the bot talks to.
+
+    Returns:
+        The chat id. 0 when none is set.
+    """
     return get_setting_int("telegram.chat_id")
 
 
 def is_telegram_assistant_enabled() -> bool:
-    """Return the single rollout flag for all conversational Telegram paths."""
+    """Return the single rollout flag for all conversational Telegram paths.
+
+    Returns:
+        True when the assistant is enabled.
+    """
     return get_setting_bool("telegram.assistant_enabled", False)
 
 
 def get_telegram_bot_token() -> str:
+    """Read the token of the Telegram bot.
+
+    Returns:
+        The token. Empty when none is set.
+    """
     return get_setting("telegram.bot_token", "") or ""
 
 
 def get_app_base_url() -> str:
     """Dashboard base URL for links in notifications (e.g. http://host:8000).
-    Empty when unset; trailing slash stripped."""
+    Empty when unset; trailing slash stripped.
+
+    Returns:
+        The base URL without a slash at the end.
+    """
     return (get_setting("app.base_url") or "").rstrip("/")
 
 
@@ -390,12 +478,21 @@ def get_telegram_base_url() -> str | None:
     value, so the URL must end at ``…/bot`` (the default is literally
     ``https://api.telegram.org/bot``). A trailing slash would otherwise yield
     ``…/bot/<token>`` and break every request.
+
+    Returns:
+        The base URL, or None when none is set.
     """
     return (get_setting("telegram.base_url", "") or "").strip().rstrip("/") or None
 
 
 def get_grouped_settings() -> dict[str, list[dict]]:
-    """Build settings grouped by category for the template."""
+    """Build settings grouped by category for the template.
+
+    Returns:
+        A mapping of category to the settings in it. Internal settings are
+        left out. A secret has an empty value and a flag that tells if it is
+        set.
+    """
     current = get_all_settings()
     grouped: dict[str, list[dict]] = {}
     for key, defn in SETTINGS_REGISTRY.items():
@@ -426,6 +523,14 @@ def parse_form_updates(
 
     Returns (updates, errors). If errors is non-empty, updates should not
     be saved.
+
+    Args:
+        form: The submitted form fields.
+
+    Returns:
+        The value to store for each setting, and the validation errors. A
+        boolean that is absent from the form is stored as false. A secret
+        that is left blank keeps its stored value.
     """
     updates: dict[str, str] = {}
     errors: list[str] = []
@@ -482,6 +587,13 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
     data exists. A fresh DB with no secrets boots fine (with a warning).
 
     Read-only: this only SELECTs, never writes.
+
+    Args:
+        session: The database session to read from.
+
+    Raises:
+        SystemExit: Encrypted data exists, no master key is set, and the
+            ephemeral-key override is off.
     """
     if settings.email_source_master_key:
         return
@@ -530,7 +642,12 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
 
 
 async def load_all_settings() -> dict[str, str]:
-    """Read all rows from DB, merge with registry defaults, populate cache."""
+    """Read all rows from DB, merge with registry defaults, populate cache.
+
+    Returns:
+        All settings, with each secret decrypted. A secret that cannot be
+        decrypted is empty.
+    """
     async with async_session() as session:
         rows = (await session.execute(select(Setting))).scalars().all()
 
@@ -561,7 +678,14 @@ async def load_all_settings() -> dict[str, str]:
 
 
 async def save_settings(updates: dict[str, str]) -> set[str]:
-    """Bulk upsert. Returns the set of keys whose values actually changed."""
+    """Bulk upsert. Returns the set of keys whose values actually changed.
+
+    Args:
+        updates: The new value for each key. A secret is encrypted before it is stored.
+
+    Returns:
+        The keys whose value changed.
+    """
     fernet = None
     changed: dict[str, str] = {}
 

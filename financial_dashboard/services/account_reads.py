@@ -116,7 +116,22 @@ async def list_accounts(
     account_type: str | None,
     active: bool | None,
 ) -> account_schemas.AccountListResponse:
-    """Return one stable, filtered account page with bounded cards."""
+    """Return one stable, filtered account page with bounded cards.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of accounts in the page.
+        offset: The number of matching accounts to skip, in id order.
+        bank: Keep only accounts of this bank. The match ignores case. None keeps all
+            banks.
+        account_type: Keep only accounts of this type. None keeps all types.
+        active: Keep only active or only inactive accounts. None keeps both.
+
+    Returns:
+        The page of accounts with the total count of matches. Each account
+        carries at most a fixed number of cards and a flag that tells if more
+        cards exist.
+    """
     filters = []
     if bank is not None:
         filters.append(func.lower(Account.bank) == bank.strip().lower())
@@ -215,7 +230,16 @@ async def get_account_detail(
     session: AsyncSession,
     account_id: int,
 ) -> account_schemas.AccountDetailResponse | None:
-    """Return one account's bounded cards, counts, and latest balances."""
+    """Return one account's bounded cards, counts, and latest balances.
+
+    Args:
+        session: The database session to read from.
+        account_id: The id of the account to read.
+
+    Returns:
+        The account with its cards, its transaction and statement counts, and
+        its latest balance snapshots. None when the account does not exist.
+    """
     with session.no_autoflush:
         account = await session.scalar(
             select(Account)

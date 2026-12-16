@@ -84,6 +84,21 @@ def build_prompt(
     active_slugs: list[str],
     name_tokens: Sequence[str] = (),
 ) -> str:
+    """Build the classifier prompt for one transaction.
+
+    The prompt has the allowed slugs, the fixed guidance, the similar past
+    transactions and the transaction itself. Personal data is redacted from the
+    transaction text.
+
+    Args:
+        fields: The fields of the transaction to categorize.
+        examples: The past categorizations to show as guidance.
+        active_slugs: The category slugs that the model can choose from.
+        name_tokens: The personal names to redact from the text.
+
+    Returns:
+        The prompt text.
+    """
     lines = [
         "You are a personal-finance transaction categorizer.",
         "Choose exactly ONE category slug from this list:",
@@ -150,6 +165,19 @@ def build_prompt(
 
 
 def parse_result(data: Mapping[str, Any], active_slugs: list[str]) -> LlmResult:
+    """Validate the JSON answer of the classifier.
+
+    Do not trust the model output. A slug outside the vocabulary becomes a
+    review result. A confidence outside 0 to 1 is clamped. A candidate that is
+    not valid or is a repeat is dropped.
+
+    Args:
+        data: The decoded JSON answer.
+        active_slugs: The category slugs that the model can choose from.
+
+    Returns:
+        The category, the confidence, the reason and the candidate categories.
+    """
     slug = str(data.get("category", "")).strip()
     try:
         conf = float(data.get("confidence", 0.0))

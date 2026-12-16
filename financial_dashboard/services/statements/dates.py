@@ -17,6 +17,17 @@ class StatementDateRange(NamedTuple):
 
 
 def cc_stmt_date_range(parsed: ParsedStatement) -> StatementDateRange | None:
+    """Find the first and the last transaction date of a credit card statement.
+
+    The purchases and the payments and refunds both count. A row whose date
+    cannot be read is skipped.
+
+    Args:
+        parsed: The parsed statement.
+
+    Returns:
+        The date range, or None when no row has a date that can be read.
+    """
     dates: list[date] = []
     for txn in (parsed.transactions or []) + (parsed.payments_refunds or []):
         try:
@@ -29,6 +40,18 @@ def cc_stmt_date_range(parsed: ParsedStatement) -> StatementDateRange | None:
 
 
 def bank_stmt_date_range(parsed: ParsedBankStatement) -> StatementDateRange | None:
+    """Find the period that a bank statement covers.
+
+    Use the printed statement period when it can be read. Otherwise use the
+    first and the last transaction date.
+
+    Args:
+        parsed: The parsed statement.
+
+    Returns:
+        The date range, or None when the statement has no date that can be
+        read.
+    """
     if parsed.statement_period_start and parsed.statement_period_end:
         try:
             start = parse_statement_date(parsed.statement_period_start)

@@ -40,6 +40,20 @@ async def create_item(
     as_of_date: datetime.date,
     notes: str | None = None,
 ) -> ManualItem:
+    """Create a manual asset or liability with its first value.
+
+    Args:
+        session: The database session. The caller commits.
+        name: The display name of the item.
+        kind: Whether the item is an asset or a liability.
+        category: The category of the item.
+        value: The value of the item on the given date.
+        as_of_date: The date of the value.
+        notes: Free text about the item, or None.
+
+    Returns:
+        The new active item. Its first snapshot is stored with it.
+    """
     kind_value = _value(kind)
     item = ManualItem(
         name=name,
@@ -69,6 +83,22 @@ async def update_value(
     value: Decimal,
     as_of_date: datetime.date,
 ) -> ManualItem:
+    """Record the value of a manual item on a date.
+
+    A value for a date that already has a snapshot replaces that snapshot.
+
+    Args:
+        session: The database session. The caller commits.
+        item_id: The id of the manual item.
+        value: The value of the item on the given date.
+        as_of_date: The date of the value.
+
+    Returns:
+        The manual item.
+
+    Raises:
+        ValueError: The item does not exist.
+    """
     item = await session.get(ManualItem, item_id)
     if item is None:
         raise ValueError(f"Manual item {item_id} not found")
@@ -96,6 +126,15 @@ async def edit_snapshot(
     Raises ValueError if the snapshot is missing/not manual, or if moving it to
     a new date would collide with another snapshot of the same item (the date is
     that item's natural key, so the move is rejected rather than overwriting).
+
+    Args:
+        session: The database session. The caller commits.
+        snapshot_id: The id of the snapshot to change.
+        value: The new value.
+        as_of_date: The new date.
+
+    Returns:
+        The changed snapshot.
     """
     snapshot = await session.get(BalanceSnapshot, snapshot_id)
     if snapshot is None or snapshot.manual_item_id is None:
@@ -121,6 +160,16 @@ async def edit_snapshot(
 
 
 async def delete_snapshot(session: AsyncSession, *, snapshot_id: int) -> None:
+    """Delete one value entry of a manual item.
+
+    Args:
+        session: The database session. The caller commits.
+        snapshot_id: The id of the snapshot to delete.
+
+    Raises:
+        ValueError: The snapshot does not exist or does not belong to a manual
+            item.
+    """
     snapshot = await session.get(BalanceSnapshot, snapshot_id)
     if snapshot is None or snapshot.manual_item_id is None:
         raise ValueError(f"Manual snapshot {snapshot_id} not found")
@@ -130,6 +179,15 @@ async def delete_snapshot(session: AsyncSession, *, snapshot_id: int) -> None:
 
 
 async def deactivate(session: AsyncSession, *, item_id: int) -> bool:
+    """Hide a manual item from the net worth without deleting its history.
+
+    Args:
+        session: The database session. The caller commits.
+        item_id: The id of the manual item.
+
+    Returns:
+        True when the item is now inactive. False when it does not exist.
+    """
     item = await session.get(ManualItem, item_id)
     if item is None:
         return False

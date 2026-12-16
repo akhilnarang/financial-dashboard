@@ -110,7 +110,14 @@ async def create_api_token(session: AsyncSession, name: str) -> CreatedToken | N
 
 
 async def list_api_tokens(session: AsyncSession) -> list[ApiToken]:
-    """Return every API token row, oldest first."""
+    """Return every API token row, oldest first.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        All API token rows in id order.
+    """
     return list((await session.scalars(select(ApiToken).order_by(ApiToken.id))).all())
 
 
@@ -130,7 +137,14 @@ async def revoke_api_token(session: AsyncSession, token_id: int) -> bool:
 
 
 async def list_passkeys(session: AsyncSession) -> list[Passkey]:
-    """Return every passkey row, oldest first."""
+    """Return every passkey row, oldest first.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        All passkey rows in id order.
+    """
     return list((await session.scalars(select(Passkey).order_by(Passkey.id))).all())
 
 

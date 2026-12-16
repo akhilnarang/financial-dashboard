@@ -206,7 +206,25 @@ async def resolve_sms_duplicate(
     action: SmsDuplicateAction,
     transaction_id: int | None = None,
 ) -> SmsDuplicateResolutionResult:
-    """Lock, revalidate, mutate, and commit one deferred SMS decision."""
+    """Lock, revalidate, mutate, and commit one deferred SMS decision.
+
+    Args:
+        session: The database session. The function begins and commits its own
+            transaction.
+        sms_id: The id of the SMS that was held as a possible duplicate.
+        action: ``merge`` to fold the SMS into a transaction. ``create_new`` to make a
+            new transaction from it.
+        transaction_id: The transaction to merge into. Used only for a merge.
+
+    Returns:
+        The status and the transaction id, with the follow-up work for after
+        the commit. The status is ``already_resolved`` when the SMS already has
+        a transaction.
+
+    Raises:
+        SmsDuplicateResolutionError: The SMS does not exist or is not a held
+            possible duplicate.
+    """
     async with session.begin():
         sms = await _lock_sms(session, sms_id)
         if sms is None:

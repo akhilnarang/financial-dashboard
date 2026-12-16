@@ -464,6 +464,14 @@ async def is_settleable_provisional(
     different card, or an arbitrary id. The SMS must also still be pending: a
     page opened before a settlement or statement credit arrived must not add
     a second credit for a paid provisional.
+
+    Args:
+        session: The database session to read from.
+        sms: The SMS that the form names.
+        upload: The credit card statement of the page.
+
+    Returns:
+        True when the SMS can be settled against the statement.
     """
     if sms.transaction_id is not None:
         return False
@@ -494,6 +502,14 @@ async def build_payments_view(
 
     Returns empty settled/pending and no remaining when the statement has no
     parseable total due (the panel then renders only what it can).
+
+    Args:
+        session: The database session to read from.
+        upload: The credit card statement.
+
+    Returns:
+        The settled payments, the pending provisional payments, and the amount
+        that remains due as display text.
     """
     window = await cc_cycle_window(session, upload)
     settled = await _settled_payments(session, upload, window)

@@ -124,6 +124,14 @@ def bucket_for_slug(
     slug stays internal so it cannot double-count the swipes it settles.
 
     A ``gift`` credit is income. Without the direction, ``gift`` is expense.
+
+    Args:
+        slug: The category slug of the row, or None.
+        scope: The account scope of the report. None means all accounts.
+        direction: The direction of the row. Only a ``gift`` depends on it.
+
+    Returns:
+        The name of the bucket.
     """
     if not slug or slug == UNKNOWN_SLUG:
         return "uncategorized"
@@ -147,6 +155,13 @@ def internal_slugs_for_scope(scope: Scope | None = None) -> frozenset[str]:
     The footnote that counts them and the ``/transactions`` filter that lists
     them read the same set, so the number on the page and the rows behind the
     link cannot come to mean different things.
+
+    Args:
+        scope: The account scope of the report. None means all accounts.
+
+    Returns:
+        The internal slugs of the scope. The bank scope does not include the
+        credit card payment slug.
     """
     return BANK_INTERNAL_SLUGS if scope == "bank" else INTERNAL_SLUGS
 
@@ -159,6 +174,12 @@ def label_for_slug(slug: str | None) -> str:
     name of its own: ``None`` (a row carrying no category at all) reads as
     ``(uncategorized)``, and a slug no bucket maps reads as ``unmapped: <slug>``
     so an unrecognized slug is legible on the page rather than silently ordinary.
+
+    Args:
+        slug: The category slug, or None.
+
+    Returns:
+        The label to show.
     """
     if slug is None:
         return "(uncategorized)"

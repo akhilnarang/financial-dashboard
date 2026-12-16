@@ -54,7 +54,96 @@ class UsageResult(NamedTuple):
 
 
 class AssistantProvider(Protocol):
-    async def complete(self, context: PromptContext) -> StructuredResult: ...
+    async def complete(self, context: PromptContext) -> StructuredResult:
+        """Run one model step.
+
+        Args:
+            context: The data of the step.
+
+        Returns:
+            The validated response with the prompt and the provider data.
+        """
+        ...
+
+
+class OpenAICompatibleProvider:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        base_url: str = "",
+        reasoning_effort: str = "",
+    ) -> None:
+        self.model = model
+        self.reasoning_effort = (
+            reasoning_effort if reasoning_effort in {"low", "medium", "high"} else ""
+        )
+        self.client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url or None, timeout=30.0
+        )
+
+    async def complete(self, context: PromptContext) -> StructuredResult:
+        """Run one model step against an OpenAI-compatible chat API.
+
+        Ask for strict JSON-schema output first. When the endpoint does not
+        support the schema, ask for a JSON object and validate it here.
+
+        Args:
+            context: The data of the step.
+
+        Returns:
+            The validated response with the prompt and the provider data.
+
+        Raises:
+            ProviderFailure: The request fails or the output is not valid.
+        """
+        prompt = build_prompt(context)
+        started = time.monotonic()
+        kwargs: dict[str, object] = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "assistant_response",
+                    "strict": True,
+                    "schema": pack_response_schema(context.packs),
+                },
+            },
+            "temperature": omit if self.reasoning_effort else 0.0,
+            "reasoning_effort": self.reasoning_effort or omit,
+        }
+        output_mode = "json_schema"
+        try:
+            response = await self.client.chat.completions.create(**cast(Any, kwargs))
+        except Exception as exc:
+            if not _unsupported_schema(exc):
+                raise ProviderFailure("structured provider request failed") from exc
+            output_mode = "validated_json_object"
+            kwargs["response_format"] = {"type": "json_object"}
+            try:
+                response = await self.client.chat.completions.create(
+                    **cast(Any, kwargs)
+                )
+            except Exception as fallback_exc:
+                raise ProviderFailure(
+                    "provider does not support a usable JSON response mode"
+                ) from fallback_exc
+        content = _openai_content(response)
+        parsed, payload = _decode_response(content)
+        input_tokens, output_tokens = _usage(response)
+        return StructuredResult(
+            parsed,
+            prompt,
+            output_mode,
+            "openai",
+            self.model,
+            int((time.monotonic() - started) * 1000),
+            payload,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
 
 
 def _openai_content(response: ChatCompletion) -> str | None:
@@ -114,72 +203,6 @@ def _usage(response: ChatCompletion) -> UsageResult:
         return UsageResult(usage.prompt_tokens, usage.completion_tokens)
     except AttributeError:
         return UsageResult(None, None)
-
-
-class OpenAICompatibleProvider:
-    def __init__(
-        self,
-        *,
-        api_key: str,
-        model: str,
-        base_url: str = "",
-        reasoning_effort: str = "",
-    ) -> None:
-        self.model = model
-        self.reasoning_effort = (
-            reasoning_effort if reasoning_effort in {"low", "medium", "high"} else ""
-        )
-        self.client = AsyncOpenAI(
-            api_key=api_key, base_url=base_url or None, timeout=30.0
-        )
-
-    async def complete(self, context: PromptContext) -> StructuredResult:
-        prompt = build_prompt(context)
-        started = time.monotonic()
-        kwargs: dict[str, object] = {
-            "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "assistant_response",
-                    "strict": True,
-                    "schema": pack_response_schema(context.packs),
-                },
-            },
-            "temperature": omit if self.reasoning_effort else 0.0,
-            "reasoning_effort": self.reasoning_effort or omit,
-        }
-        output_mode = "json_schema"
-        try:
-            response = await self.client.chat.completions.create(**cast(Any, kwargs))
-        except Exception as exc:
-            if not _unsupported_schema(exc):
-                raise ProviderFailure("structured provider request failed") from exc
-            output_mode = "validated_json_object"
-            kwargs["response_format"] = {"type": "json_object"}
-            try:
-                response = await self.client.chat.completions.create(
-                    **cast(Any, kwargs)
-                )
-            except Exception as fallback_exc:
-                raise ProviderFailure(
-                    "provider does not support a usable JSON response mode"
-                ) from fallback_exc
-        content = _openai_content(response)
-        parsed, payload = _decode_response(content)
-        input_tokens, output_tokens = _usage(response)
-        return StructuredResult(
-            parsed,
-            prompt,
-            output_mode,
-            "openai",
-            self.model,
-            int((time.monotonic() - started) * 1000),
-            payload,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-        )
 
 
 def provider_from_settings(

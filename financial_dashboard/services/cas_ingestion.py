@@ -30,6 +30,25 @@ def _decimal(value: str | float | Decimal) -> Decimal:
 async def ingest_cas_payload(
     session: AsyncSession, payload: dict, *, force_replace: bool = False
 ) -> CasUpload:
+    """Store one parsed CAS statement as an upload with its snapshots.
+
+    One upload exists per portfolio and statement date. A new ingest replaces
+    the earlier uploads of the same portfolio and date.
+
+    Args:
+        session: The database session. The caller commits.
+        payload: The parsed CAS statement as a JSON-style dict.
+        force_replace: True to let a CDSL statement replace an NSDL statement
+            of the same date. An NSDL statement includes the CDSL holdings, so
+            the default refuses this.
+
+    Returns:
+        The new upload row.
+
+    Raises:
+        CasIngestError: The payload has no grand total or no valid period end,
+            or the replacement is refused.
+    """
     meta = payload.get("meta") or {}
     summary = payload.get("summary") or {}
     recon = payload.get("reconciliation") or {}
@@ -172,6 +191,18 @@ async def ingest_cas_pdf(
     *,
     force_replace: bool = False,
 ) -> CasUpload:
+    """Parse a CAS PDF and store it.
+
+    Args:
+        session: The database session. The caller commits.
+        pdf_path: The path of the PDF file.
+        password: The PDF password, or None for an open file.
+        force_replace: True to let a CDSL statement replace an NSDL statement
+            of the same date.
+
+    Returns:
+        The new upload row.
+    """
     from financial_dashboard.integrations.parsers import parse_cas_pdf
 
     parsed = parse_cas_pdf(Path(pdf_path), password=password)

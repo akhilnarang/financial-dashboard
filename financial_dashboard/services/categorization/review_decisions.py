@@ -43,7 +43,26 @@ async def ensure_decision_delivery(
     ordinal: int = 0,
     parse_mode: str | None = "HTML",
 ) -> TelegramOutboundDelivery:
-    """Create the proactive decision-owned outbox row before Telegram send."""
+    """Create the proactive decision-owned outbox row before Telegram send.
+
+    Args:
+        session: The database session. The caller commits.
+        decision: The review decision that owns the message. It must come from the
+            background sweep.
+        recipient_chat_id: The chat to send to.
+        transaction_id: The transaction that the message is about.
+        text: The message text.
+        reply_markup_json: The inline keyboard as JSON, or None.
+        ordinal: The position of the message among the messages of the decision.
+        parse_mode: The Telegram parse mode.
+
+    Returns:
+        The delivery row. An existing row for the same decision and position is
+        reused, so a retry does not send twice.
+
+    Raises:
+        ValueError: The decision comes from an assistant interaction.
+    """
     if decision.source_interaction_id is not None:
         raise ValueError("only background decisions may own proactive delivery")
     existing = await session.scalar(
@@ -71,7 +90,16 @@ async def ensure_decision_delivery(
 
 
 def candidates_from_result(result: LlmResult) -> list[dict[str, object]]:
-    """Return at most three validated candidate records for persistence."""
+    """Return at most three validated candidate records for persistence.
+
+    Args:
+        result: The classifier result.
+
+    Returns:
+        The distinct candidates as dicts with ``category`` and ``confidence``.
+        When the result has no candidates, its own category is the one
+        candidate.
+    """
     candidates: Iterable[LlmCandidate] = result.candidates
     if not result.candidates and result.slug != "needs_review":
         candidates = (LlmCandidate(result.slug, result.confidence),)
@@ -144,6 +172,21 @@ async def create_or_reuse_decision(
 
     This deliberately does not commit.  Categorization and its review decision
     therefore become visible together in the caller's transaction.
+
+    Args:
+        session: The database session. The caller commits.
+        txn: The transaction that needs a review.
+        candidates: The candidate categories to offer.
+        gate_reason: Why the result needs a review, or None.
+        proposed_slug: The category that the classifier proposed, or None.
+        confidence: The confidence of the proposal, or None.
+        threshold: The confidence threshold in force, or None.
+        source_interaction_id: The assistant interaction that made the proposal. None
+            for the background sweep.
+
+    Returns:
+        The active decision of the transaction. An unexpired decision that
+        shows the same prompt is reused.
     """
     now = utc_now()
     encoded = json.dumps(candidates, separators=(",", ":"), sort_keys=True)
@@ -183,7 +226,16 @@ async def create_or_reuse_decision(
 async def ensure_legacy_decision(
     session: AsyncSession, txn: Transaction
 ) -> CategoryReviewDecision:
-    """Record a zero-candidate decision for rows predating this lifecycle."""
+    """Record a zero-candidate decision for rows predating this lifecycle.
+
+    Args:
+        session: The database session. The function flushes but does not commit.
+        txn: The transaction in review.
+
+    Returns:
+        The active background decision of the transaction. A new one has no
+        candidates.
+    """
     existing = await session.scalar(
         select(CategoryReviewDecision)
         .where(
@@ -216,7 +268,25 @@ async def consume_decision(
     interaction_id: int | None = None,
     delivery_id: int | None = None,
 ) -> AuditAction | None:
-    """Use compare-and-swap to claim an active choice and apply category plus audit atomically."""
+    """Use compare-and-swap to claim an active choice and apply category plus audit
+    atomically.
+
+    Args:
+        session: The database session. The caller commits.
+        decision_id: The id of the decision that the user answers.
+        selected_slug: The category that the user chose. It must be a candidate of the
+            decision.
+        category_input_hash: The input hash from the prompt. It must equal the current
+            hash of the transaction.
+        interaction_id: The interaction to record on the audit action, or None.
+        delivery_id: The delivery that showed the prompt. It must belong to the
+            decision. None skips the check.
+
+    Returns:
+        The audit action of the category change. None when the decision is not
+        active, the choice is not valid, the transaction changed, or another
+        writer consumed the decision first.
+    """
     now = utc_now()
     decision = await session.get(CategoryReviewDecision, decision_id)
     if decision is None or decision.status != "active":

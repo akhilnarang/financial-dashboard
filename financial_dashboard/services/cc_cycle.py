@@ -87,6 +87,14 @@ async def cc_cycle_window(
     neighbour is the adjacent bill, not the adjacent ingestion. Only anchors (a
     parseable due date) take part; statements that share a due date share
     one window.
+
+    Args:
+        session: The database session to read the neighbour statements from.
+        upload: The credit card statement whose cycle is wanted.
+
+    Returns:
+        The start date and the end date of the cycle. The end is exclusive, and
+        None means the cycle is still open.
     """
     created_start = (upload.created_at or datetime.now(timezone.utc)).date()
     this_due = _due(upload.due_date)
@@ -155,6 +163,12 @@ def transactions_in_cycle(window: CycleWindow) -> ColumnElement[bool]:
     A dated row is placed by its ``transaction_date``. A date-less row (unusual;
     digital alerts get a date filled from received_at upstream) is placed by its
     ``created_at``. Both edges are half-open so a row lands in exactly one cycle.
+
+    Args:
+        window: The cycle window to test against.
+
+    Returns:
+        A SQL expression that is true for each transaction in the window.
     """
     start_dt = datetime.combine(window.start, datetime.min.time(), tzinfo=timezone.utc)
     dated = Transaction.transaction_date >= window.start

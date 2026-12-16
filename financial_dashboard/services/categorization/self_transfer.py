@@ -103,6 +103,13 @@ async def apply_reference_self_transfer_rule(
     manual categorization on both qualifying legs.
 
     Returns whether at least one opposite-direction leg was found.
+
+    Args:
+        session: The database session. The caller commits.
+        txn: The transaction to check. The function changes it and its matches.
+
+    Returns:
+        True when the rule marked the transaction as a self-transfer.
     """
     # A fixed-deposit booking or maturity is the account holder's own money but
     # is an investment, not a self-transfer. It can carry a statement reference

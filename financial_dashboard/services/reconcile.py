@@ -167,7 +167,15 @@ def _unpaired_self_transfers(
     paired: set[int] = set()
 
     def partners(leg: TransactionRead) -> list[TransactionRead]:
-        """Return unpaired opposite legs on another account that fit the window."""
+        """Return unpaired opposite legs on another account that fit the window.
+
+        Args:
+            leg: The self-transfer leg to find partners for.
+
+        Returns:
+            The candidate partner legs. Each has the same currency and nearly the
+            same amount.
+        """
         return [
             r
             for r in legs
@@ -180,7 +188,15 @@ def _unpaired_self_transfers(
         ]
 
     def shares_reference(leg: TransactionRead, rival: TransactionRead) -> bool:
-        """Return whether both legs carry the same non-empty reference."""
+        """Return whether both legs carry the same non-empty reference.
+
+        Args:
+            leg: The self-transfer leg.
+            rival: A candidate partner leg.
+
+        Returns:
+            True when the references are equal and not empty.
+        """
         return bool(leg.reference_number) and (
             rival.reference_number == leg.reference_number
         )
@@ -226,7 +242,14 @@ def _duplicate_candidates(
     """
 
     def key(r: TransactionRead) -> tuple:
-        """Group rows that could be the same event: account, direction, currency, amount."""
+        """Group rows that could be the same event: account, direction, currency, amount.
+
+        Args:
+            r: The transaction row.
+
+        Returns:
+            The grouping key of the row.
+        """
         return (r.account_id, r.direction, _normalized_currency(r.currency), r.amount)
 
     alerts: dict[tuple, list[TransactionRead]] = defaultdict(list)

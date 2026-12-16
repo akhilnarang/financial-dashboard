@@ -16,7 +16,14 @@ async def supersede_active_decisions(
     *,
     preserve_decision_id: int | None = None,
 ) -> None:
-    """Expire active decisions and cancel every undelivered message they own."""
+    """Expire active decisions and cancel every undelivered message they own.
+
+    Args:
+        session: The database session. The caller commits.
+        transaction_id: The transaction whose review decisions are out of date.
+        preserve_decision_id: A decision to leave active, because the caller consumes
+            it. None expires all.
+    """
     active_ids = select(CategoryReviewDecision.id).where(
         CategoryReviewDecision.transaction_id == transaction_id,
         CategoryReviewDecision.status == "active",

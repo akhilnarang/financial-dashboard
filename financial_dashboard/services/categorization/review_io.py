@@ -47,6 +47,12 @@ def build_export_row(txn: Transaction) -> ReviewRow:
 
     suggested_category and final_category are both pre-filled from txn.category
     so the user only needs to edit rows where the suggestion is wrong.
+
+    Args:
+        txn: The transaction to export.
+
+    Returns:
+        The row as a dict of strings, one key per CSV column.
     """
     return {
         "id": str(txn.id),
@@ -108,6 +114,14 @@ async def apply_reviewed_rows(
 
     Verification is lenient: if a field is blank in the CSV that particular
     check is skipped, so callers may omit any subset of the identity fields.
+
+    Args:
+        session: The database session. Each applied row is committed.
+        rows: The rows of the reviewed CSV.
+
+    Returns:
+        The count of applied rows, the count of skipped rows, and the
+        ``id:category`` label of each invalid row.
     """
     applied = 0
     skipped = 0

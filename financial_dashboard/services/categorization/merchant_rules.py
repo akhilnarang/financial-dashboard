@@ -48,6 +48,9 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
 
     _session: inject an AsyncSession for testing (uses the global engine's
     async_session when None).
+
+    Args:
+        _session: A session to read from. None opens a new session.
     """
 
     async def _query(s: AsyncSession) -> None:
@@ -79,7 +82,11 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
 
 
 def get_merchant_rules() -> tuple[MerchantPattern, ...]:
-    """Return cached (pattern, category) tuples in priority order."""
+    """Return cached (pattern, category) tuples in priority order.
+
+    Returns:
+        A copy of the cached rules. The matcher must try them in this order.
+    """
     return tuple(_cache)
 
 
@@ -97,6 +104,19 @@ async def add_merchant_rule(
 
     Does NOT refresh the module-level cache — caller calls load_merchant_rules()
     after committing if an up-to-date cache is needed.
+
+    Args:
+        session: The database session. The caller commits.
+        pattern: The merchant text to match.
+        category: The slug of an active category.
+        priority: The priority of the rule. A lower value is tried first.
+
+    Returns:
+        The normalized pattern that is stored.
+
+    Raises:
+        ValueError: The pattern is too short, or the category is not a valid
+            active slug.
     """
     pattern = normalize_text(pattern)
     if len(pattern) < MIN_PATTERN_LENGTH:
@@ -132,7 +152,14 @@ async def add_merchant_rule(
 
 
 async def list_merchant_rules(session: AsyncSession) -> list[MerchantRule]:
-    """Return all merchant rules ordered by priority ASC, length DESC, id ASC."""
+    """Return all merchant rules ordered by priority ASC, length DESC, id ASC.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        All merchant rules, active or not, in match order.
+    """
     stmt = select(MerchantRule).order_by(
         MerchantRule.priority.asc(),
         func.length(MerchantRule.pattern).desc(),
