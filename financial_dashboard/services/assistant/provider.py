@@ -157,7 +157,7 @@ def _openai_content(response: ChatCompletion) -> str | None:
         if not choices:
             raise ProviderFailure("provider returned no assistant choices")
         content = choices[0].message.content
-    except AttributeError as exc:
+    except (AttributeError, TypeError, LookupError) as exc:
         raise ProviderFailure("provider returned a malformed response") from exc
     if content is not None and not isinstance(content, str):
         raise ProviderFailure("provider returned non-text assistant content")

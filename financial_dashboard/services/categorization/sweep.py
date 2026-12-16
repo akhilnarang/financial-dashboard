@@ -275,6 +275,8 @@ async def _send_overflow_summary(
         "notify_attempts": func.coalesce(Transaction.notify_attempts, 0) + 1
     }
     try:
+        if tg_app is None:
+            raise RuntimeError("Telegram is not running")
         await _send_with_retry(tg_app, chat_id=chat_id, text=text, parse_mode=None)
         values |= {"review_status": "notified", "last_notified_at": utc_now()}
     except asyncio.CancelledError:
@@ -449,6 +451,8 @@ async def _notify_plain(txn: Transaction, chat_id: int, base_url: str) -> bool:
         f"Reply with: &lt;note&gt;\n&lt;category&gt;"
     )
     try:
+        if tg_app is None:
+            raise RuntimeError("Telegram is not running")
         await _send_with_retry(tg_app, chat_id=chat_id, text=text, parse_mode="HTML")
     except asyncio.CancelledError:
         raise

@@ -931,10 +931,8 @@ def screenshot_json_schema() -> JsonSchema:
 
 
 def parse_response(
-    data: object,
-) -> (
-    AssistantResponse
-):  # convention: allow object-annotation (validates any decoded value)
+    data: object,  # convention: allow object-annotation (any decoded value)
+) -> AssistantResponse:
     """Validate an already decoded provider object; never parse prose.
 
     Args:

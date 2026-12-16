@@ -5,9 +5,9 @@ import email as email_lib
 import logging
 import re
 import time
+from email.message import Message
 from pathlib import Path
 from typing import Literal, NamedTuple
-from email.message import Message
 
 from financial_dashboard.core.crypto import decrypt_credentials
 from financial_dashboard.db import Email, EmailSource, async_session

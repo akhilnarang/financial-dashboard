@@ -13,9 +13,9 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Literal, Mapping, NamedTuple
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet, settings
 from financial_dashboard.db import EmailSource, Setting, async_session
