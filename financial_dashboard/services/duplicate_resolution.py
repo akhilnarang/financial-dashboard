@@ -6,7 +6,7 @@ import hmac
 import json
 import logging
 from decimal import Decimal
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +32,7 @@ from financial_dashboard.services.email_attachments import (
     lock_email_for_attachment,
 )
 from financial_dashboard.services.emails import _process_email_full
+from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.settings import (
     get_telegram_chat_id,
@@ -46,10 +47,18 @@ from financial_dashboard.services.txn_merge import (
     EnrichmentDiff,
     apply_transaction_enrichment,
     compute_enrichment_diff,
+    find_match,
     qualifies_as_explicit_match,
 )
+from financial_dashboard.web.emails import _apply_reparsed_transaction
 
 logger = logging.getLogger(__name__)
+
+EmailDuplicateAction = Literal["merge", "create_new"]
+EnrichmentNotice = tuple[int, EnrichmentDiff, dict]
+
+_COMPLETION_ROLE = "completion"
+_REFERENCE_CONFLICT_REASONS = ("multiple_reference_candidates",)
 
 _STATE_FIELDS = (
     "transaction_date",
@@ -86,6 +95,24 @@ _TOKEN_TARGET_FIELDS = (
     "review_status",
     "review_reason",
 )
+
+
+class AppliedMerge(NamedTuple):
+    """The diff that a merge applied, and its enrichment notification."""
+
+    diff: EnrichmentDiff
+    notification: EnrichmentNotice | None
+
+
+class EmailDuplicateTapResult(NamedTuple):
+    """The outcome of a Telegram tap on a held email, and its follow-up work."""
+
+    status: Literal["merged", "created", "already_resolved"]
+    transaction_id: int
+    pending_payment_check: tuple[int, int, Decimal] | None = None
+    pending_disambiguation: dict | None = None
+    notification: dict | None = None
+    enrichment: EnrichmentNotice | None = None
 
 
 class DuplicateResolutionError(Exception):
@@ -304,6 +331,81 @@ async def _load_rows_and_evaluate(
     )
 
 
+async def _apply_merge(
+    session: AsyncSession,
+    evaluation: ResolutionEvaluation,
+    email_id: int,
+    *,
+    should_notify: bool,
+) -> AppliedMerge:
+    """Attach a held email to its evaluated target and enrich the target.
+
+    The merge only attaches and enriches. It does not replay payment checks,
+    transaction-created notifications or account prompts.
+
+    Args:
+        session: The database session, inside the locked transaction.
+        evaluation: The target, the parse and the projected diff.
+        email_id: The id of the held email.
+        should_notify: True to build an enrichment notification.
+
+    Returns:
+        The applied diff, and the enrichment notification to send after the
+        commit, or None.
+
+    Raises:
+        DuplicateResolutionError: The applied diff is not the projected diff.
+    """
+    applied_diff = await apply_transaction_enrichment(
+        session,
+        evaluation.target,
+        evaluation.txn_data,
+        "email",
+        email_id=email_id,
+    )
+    # The applied diff must equal the projection. This guards against rule drift.
+    if applied_diff != evaluation.diff:
+        raise DuplicateResolutionError(409, "Preview is stale; request a new preview")
+    target = evaluation.target
+    mask_changed = any(
+        field in applied_diff.filled or field in applied_diff.overwritten
+        for field in ("card_mask", "account_mask")
+    )
+    if target.account_id is None and mask_changed:
+        link_context = await build_link_context(session)
+        link_transaction(link_context, target)
+        await session.flush()
+
+    evaluation.email.status = "parsed"
+    evaluation.email.error = None
+    await session.flush()
+    if not should_notify or not applied_diff.changed_fields:
+        return AppliedMerge(applied_diff, None)
+    account = (
+        await session.get(Account, target.account_id) if target.account_id else None
+    )
+    card = await session.get(Card, target.card_id) if target.card_id else None
+    return AppliedMerge(
+        applied_diff,
+        (
+            target.id,
+            applied_diff,
+            {
+                "bank": target.bank,
+                "direction": target.direction,
+                "amount": target.amount,
+                "currency": target.currency,
+                "counterparty": target.counterparty,
+                "transaction_date": target.transaction_date,
+                "transaction_time": target.transaction_time,
+                "card_mask": target.card_mask,
+                "account_label": build_account_label(account, card),
+                "channel": target.channel,
+            },
+        ),
+    )
+
+
 async def resolve_email_duplicate(
     session: AsyncSession,
     email_id: int,
@@ -368,7 +470,7 @@ async def resolve_email_duplicate(
 
     should_notify = should_notify_transactions()
     response: DuplicateResolutionResponse | None = None
-    notification: tuple[int, EnrichmentDiff, dict] | None = None
+    notification: EnrichmentNotice | None = None
     try:
         async with session.begin():
             # This must be the first DB operation in the transaction. Existing
@@ -392,35 +494,9 @@ async def resolve_email_duplicate(
                     409, "Preview is stale; request a new preview"
                 )
 
-            applied_diff = await apply_transaction_enrichment(
-                session,
-                evaluation.target,
-                evaluation.txn_data,
-                "email",
-                email_id=email_id,
+            applied_diff, notification = await _apply_merge(
+                session, evaluation, email_id, should_notify=should_notify
             )
-            # This should be identical to the tokened projection; keep the check
-            # close to the mutation as a defense against future rule drift.
-            if applied_diff != evaluation.diff:
-                raise DuplicateResolutionError(
-                    409, "Preview is stale; request a new preview"
-                )
-            mask_changed = any(
-                field in applied_diff.filled or field in applied_diff.overwritten
-                for field in ("card_mask", "account_mask")
-            )
-            if evaluation.target.account_id is None and mask_changed:
-                link_context = await build_link_context(session)
-                link_transaction(link_context, evaluation.target)
-                await session.flush()
-
-            # Explicit resolution only attaches/enriches. It does not replay
-            # payment checks, transaction-created notifications, or
-            # disambiguation prompts. A field-level enrichment notification is
-            # queued below and sent only after this transaction commits.
-            evaluation.email.status = "parsed"
-            evaluation.email.error = None
-            await session.flush()
             after = _state(evaluation.target)
             response = DuplicateResolutionResponse(
                 mode="applied",
@@ -432,33 +508,6 @@ async def resolve_email_duplicate(
                 after=after,
                 diff=_response_diff(applied_diff),
             )
-            if should_notify and applied_diff.changed_fields:
-                account = (
-                    await session.get(Account, evaluation.target.account_id)
-                    if evaluation.target.account_id
-                    else None
-                )
-                card = (
-                    await session.get(Card, evaluation.target.card_id)
-                    if evaluation.target.card_id
-                    else None
-                )
-                notification = (
-                    evaluation.target.id,
-                    applied_diff,
-                    {
-                        "bank": evaluation.target.bank,
-                        "direction": evaluation.target.direction,
-                        "amount": evaluation.target.amount,
-                        "currency": evaluation.target.currency,
-                        "counterparty": evaluation.target.counterparty,
-                        "transaction_date": evaluation.target.transaction_date,
-                        "transaction_time": evaluation.target.transaction_time,
-                        "card_mask": evaluation.target.card_mask,
-                        "account_label": build_account_label(account, card),
-                        "channel": evaluation.target.channel,
-                    },
-                )
     except TransactionSlotConflict as exc:
         raise DuplicateResolutionError(
             409, "Selected transaction already has an email attached"
@@ -481,3 +530,234 @@ async def resolve_email_duplicate(
         )
     assert response is not None
     return response
+
+
+def _is_held(email_row: Email) -> bool:
+    """Tell whether an email is held as a possible duplicate.
+
+    Args:
+        email_row: The email.
+
+    Returns:
+        True when the email is skipped with the ``[dup-defer]`` note.
+    """
+    return email_row.status == "skipped" and (email_row.error or "").startswith(
+        DUP_DEFER_PREFIX
+    )
+
+
+async def _attached_transaction_id(session: AsyncSession, email_id: int) -> int | None:
+    """Find the transaction that an email is attached to.
+
+    Args:
+        session: The database session.
+        email_id: The id of the email.
+
+    Returns:
+        The id of the transaction, or None.
+    """
+    return await session.scalar(
+        select(Transaction.id).where(Transaction.email_id == email_id).limit(1)
+    )
+
+
+async def _tap_merge(
+    session: AsyncSession,
+    email_row: Email,
+    raw_bytes: bytes,
+    transaction_id: int,
+    *,
+    should_notify: bool,
+) -> EmailDuplicateTapResult:
+    """Merge a locked held email into a target that the matcher still offers.
+
+    Args:
+        session: The database session, inside the locked transaction.
+        email_row: The locked held email.
+        raw_bytes: The raw email.
+        transaction_id: The target that the button names.
+        should_notify: True to build an enrichment notification.
+
+    Returns:
+        The merged result.
+
+    Raises:
+        DuplicateResolutionError: The target is no longer a candidate.
+    """
+    evaluation = await _load_rows_and_evaluate(
+        session,
+        email_row.id,
+        transaction_id,
+        raw_bytes,
+        lock=True,
+        locked_email=email_row,
+    )
+    decision = await find_match(
+        session, evaluation.txn_data, "email", source_id=email_row.id
+    )
+    allowed = decision.resolution_candidate_ids
+    if decision.action == "match" and decision.transaction is not None:
+        allowed = (decision.transaction.id,)
+    if transaction_id not in allowed:
+        raise DuplicateResolutionError(
+            409, "Selected transaction is no longer a compatible duplicate"
+        )
+    _diff, enrichment = await _apply_merge(
+        session, evaluation, email_row.id, should_notify=should_notify
+    )
+    return EmailDuplicateTapResult(
+        "merged", evaluation.target.id, enrichment=enrichment
+    )
+
+
+async def _tap_create_new(
+    session: AsyncSession,
+    email_row: Email,
+    raw_bytes: bytes,
+    *,
+    should_notify: bool,
+) -> EmailDuplicateTapResult:
+    """Make a row for a locked held email while the matcher still defers it.
+
+    Args:
+        session: The database session, inside the locked transaction.
+        email_row: The locked held email.
+        raw_bytes: The raw email.
+        should_notify: True to return the new-transaction notification.
+
+    Returns:
+        The created result and its follow-up work.
+
+    Raises:
+        DuplicateResolutionError: The email no longer parses as a transaction,
+            the matcher no longer defers it, or the deferral is a reference
+            conflict.
+    """
+    rule = (
+        await session.get(FetchRule, email_row.rule_id) if email_row.rule_id else None
+    )
+    if rule is None or rule.email_kind not in (None, EmailKind.TRANSACTION):
+        raise DuplicateResolutionError(
+            422, "Current parser routing does not produce a transaction"
+        )
+    parsed = _process_email_full(rule.bank, raw_bytes)
+    txn_data = parsed.txn_data
+    role = parsed.parsed_email.ledger_role if parsed.parsed_email else "primary"
+    if (
+        txn_data is None
+        or role == _COMPLETION_ROLE
+        or non_ledger_kind(role, txn_data["direction"])
+    ):
+        raise DuplicateResolutionError(
+            422, "Current parser does not open a transaction"
+        )
+    decision = await find_match(session, txn_data, "email", source_id=email_row.id)
+    if decision.action != "defer":
+        raise DuplicateResolutionError(409, "Duplicate decision is no longer deferred")
+    reason = decision.deferral_reason or ""
+    if reason.startswith("reference_") or reason in _REFERENCE_CONFLICT_REASONS:
+        raise DuplicateResolutionError(
+            409, "A reference mismatch cannot create a second transaction"
+        )
+
+    email_row.status = "parsed"
+    email_row.error = None
+    result = await _apply_reparsed_transaction(
+        session, email_row, txn_data, was_dup_deferred=True, force_new=True
+    )
+    if result.txn_id is None:
+        raise DuplicateResolutionError(409, "Could not create a transaction")
+    return EmailDuplicateTapResult(
+        "created",
+        result.txn_id,
+        result.pending_payment_check,
+        result.pending_disambiguation,
+        txn_data if should_notify else None,
+    )
+
+
+async def resolve_email_duplicate_tap(
+    session: AsyncSession,
+    email_id: int,
+    action: EmailDuplicateAction,
+    transaction_id: int | None = None,
+) -> EmailDuplicateTapResult:
+    """Lock, revalidate, mutate and commit one Telegram choice on a held email.
+
+    The raw email loads once, before the lock. Under the email lock, the
+    function checks that the email is still held and attached to no row. It
+    then asks the matcher again. A merge must name a target that the matcher
+    still offers. A create needs a deferral that is not a reference conflict.
+
+    Args:
+        session: The database session. The function controls its transactions.
+        email_id: The id of the held email.
+        action: ``merge`` to attach the email to a row. ``create_new`` to make
+            a new row from it.
+        transaction_id: The row to merge into. Used only for a merge.
+
+    Returns:
+        The status and the transaction id, with the follow-up work for after
+        the commit. The status is ``already_resolved`` when the email is
+        already attached to a row. That result writes nothing.
+
+    Raises:
+        DuplicateResolutionError: The email does not exist, is not held, or
+            the matcher no longer allows the choice.
+    """
+    if action == "merge" and transaction_id is None:
+        raise DuplicateResolutionError(422, "Merge target is required")
+    try:
+        email_row = await session.get(Email, email_id)
+        if email_row is None:
+            raise DuplicateResolutionError(404, "Email not found")
+        attached = await _attached_transaction_id(session, email_id)
+        session.expunge(email_row)
+    finally:
+        await session.rollback()
+    if attached is not None:
+        return EmailDuplicateTapResult("already_resolved", attached)
+
+    raw_email_result = await load_or_fetch_raw_email(email_row)
+    if raw_email_result.raw_bytes is None:
+        logger.warning(
+            "Raw email load failed during duplicate tap for email %d: %s",
+            email_id,
+            raw_email_result.error,
+        )
+        raise DuplicateResolutionError(404, "Raw email source is unavailable")
+    raw_bytes = raw_email_result.raw_bytes
+    should_notify = should_notify_transactions()
+
+    try:
+        async with session.begin():
+            locked = await lock_email_for_attachment(session, email_id)
+            if locked is None:
+                raise DuplicateResolutionError(404, "Email not found")
+            attached = await _attached_transaction_id(session, email_id)
+            if attached is not None:
+                return EmailDuplicateTapResult("already_resolved", attached)
+            if not _is_held(locked):
+                raise DuplicateResolutionError(
+                    409, "Email is not a deferred possible duplicate"
+                )
+            if action == "merge":
+                assert transaction_id is not None
+                return await _tap_merge(
+                    session,
+                    locked,
+                    raw_bytes,
+                    transaction_id,
+                    should_notify=should_notify,
+                )
+            return await _tap_create_new(
+                session, locked, raw_bytes, should_notify=should_notify
+            )
+    except TransactionSlotConflict as exc:
+        raise DuplicateResolutionError(
+            409, "Selected transaction already has an email attached"
+        ) from exc
+    except IntegrityError as exc:
+        raise DuplicateResolutionError(
+            409, "Duplicate resolution conflicts with current transaction state"
+        ) from exc

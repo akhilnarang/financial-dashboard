@@ -45,6 +45,9 @@ from financial_dashboard.services.settings import (
 )
 
 if TYPE_CHECKING:
+    from financial_dashboard.services.duplicate_resolution import (
+        EmailDuplicateTapResult,
+    )
     from financial_dashboard.services.txn_merge import EnrichmentDiff
 
 
@@ -1260,106 +1263,32 @@ async def _resolve_sms_duplicate_tap(
             logger.warning("SMS duplicate account picker failed: %s", exc)
 
 
-async def _email_resolved_text(email_id: int) -> str | None:
-    """Describe an email that is no longer held as a possible duplicate.
-
-    Args:
-        email_id: The id of the email.
-
-    Returns:
-        The text for the chat, or None when the email is still held.
-    """
-    from financial_dashboard.db import Email
-    from financial_dashboard.services.txn_merge import DUP_DEFER_PREFIX
-
-    async with async_session() as session:
-        email = await session.get(Email, email_id)
-        if email is None:
-            return "Email not found"
-        if email.status == "skipped" and (email.error or "").startswith(
-            DUP_DEFER_PREFIX
-        ):
-            return None
-        attached = await session.scalar(
-            select(Transaction.id).where(Transaction.email_id == email_id).limit(1)
-        )
-    if attached is None:
-        return "Email is no longer a possible duplicate"
-    return f"Already resolved as #{attached}"
-
-
-async def _apply_email_duplicate_choice(parsed: DuplicateCallback) -> str:
-    """Merge or create through the services that the email API routes use.
-
-    Merge runs a preview and then applies it with the preview token. Create
-    new runs a reparse with ``force_new``. Both services lock the email, so a
-    second tap attaches nothing new.
-
-    Args:
-        parsed: The choice that the button carries.
-
-    Returns:
-        The text for the chat.
-    """
-    from financial_dashboard.schemas.emails import DuplicateResolutionRequest
-    from financial_dashboard.services.duplicate_resolution import (
-        resolve_email_duplicate,
-    )
-    from financial_dashboard.web.emails import reparse_email
-
-    email_id = parsed.source_id
-    if resolved := await _email_resolved_text(email_id):
-        return resolved
-    if parsed.action == "merge":
-        assert parsed.transaction_id is not None
-        async with async_session() as session:
-            preview = await resolve_email_duplicate(
-                session,
-                email_id,
-                DuplicateResolutionRequest(transaction_id=parsed.transaction_id),
-            )
-        async with async_session() as session:
-            applied = await resolve_email_duplicate(
-                session,
-                email_id,
-                DuplicateResolutionRequest(
-                    transaction_id=parsed.transaction_id,
-                    apply=True,
-                    preview_token=preview.preview_token,
-                ),
-            )
-        return f"Email #{email_id} merged into #{applied.transaction_id}"
-    async with async_session() as session:
-        result = await reparse_email(email_id, True, session)
-    if result.txn_id is None:
-        return result.message
-    return f"Email #{email_id} created transaction #{result.txn_id}"
-
-
 async def _resolve_email_duplicate_tap(
     query: CallbackQuery, parsed: DuplicateCallback
 ) -> None:
     """Apply a duplicate-email choice and report the result in the chat.
 
-    The services send the transaction and enrichment notifications.
+    The chat reply comes right after the commit. The follow-up messages and
+    checks come after it.
 
     Args:
         query: The callback query of the tap.
         parsed: The choice that the button carries.
     """
-    from fastapi import HTTPException
+    _channel, action, email_id, transaction_id = parsed
 
     from financial_dashboard.services.duplicate_resolution import (
         DuplicateResolutionError,
+        resolve_email_duplicate_tap,
     )
 
     try:
-        text = await _apply_email_duplicate_choice(parsed)
+        async with async_session() as session:
+            result = await resolve_email_duplicate_tap(
+                session, email_id, action, transaction_id
+            )
     except DuplicateResolutionError as exc:
         await query.answer(str(exc)[:_CALLBACK_ANSWER_LIMIT])
-        return
-    except HTTPException as exc:
-        await query.answer(str(exc.detail)[:_CALLBACK_ANSWER_LIMIT])
         return
     except OperationalError:
         # A rival tap holds the email write lock past the busy timeout.
@@ -1367,10 +1296,53 @@ async def _resolve_email_duplicate_tap(
         return
 
     await _answer_after_commit(query)
+    if result.status == "already_resolved":
+        text = f"Already resolved as #{result.transaction_id}"
+    elif result.status == "merged":
+        text = f"Email #{email_id} merged into #{result.transaction_id}"
+    else:
+        text = f"Email #{email_id} created transaction #{result.transaction_id}"
     try:
         await query.edit_message_text(text)
     except Exception as exc:
         logger.warning("Email duplicate callback edit failed: %s", exc)
+    await _send_email_tap_follow_ups(result)
+
+
+async def _send_email_tap_follow_ups(result: EmailDuplicateTapResult) -> None:
+    """Send the messages and run the checks that a resolved email tap queued.
+
+    Each step only logs a failure.
+
+    Args:
+        result: The committed result of the tap.
+    """
+    chat_id = get_telegram_chat_id()
+    try:
+        if result.notification is not None:
+            await send_transaction_notification(
+                result.transaction_id, result.notification, chat_id, source="email"
+            )
+        if result.enrichment is not None:
+            txn_id, diff, txn_info = result.enrichment
+            await send_enrichment_notification(
+                txn_id, diff, chat_id, source="email", txn_info=txn_info
+            )
+    except Exception as exc:
+        logger.warning("Email duplicate notification failed: %s", exc)
+
+    if result.pending_payment_check is not None:
+        from financial_dashboard.services.reminders import check_payment_received
+
+        try:
+            await check_payment_received(*result.pending_payment_check)
+        except Exception as exc:
+            logger.warning("Email duplicate payment check failed: %s", exc)
+    if result.pending_disambiguation is not None:
+        try:
+            await send_disambiguation_prompt(result.pending_disambiguation, chat_id)
+        except Exception as exc:
+            logger.warning("Email duplicate account picker failed: %s", exc)
 
 
 async def _handle_receivable_match_callback(query: CallbackQuery) -> None:

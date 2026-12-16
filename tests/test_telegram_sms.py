@@ -398,7 +398,6 @@ def test_duplicate_callback_parser_contract():
     assert parse("emaildup:v1:n:17") == ("email", "create_new", 17, None)
     for data in (
         "otherdup:v1:n:17",
-        "emaildup:v2:n:17",
         "smsdup:v1:m:0:2",
         "smsdup:v1:n:1:2",
         "smsdup:v1:n:not-an-int",

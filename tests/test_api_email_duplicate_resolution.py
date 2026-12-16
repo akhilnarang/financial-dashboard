@@ -3,7 +3,8 @@
 import asyncio
 import datetime
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -981,19 +982,16 @@ async def test_concurrent_different_emails_cannot_claim_same_target(
         await engine.dispose()
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("first_action", ["merge", "create_new"])
-async def test_telegram_taps_resolve_once_through_the_email_services(
-    tmp_path, monkeypatch, first_action
-):
-    """A Merge tap attaches the email to the chosen row. Two rival Create-new
-    taps make exactly one row. A late tap of the other button changes
-    nothing."""
-    from unittest.mock import MagicMock
+@asynccontextmanager
+async def _tap_world(tmp_path, monkeypatch):
+    """Seed a held email with two twin candidates on a file DB.
 
+    Yield the session maker, a tap function and the ids of the email and the
+    two candidates. The current parse leaves the matcher deferred between the
+    two twins.
+    """
     from financial_dashboard.services import duplicate_resolution as service
     from financial_dashboard.services import telegram
-    from financial_dashboard.web import emails as emails_web
 
     engine = create_async_engine(
         f"sqlite+aiosqlite:///{tmp_path / 'telegram-taps.sqlite'}",
@@ -1005,26 +1003,37 @@ async def test_telegram_taps_resolve_once_through_the_email_services(
             await connection.run_sync(Base.metadata.create_all)
         async with maker() as seed_session:
             email, target = await _seed_deferred(seed_session)
-            email_id, target_id = email.id, target.id
+            twin = Transaction(
+                bank="testbank",
+                email_type="testbank_sms_debit_alert",
+                direction="debit",
+                amount=Decimal("42.15"),
+                currency="INR",
+                transaction_date=datetime.date(2030, 1, 2),
+                transaction_time=datetime.time(10, 5),
+                source="sms",
+            )
+            seed_session.add(twin)
+            await seed_session.commit()
+            ids = (email.id, target.id, twin.id)
 
-        _patch_current_parse(monkeypatch, _parsed_txn())
         monkeypatch.setattr(
-            emails_web,
+            service,
             "load_or_fetch_raw_email",
             AsyncMock(return_value=RawEmailResult(RAW_EMAIL, None, "provider")),
         )
+        # The create path writes into txn_data, so each parse needs a new dict.
         monkeypatch.setattr(
-            emails_web,
-            "parse_email_by_kind",
-            # The reparse writes into txn_data, so each call needs a new dict.
-            AsyncMock(
-                side_effect=lambda **_kwargs: EmailDispatchResult(
-                    None, _parsed_txn(reference_number=None), None, None, False
-                )
+            service,
+            "_process_email_full",
+            lambda _bank, _raw: ProcessedEmailParse(
+                None,
+                _parsed_txn(currency="INR", reference_number=None, balance=None),
+                None,
+                None,
             ),
         )
         monkeypatch.setattr(service, "should_notify_transactions", lambda: False)
-        monkeypatch.setattr(emails_web, "should_notify_transactions", lambda: False)
         monkeypatch.setattr(telegram, "async_session", maker)
         monkeypatch.setattr(telegram, "get_telegram_chat_id", lambda: 12345)
 
@@ -1039,30 +1048,82 @@ async def test_telegram_taps_resolve_once_through_the_email_services(
             )
             return query
 
+        yield maker, tap, ids
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first", ["merge", "create_new"])
+async def test_rival_telegram_taps_resolve_a_held_email_once(
+    tmp_path, monkeypatch, first
+):
+    """Two rival taps on one held email make one outcome. The loser writes
+    nothing and reads "Already resolved"."""
+    async with _tap_world(tmp_path, monkeypatch) as (maker, tap, ids):
+        email_id, target_id, _twin_id = ids
         merge = f"emaildup:v1:m:{email_id}:{target_id}"
         create = f"emaildup:v1:n:{email_id}"
-        if first_action == "merge":
-            first = await tap(merge)
-            first.edit_message_text.assert_awaited_once_with(
-                f"Email #{email_id} merged into #{target_id}"
-            )
-            late = await tap(create)
-        else:
-            await asyncio.gather(tap(create), tap(create))
-            late = await tap(merge)
+        queries = await asyncio.gather(
+            tap(merge if first == "merge" else create), tap(create)
+        )
 
         async with maker() as check:
             rows = list(await check.scalars(select(Transaction)))
-            attached = [row.id for row in rows if row.email_id == email_id]
             stored_email = await check.get(Email, email_id)
+        [attached] = [row.id for row in rows if row.email_id == email_id]
         assert stored_email.status == "parsed"
-        assert len(attached) == 1
-        if first_action == "merge":
-            assert attached == [target_id] and len(rows) == 1
+        assert len(rows) == (2 if attached == target_id else 3)
+        texts = sorted(q.edit_message_text.await_args.args[0] for q in queries)
+        assert texts[0] == f"Already resolved as #{attached}"
+        assert texts[1].startswith(f"Email #{email_id} ")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ("target_drift", "Selected transaction is no longer a compatible duplicate"),
+        ("deferral_cleared", "Duplicate decision is no longer deferred"),
+    ],
+)
+async def test_telegram_tap_refuses_a_choice_the_matcher_no_longer_allows(
+    tmp_path, monkeypatch, change, refusal
+):
+    """A Merge into a row that the matcher no longer offers, or a Create new
+    after the deferral clears, writes nothing and keeps the buttons."""
+    async with _tap_world(tmp_path, monkeypatch) as (maker, tap, ids):
+        email_id, target_id, twin_id = ids
+        async with maker() as edit:
+            twin = await edit.get(Transaction, twin_id)
+            if change == "target_drift":
+                # An exact reference now points the matcher at the twin.
+                twin.reference_number = "SYNTHREF1"
+            else:
+                await edit.delete(twin)
+            await edit.commit()
+        if change == "target_drift":
+            monkeypatch.setattr(
+                "financial_dashboard.services.duplicate_resolution._process_email_full",
+                lambda _bank, _raw: ProcessedEmailParse(
+                    None,
+                    _parsed_txn(currency="INR", reference_number="SYNTHREF1"),
+                    None,
+                    None,
+                ),
+            )
+            query = await tap(f"emaildup:v1:m:{email_id}:{target_id}")
         else:
-            assert attached != [target_id] and len(rows) == 2
-        late.edit_message_text.assert_awaited_once_with(
-            f"Already resolved as #{attached[0]}"
-        )
-    finally:
-        await engine.dispose()
+            query = await tap(f"emaildup:v1:n:{email_id}")
+
+        query.answer.assert_awaited_once_with(refusal)
+        query.edit_message_text.assert_not_awaited()
+        async with maker() as check:
+            stored_email = await check.get(Email, email_id)
+            attached = await check.scalar(
+                select(func.count())
+                .select_from(Transaction)
+                .where(Transaction.email_id == email_id)
+            )
+        assert stored_email.status == "skipped"
+        assert attached == 0
