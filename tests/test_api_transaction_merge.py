@@ -778,7 +778,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
                     ReceivableLink(transaction_id=rows["phantom"].id, role="payment")
                 ],
             ),
-            TransactionTag(transaction_id=rows["phantom"].id, tag="shared"),
+            TransactionTag(transaction_id=rows["candidate_elsewhere"].id, tag="shared"),
         ]
     )
     real_id, phantom_id = rows["real"].id, rows["phantom"].id
@@ -873,7 +873,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
         {
             "id": ids["named_elsewhere"],
             "reasons": [
-                "the row carries an attachment or a note; check it by hand",
+                "the row carries an attachment, a note or a tag; check it by hand",
                 f"bank statement {other} could claim the row; "
                 "its reparse would import it again",
             ],
@@ -886,8 +886,9 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
         {
             "id": ids["candidate_elsewhere"],
             "reasons": [
+                "the row carries an attachment, a note or a tag; check it by hand",
                 f"bank statement {other} could claim the row; "
-                "its reparse would import it again"
+                "its reparse would import it again",
             ],
         },
         {
@@ -935,7 +936,6 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     assert response.status_code == 200
     report = response.json()["deletions"][0]
     assert report["transaction"]["counterparty"] == "SYNTHETIC PHANTOM"
-    assert report["transaction"]["tags"] == ["shared"]
     assert report["cleaned_references"] == {
         "receivable_links": 1,
         "audit_actions": 1,
@@ -944,7 +944,6 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     session.expire_all()
     remaining = await session.scalars(select(Transaction.id))
     assert sorted(remaining) == sorted(set(ids.values()) - {phantom_id})
-    assert await session.scalar(select(func.count(TransactionTag.id))) == 0
     assert await session.scalar(select(TelegramMessageContext.transaction_id)) is None
     assert await session.scalar(select(func.count(ReceivableLink.id))) == 0
     assert await session.scalar(select(Receivable.status)) == "open"
