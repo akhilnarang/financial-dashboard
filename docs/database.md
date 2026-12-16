@@ -8,6 +8,7 @@
 | `FetchRule` | `fetch_rules` | Sender/subject/folder/bank match rule linked to a source |
 | `Email` | `emails` | One row per fetched email; tracks parse status and links to a rule |
 | `Transaction` | `transactions` | Parsed financial transaction; links to email, account, card |
+| `TransactionTag` | `transaction_tags` | One tag on a transaction; unique per transaction and tag |
 | `SmsMessage` | `sms_messages` | One row per forwarded bank SMS; tracks parse status and links to the transaction it produced |
 | `Account` | `accounts` | Bank account, savings account, or credit card |
 | `Card` | `cards` | Physical payment card linked to an account (supports addon cards) |
@@ -296,6 +297,13 @@ erDiagram
         datetime created_at
     }
 
+    TRANSACTION_TAGS {
+        int id PK
+        int transaction_id FK
+        string tag
+        datetime created_at
+    }
+
     CATEGORIES {
         int id PK
         string slug UK
@@ -542,6 +550,7 @@ erDiagram
     CATEGORY_REVIEW_DECISIONS ||--o{ TELEGRAM_OUTBOUND_DELIVERIES : owns
     AUDIT_INTERACTIONS ||--o{ AUDIT_ACTIONS : records
     RECEIVABLES ||--o{ RECEIVABLE_LINKS : links
+    TRANSACTIONS ||--o{ TRANSACTION_TAGS : tagged_as
     TRANSACTIONS ||--o{ RECEIVABLE_LINKS : charges_or_pays
     TRANSACTIONS ||--o| RECEIVABLE_MATCH_PROMPTS : prompts
     TELEGRAM_OUTBOUND_DELIVERIES ||--o| RECEIVABLE_MATCH_PROMPTS : delivers
@@ -561,6 +570,7 @@ Relationship notes:
 - `emails.message_id` is globally unique (prevents re-inserting the same email).
 - `(source_id, remote_id)` is unique on `emails` (provider-scoped deduplication).
 - `transactions` has a partial unique index on `(bank, reference_number, direction)` where `reference_number IS NOT NULL` (deduplicates transactions with known UTR/UPI reference numbers; direction is included so a debit and credit sharing a ref don't collide).
+- `(transaction_id, tag)` is unique on `transaction_tags`. A merge moves the tags of the removed transaction to the kept one. SQLite does not enforce the foreign key, so the ORM delete of a transaction removes its tags. The phantom delete refuses a row that carries a tag.
 - `transactions` also has a partial lookup index on `reference_number` where it is non-null; ingest uses it to find an opposite-direction leg on a different linked or masked account and mark both transactions as `self_transfer`.
 - `transactions.counterparty_source` is non-null and defaults to `bank`. It says where `counterparty` came from. A parser sets `user_alias` when the bank prints a label the user chose, such as an HDFC payee nickname. A label does not replace a name a bank states, and a bank name replaces a stored label. The column follows the name: a writer that changes one changes the other.
 - `transactions.amount_source` is non-null and defaults to `bank`. `/api/transactions/apply` sets `manual` when it changes `amount` or `currency`. The card statement then pairs a manual row like a foreign-currency alert (card, date, merchant, not amount), writes the billed rupee amount over it, and sets it back to `bank`.

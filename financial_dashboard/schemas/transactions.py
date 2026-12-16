@@ -95,6 +95,7 @@ class TransactionRead(BaseModel):
     exclude_from_cashflow: bool = False
     voided: bool = False
     review_status: str | None
+    tags: list[str] = Field(default_factory=list)
     created_at: datetime.datetime | None
     enriched_at: datetime.datetime | None
 
@@ -168,6 +169,38 @@ class TransactionBatchRequest(BaseModel):
 class TransactionBatchResponse(BaseModel):
     items: Annotated[list[TransactionRead], Field(max_length=100)]
     missing_ids: Annotated[list[int], Field(max_length=100)]
+
+
+class TransactionTagsUpdate(BaseModel):
+    """Tags to set on one transaction."""
+
+    tags: list[str] = Field(default_factory=list, max_length=50)
+
+
+class TransactionTagsResponse(BaseModel):
+    """The stored tags after an update."""
+
+    ok: bool = True
+    tags: list[str]
+
+
+class TransactionBulkTagRequest(BaseModel):
+    """One tag to add to or remove from many transactions.
+
+    The tag can have a leading ``#``. Thus the text can be one character
+    longer than a stored tag.
+    """
+
+    ids: DatabaseIdBatch
+    tag: str = Field(min_length=1, max_length=65)
+
+
+class TransactionBulkTagResponse(BaseModel):
+    """How many transactions the bulk tag change updated."""
+
+    ok: bool = True
+    tag: str
+    updated_count: int
 
 
 MergeOverride = Literal["references", "dates", "currency"]

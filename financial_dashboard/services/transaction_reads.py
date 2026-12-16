@@ -4,9 +4,16 @@ import datetime
 from decimal import Decimal
 from typing import NamedTuple
 
-from sqlalchemy import ColumnElement, SQLColumnExpression, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    func,
+    inspect as sa_inspect,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, joinedload, raiseload
+from sqlalchemy.orm import defer, joinedload, raiseload, selectinload
 
 from financial_dashboard.core.masks import display_mask
 from financial_dashboard.db import (
@@ -16,6 +23,7 @@ from financial_dashboard.db import (
     SmsMessage,
     StatementUpload,
     Transaction,
+    TransactionTag,
 )
 from financial_dashboard.schemas import transactions as transaction_schemas
 from financial_dashboard.services.cashflow.report import EXCLUDED, INCLUDED
@@ -23,6 +31,7 @@ from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
 from financial_dashboard.services.read_helpers import bound_text, order_batch
+from financial_dashboard.services.transaction_tags import clean_tag_query
 
 _DETAIL_TEXT_LIMIT = 50_000
 _LIST_TEXT_LIMIT = 1_000
@@ -78,6 +87,20 @@ def _currency_clause(currency: str | None) -> ColumnElement[bool] | None:
     if currency is None or not (normalized := currency.strip().upper()):
         return None
     return normalized_currency() == normalized
+
+
+def _tag_clause(tag: str | None) -> ColumnElement[bool] | None:
+    """Return the clause that selects rows with a tag.
+
+    Args:
+        tag: A tag, or None for no tag filter.
+
+    Returns:
+        One clause, or None when the tag is blank.
+    """
+    if (cleaned := clean_tag_query(tag)) is None:
+        return None
+    return Transaction.tags.any(TransactionTag.tag == cleaned)
 
 
 def _text_search_clauses(
@@ -143,6 +166,7 @@ def build_transaction_filter_clauses(
     review_status: str | None = None,
     reference_number: str | None = None,
     reference: str | None = None,
+    tag: str | None = None,
     search: str | None = None,
     counterparty_search: str | None = None,
     excluded: bool | None = None,
@@ -176,6 +200,7 @@ def build_transaction_filter_clauses(
         reference_number: Keep only transactions with exactly this reference.
         reference: Another name for ``reference_number``. It is used when that one is
             None.
+        tag: Keep only transactions that carry this tag.
         search: Text to find in the bank, counterparty, reference, channel, category,
             note or narration. The match ignores case.
         excluded: True keeps only rows excluded from the cashflow. False keeps only
@@ -224,6 +249,8 @@ def build_transaction_filter_clauses(
     clauses.extend(_text_search_clauses(search, counterparty_search))
     if (currency_clause := _currency_clause(currency)) is not None:
         clauses.append(currency_clause)
+    if (tag_clause := _tag_clause(tag)) is not None:
+        clauses.append(tag_clause)
     if excluded is True:
         clauses.append(EXCLUDED)
     elif excluded is False:
@@ -268,6 +295,9 @@ def transaction_read(row: Transaction) -> transaction_schemas.TransactionRead:
         exclude_from_cashflow=row.exclude_from_cashflow,
         voided=row.voided,
         review_status=row.review_status,
+        tags=[]
+        if "tags" in sa_inspect(row).unloaded
+        else [tag.tag for tag in row.tags],
         created_at=row.created_at,
         enriched_at=row.enriched_at,
     )
@@ -316,6 +346,7 @@ def _filters(
     categories: list[str] | None,
     review_status: str | None,
     reference_number: str | None,
+    tag: str | None,
     search: str | None,
     counterparty_search: str | None,
     excluded: bool | None,
@@ -340,6 +371,7 @@ def _filters(
         categories=categories,
         review_status=review_status,
         reference_number=reference_number,
+        tag=tag,
         search=search,
         counterparty_search=counterparty_search,
         excluded=excluded,
@@ -369,6 +401,7 @@ async def list_transactions(
     categories: list[str] | None,
     review_status: str | None,
     reference_number: str | None,
+    tag: str | None = None,
     search: str | None = None,
     counterparty_search: str | None = None,
     excluded: bool | None = None,
@@ -398,6 +431,7 @@ async def list_transactions(
         categories: Keep only transactions with one of these categories.
         review_status: Keep only transactions with this review status.
         reference_number: Keep only transactions with exactly this reference.
+        tag: Keep only transactions that carry this tag.
         search: Text to find in the main text fields. The match ignores case.
         excluded: True keeps only rows excluded from the cashflow. False keeps only
             included rows. None keeps both.
@@ -424,6 +458,7 @@ async def list_transactions(
         categories=categories,
         review_status=review_status,
         reference_number=reference_number,
+        tag=tag,
         search=search,
         counterparty_search=counterparty_search,
         excluded=excluded,
@@ -441,6 +476,7 @@ async def list_transactions(
                     .options(
                         raiseload(Transaction.account),
                         raiseload(Transaction.card),
+                        selectinload(Transaction.tags),
                         defer(Transaction.review_reason),
                     )
                     .where(*clauses)
@@ -561,6 +597,7 @@ async def get_transaction_detail(
             .options(
                 joinedload(Transaction.account).raiseload(Account.cards),
                 joinedload(Transaction.card),
+                selectinload(Transaction.tags),
             )
             .where(Transaction.id == transaction_id)
             .execution_options(autoflush=False)
@@ -633,6 +670,7 @@ async def get_transactions_by_ids(
                     .options(
                         raiseload(Transaction.account),
                         raiseload(Transaction.card),
+                        selectinload(Transaction.tags),
                         defer(Transaction.raw_description),
                         defer(Transaction.note),
                         defer(Transaction.review_reason),

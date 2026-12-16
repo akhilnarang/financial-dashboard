@@ -53,6 +53,7 @@ from financial_dashboard.db.models import (
     TelegramMessageContext,
     TelegramOutboundDelivery,
     Transaction,
+    TransactionTag,
     WebSession,
 )
 
@@ -153,6 +154,7 @@ __all__ = [
     "TelegramMessageContext",
     "TelegramOutboundDelivery",
     "Transaction",
+    "TransactionTag",
     "WebSession",
     "async_session",
     "engine",

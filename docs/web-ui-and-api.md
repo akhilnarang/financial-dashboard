@@ -4,6 +4,7 @@
 - **Dashboard** (`/`): Month-to-date stats (debit/credit/net flow, transaction count), operational stats (total emails, active rules), recent transactions, poll status and trigger.
 - **Transactions** (`/transactions`): Paginated list (50/page) with filtering by bank, account, card, direction, and date range. Sortable by date, amount, bank, or counterparty. Clicking a row opens a detail modal.
 - **Transaction Notes**: Each transaction has an editable note field that auto-saves via `POST /api/transactions/{id}/note`.
+- **Transaction Tags**: The detail modal edits the tags of a transaction, such as `2026-trip`. The list filters by tag, and adds or removes one tag on the selected rows.
 - **Original Email Viewer**: Re-fetches the raw email from the provider on demand and renders the HTML body in a sandboxed iframe with restrictive CSP headers.
 - **Emails** (`/emails`): Last 200 fetched emails with status (pending/parsed/failed/skipped).
 - **Accounts** (`/accounts`): CRUD for bank accounts and credit cards.
@@ -18,6 +19,8 @@
 |--------|------|-------------|
 | `GET` | `/api/poll/status` | Returns current poll state, progress, last stats, last error |
 | `POST` | `/api/transactions/{id}/note` | Update the freeform note on a transaction (JSON body: `{"note": "..."}`) |
+| `POST` | `/api/transactions/{id}/tags` | Replace the tags on a transaction (JSON body: `{"tags": ["2026-trip"]}`). A tag holds lowercase letters, digits, `.`, `_` and `-`; a leading `#` and capitals are normalized |
+| `POST` | `/api/transactions/tags/bulk-add`, `/api/transactions/tags/bulk-remove` | Add or remove one tag on many transactions (`{"ids": [...], "tag": "..."}`); `GET /api/transactions?tag=` lists the rows that carry a tag |
 | `POST` | `/api/transactions/apply` | Change note, category, cashflow exclusion, void state, amount and currency on many transactions as one unit; `dry_run` defaults to true. A card payment row, a statement row, and a row linked to a receivable (for a non-INR currency) refuse an amount or currency change |
 | `POST` | `/api/sources/{id}/test` | Test connectivity for an email source; returns `{"ok": bool, "message"/"error": str}` |
 | `GET` | `/api/categories` | List every category slug with its label, active flag and bank-scope cashflow bucket |

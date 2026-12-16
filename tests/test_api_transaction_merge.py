@@ -22,6 +22,7 @@ from financial_dashboard.db import (
     TelegramMessageContext,
     TelegramOutboundDelivery,
     Transaction,
+    TransactionTag,
 )
 from financial_dashboard.services.assistant.delivery import make_delivery
 from financial_dashboard.services.reminders import recompute_cc_payment_state
@@ -194,6 +195,14 @@ async def test_batch_merges_each_pair_once(client, session):
         session, alert_ref="555666", statement_ref="UTR000555666", direction="credit"
     )
     # A receivable links a row once, and a payment row pays one receivable.
+    session.add_all(
+        [
+            TransactionTag(transaction_id=alert_id, tag="shared"),
+            TransactionTag(transaction_id=alert_id, tag="work"),
+            TransactionTag(transaction_id=statement_id, tag="shared"),
+            TransactionTag(transaction_id=statement_id, tag="2026-trip"),
+        ]
+    )
     shared, own, paid, paid_twice = (
         Receivable(person=f"Friend {name}", amount=Decimal("100.00")) for name in "ABCD"
     )
@@ -242,7 +251,13 @@ async def test_batch_merges_each_pair_once(client, session):
     assert merges[0]["moved_references"] == seeded | {
         "receivable_links": 1,
         "receivable_links.dropped": 1,
+        "transaction_tags": 1,
+        "transaction_tags.dropped": 1,
     }
+    keep_detail = await client.get(f"/api/transactions/{alert_id}")
+    assert keep_detail.status_code == 200, keep_detail.text
+    assert keep_detail.json()["tags"] == ["2026-trip", "shared", "work"]
+    assert merges[0]["keeper_after"]["tags"] == ["2026-trip", "shared", "work"]
     assert merges[3]["moved_references"] == seeded | {"receivable_links.dropped": 1}
     session.expire_all()
     links = await session.execute(
@@ -763,6 +778,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
                     ReceivableLink(transaction_id=rows["phantom"].id, role="payment")
                 ],
             ),
+            TransactionTag(transaction_id=rows["candidate_elsewhere"].id, tag="shared"),
         ]
     )
     real_id, phantom_id = rows["real"].id, rows["phantom"].id
@@ -857,7 +873,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
         {
             "id": ids["named_elsewhere"],
             "reasons": [
-                "the row carries an attachment or a note; check it by hand",
+                "the row carries an attachment, a note or a tag; check it by hand",
                 f"bank statement {other} could claim the row; "
                 "its reparse would import it again",
             ],
@@ -870,8 +886,9 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
         {
             "id": ids["candidate_elsewhere"],
             "reasons": [
+                "the row carries an attachment, a note or a tag; check it by hand",
                 f"bank statement {other} could claim the row; "
-                "its reparse would import it again"
+                "its reparse would import it again",
             ],
         },
         {

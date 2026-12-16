@@ -163,8 +163,11 @@ async def _refusal_reasons(
         )
     ):
         reasons.append("the row owns an sms or email; a reparse would create it again")
-    if row.attachment_path or row.note:
-        reasons.append("the row carries an attachment or a note; check it by hand")
+    await session.refresh(row, ["tags"])
+    if row.attachment_path or row.note or row.tags:
+        reasons.append(
+            "the row carries an attachment, a note or a tag; check it by hand"
+        )
     reasons.extend(
         f"{name} could claim the row; its reparse would import it again"
         for name in await _named_elsewhere(session, row, statement)
