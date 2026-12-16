@@ -2,7 +2,7 @@ import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import insert, null, select
+from sqlalchemy import delete, insert, null, select
 
 from financial_dashboard.db import (
     Account,
@@ -469,6 +469,11 @@ async def test_transaction_batch_preserves_requested_order_and_missing_ids(
             None,
         ),
         ("/api/transactions/batch", "post", {"ids": [1, 1]}),
+        (
+            "/api/transactions/1/tags",
+            "post",
+            {"tags": [f"t-{n}" for n in range(MAX_TAGS_PER_TRANSACTION + 1)]},
+        ),
     ],
 )
 async def test_transaction_reads_validate_bounds(client, path, method, payload):
@@ -476,7 +481,7 @@ async def test_transaction_reads_validate_bounds(client, path, method, payload):
     assert response.status_code == 422
 
 
-async def test_tag_limit_holds_for_bulk_add_and_replace(client, session):
+async def test_tag_limit_holds_for_add_replace_and_merge(client, session):
     rows = [
         Transaction(
             bank="synthetic", email_type="synthetic", direction="debit", amount=amount
@@ -486,23 +491,48 @@ async def test_tag_limit_holds_for_bulk_add_and_replace(client, session):
     session.add_all(rows)
     await session.commit()
     full, empty = (row.id for row in rows)
-    old_tags = [f"old-{n}" for n in range(MAX_TAGS_PER_TRANSACTION)]
+    old_tags = sorted(f"old-{n:02}" for n in range(MAX_TAGS_PER_TRANSACTION))
     await session.execute(
         insert(TransactionTag),
         [{"transaction_id": full, "tag": tag} for tag in old_tags],
     )
     await session.commit()
 
+    async def tags_of(txn_id):
+        response = await client.get(f"/api/transactions/{txn_id}")
+        assert response.status_code == 200, response.text
+        return response.json()["tags"]
+
     added = await client.post(
         "/api/transactions/tags/bulk-add", json={"ids": [full, empty], "tag": "trip"}
     )
     assert added.status_code == 200, added.text
     assert added.json()["updated_count"] == 1
+    assert await tags_of(full) == old_tags
+    assert await tags_of(empty) == ["trip"]
 
-    new_tags = sorted(f"new-{n}" for n in range(MAX_TAGS_PER_TRANSACTION))
+    new_tags = sorted(f"new-{n:02}" for n in range(MAX_TAGS_PER_TRANSACTION))
     replaced = await client.post(
         f"/api/transactions/{full}/tags", json={"tags": new_tags}
     )
     assert replaced.status_code == 200, replaced.text
-    detail = await client.get(f"/api/transactions/{full}")
-    assert detail.json()["tags"] == new_tags
+    assert replaced.json()["tags"] == new_tags
+    assert await tags_of(full) == new_tags
+
+    # The merge moves only the tags that fit and drops the rest.
+    await session.execute(
+        insert(TransactionTag),
+        [{"transaction_id": empty, "tag": tag} for tag in ("aa", "zz")],
+    )
+    await session.commit()
+    await session.execute(
+        delete(TransactionTag).where(
+            TransactionTag.transaction_id == full, TransactionTag.tag == "new-49"
+        )
+    )
+    await session.commit()
+    moved = await move_references(session, empty, full)
+    await session.commit()
+    assert moved["transaction_tags"] == 1
+    assert moved["transaction_tags.over_limit"] == 2
+    assert await tags_of(full) == sorted([*new_tags[:-1], "aa"])
