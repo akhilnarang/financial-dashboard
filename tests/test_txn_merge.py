@@ -1499,3 +1499,107 @@ async def test_merge_transaction_threads_reference_mismatch_metadata(
     assert diff.changed_fields == []
     assert result.deferral_reason == "reference_amount_mismatch"
     assert result.resolution_candidate_ids == ()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("stored", "incoming", "expected"),
+    [
+        pytest.param({}, {}, "insert", id="different-printed-times"),
+        pytest.param({}, {"transaction_time": time(11, 0, 30)}, "defer", id="resent"),
+        pytest.param({"source": "sms+email"}, {}, "defer", id="merged-pair"),
+        pytest.param({"email_type": "other_alert"}, {}, "defer", id="other-template"),
+        pytest.param(
+            {},
+            {
+                "transaction_time": time(11, 0, 40),
+                "transaction_time_is_received_time": True,
+            },
+            "defer",
+            id="arrival-time",
+        ),
+    ],
+)
+async def test_find_match_printed_alert_times_split_same_template_rows(
+    session: AsyncSession, stored, incoming, expected
+):
+    row = Transaction(
+        **{
+            "bank": "samplebank",
+            "email_type": "sample_debit",
+            "direction": "debit",
+            "amount": Decimal("3.00"),
+            "currency": "SGD",
+            "transaction_date": date(2026, 8, 12),
+            "transaction_time": time(11, 0, 30),
+            "counterparty": "Synthetic Juice",
+            "source": "email",
+            "email_id": 1,
+            **stored,
+        }
+    )
+    session.add(row)
+    await session.flush()
+
+    decision = await find_match(
+        session,
+        {
+            "bank": "samplebank",
+            "email_type": "sample_debit",
+            "direction": "debit",
+            "amount": Decimal("3.00"),
+            "currency": "SGD",
+            "transaction_date": date(2026, 8, 12),
+            "transaction_time": time(11, 2, 4),
+            "counterparty": "Synthetic Juice",
+            **incoming,
+        },
+        "email",
+        source_id=2,
+    )
+
+    assert decision.action == expected
+    if expected == "defer":
+        assert decision.resolution_candidate_ids == (row.id,)
+
+
+@pytest.mark.anyio
+async def test_find_match_printed_alert_times_keep_the_same_time_candidate(
+    session: AsyncSession,
+):
+    rows = [
+        Transaction(
+            bank="samplebank",
+            email_type="sample_debit",
+            direction="debit",
+            amount=Decimal("3.00"),
+            currency="SGD",
+            transaction_date=date(2026, 8, 12),
+            transaction_time=at,
+            counterparty="Synthetic Juice",
+            source="email",
+            email_id=email_id,
+        )
+        for email_id, at in ((1, time(11, 0, 30)), (2, time(11, 2, 4)))
+    ]
+    session.add_all(rows)
+    await session.flush()
+
+    decision = await find_match(
+        session,
+        {
+            "bank": "samplebank",
+            "email_type": "sample_debit",
+            "direction": "debit",
+            "amount": Decimal("3.00"),
+            "currency": "SGD",
+            "transaction_date": date(2026, 8, 12),
+            "transaction_time": time(11, 2, 4),
+            "counterparty": "Synthetic Juice",
+        },
+        "email",
+        source_id=3,
+    )
+
+    assert decision.action == "defer"
+    assert decision.resolution_candidate_ids == (rows[1].id,)

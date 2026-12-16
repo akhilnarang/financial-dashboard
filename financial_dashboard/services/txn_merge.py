@@ -689,6 +689,42 @@ def _references_prove_distinct(
     return not shortened_reference_match(incoming_ref, candidate_ref)
 
 
+def _times_prove_distinct(
+    txn_data: dict, channel: Channel, candidate: Transaction
+) -> bool:
+    """Return whether the alert times prove ``candidate`` is a different event.
+
+    A bank prints the time of the event in each alert. Thus two alerts of the
+    same template on the same channel with different printed times are two
+    events. Keep the scope narrow:
+
+    - The candidate must come only from the incoming channel and from the same
+      ``email_type``. Then its time is the printed time of the other alert.
+      An ``sms+email`` row can hold the time of the other channel.
+    - Both times must come from the alert body. An arrival time of a message
+      is not the time of the event.
+    - A resent alert prints the same time. It is not a difference.
+    """
+    incoming_date = txn_data.get("transaction_date")
+    incoming_time = txn_data.get("transaction_time")
+    if incoming_date is None or incoming_time is None:
+        return False
+    if txn_data.get("transaction_time_is_received_time"):
+        return False
+    if candidate.transaction_date is None or candidate.transaction_time is None:
+        return False
+    if candidate.transaction_time_is_received_time:
+        return False
+    if candidate.email_type != txn_data.get("email_type"):
+        return False
+    if candidate.source != channel:
+        return False
+    return (candidate.transaction_date, candidate.transaction_time) != (
+        incoming_date,
+        incoming_time,
+    )
+
+
 def _is_source_row(
     candidate: Transaction,
     channel: Channel,
@@ -799,6 +835,14 @@ def _decide(
         ]
         if not candidates:
             return MatchDecision("insert")
+
+    # Time split. Two alerts of one template with different printed times are
+    # two events, for example two small card payments some seconds apart.
+    candidates = [
+        c for c in candidates if not _times_prove_distinct(txn_data, channel, c)
+    ]
+    if not candidates:
+        return MatchDecision("insert")
 
     balanceless = [c for c in candidates if c.balance is None]
     open_bl = [c for c in balanceless if _slot_open(c, channel)]
