@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet, settings
-from financial_dashboard.db import EmailSource, Setting, async_session
+from financial_dashboard.db import Account, EmailSource, Setting, async_session
 
 logger = logging.getLogger(__name__)
 
@@ -581,8 +581,8 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
     """Fail fast at startup if encrypted data exists but no master key is set.
 
     With EMAIL_SOURCE_MASTER_KEY unset, get_fernet() mints an ephemeral key,
-    so any previously-stored secret (email-source credentials, secret settings)
-    becomes undecryptable after a restart and load_all_settings() silently
+    so any previously-stored secret (email-source credentials, secret settings,
+    saved statement passwords) becomes undecryptable after a restart and load_all_settings() silently
     blanks it. To avoid that data-loss-by-stealth, refuse to boot when such
     data exists. A fresh DB with no secrets boots fine (with a warning).
 
@@ -604,6 +604,12 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
         )
     ).first() is not None
 
+    has_statement_password = (
+        await session.execute(
+            select(Account.id).where(Account.statement_password != "").limit(1)
+        )
+    ).first() is not None
+
     secret_keys = {key for key, defn in SETTINGS_REGISTRY.items() if defn.secret}
 
     has_secret_setting = False
@@ -617,7 +623,7 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
             )
         ).first() is not None
 
-    if not (has_credentials or has_secret_setting):
+    if not (has_credentials or has_secret_setting or has_statement_password):
         logger.warning(
             "EMAIL_SOURCE_MASTER_KEY is not set. No encrypted data exists yet, "
             "so startup continues — but SET IT before storing any secrets or "
@@ -627,7 +633,8 @@ async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
 
     message = (
         "EMAIL_SOURCE_MASTER_KEY is not set but encrypted data exists in the "
-        "database (email-source credentials and/or secret settings). An "
+        "database (email-source credentials, secret settings or saved "
+        "statement passwords). An "
         "ephemeral key would make that data permanently undecryptable. Set "
         "EMAIL_SOURCE_MASTER_KEY in the environment and restart."
     )
