@@ -1227,19 +1227,20 @@ async def test_reply_to_individual_ask_result_uses_its_transaction_target(
     assert interaction.transaction_id == transaction.id
 
 
-def test_sms_duplicate_guard_is_narrow_and_preserves_transaction_sms_headers():
+def test_duplicate_guard_is_narrow_and_preserves_transaction_sms_headers():
     from financial_dashboard.services.assistant.orchestrator import (
         _legacy_transaction_id,
     )
-    from financial_dashboard.services.telegram import is_sms_duplicate_prompt
+    from financial_dashboard.services.telegram import is_duplicate_prompt
 
     duplicate = "⚠️ <b>HDFC</b> DEBIT SMS #8507"
     rendered_duplicate = "⚠️ HDFC DEBIT SMS #8507"
     normal = "🔴 <b>HDFC</b> DEBIT · via SMS  #8507"
 
-    assert is_sms_duplicate_prompt(duplicate)
-    assert is_sms_duplicate_prompt(rendered_duplicate)
-    assert not is_sms_duplicate_prompt(normal)
+    assert is_duplicate_prompt(duplicate)
+    assert is_duplicate_prompt(rendered_duplicate)
+    assert is_duplicate_prompt("⚠️ <b>HDFC</b> DEBIT EMAIL #8507")
+    assert not is_duplicate_prompt(normal)
     assert _legacy_transaction_id(duplicate) is None
     assert _legacy_transaction_id(rendered_duplicate) is None
     assert _legacy_transaction_id(normal) == 8507

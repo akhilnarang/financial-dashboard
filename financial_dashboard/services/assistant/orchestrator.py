@@ -1929,10 +1929,10 @@ async def _confirm_next(
 def _legacy_transaction_id(text: str) -> int | None:
     """Recognize only known bot notification headers from before message mapping."""
     import re
-    from financial_dashboard.services.telegram import is_sms_duplicate_prompt
+    from financial_dashboard.services.telegram import is_duplicate_prompt
 
     first_line = text.splitlines()[0] if text else ""
-    if is_sms_duplicate_prompt(first_line):
+    if is_duplicate_prompt(first_line):
         return None
     known = first_line.startswith("🔍 Needs a category:") or first_line.startswith(
         ("🔴 ", "🟢 ", "🚫 ", "⏳ ", "🔁 ", "🔄 ")

@@ -140,11 +140,11 @@ async def reparse_sms(
 
     if outcome.pending_duplicate_disambiguation is not None:
         from financial_dashboard.services.telegram import (
-            send_sms_duplicate_disambiguation_prompt,
+            send_duplicate_disambiguation_prompt,
         )
 
         try:
-            await send_sms_duplicate_disambiguation_prompt(
+            await send_duplicate_disambiguation_prompt(
                 outcome.pending_duplicate_disambiguation, get_telegram_chat_id()
             )
         except Exception as exc:
@@ -210,7 +210,7 @@ async def reparse_all_failed_sms(
     from financial_dashboard.services.reminders import check_payment_received
     from financial_dashboard.services.telegram import (
         send_disambiguation_prompt,
-        send_sms_duplicate_disambiguation_prompt,
+        send_duplicate_disambiguation_prompt,
     )
 
     counts = {"processed": 0, "enriched": 0, "still_error": 0, "skipped": 0}
@@ -298,7 +298,7 @@ async def reparse_all_failed_sms(
                     )
             if outcome.pending_duplicate_disambiguation is not None:
                 try:
-                    await send_sms_duplicate_disambiguation_prompt(
+                    await send_duplicate_disambiguation_prompt(
                         outcome.pending_duplicate_disambiguation,
                         get_telegram_chat_id(),
                     )
