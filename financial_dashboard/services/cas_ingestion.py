@@ -21,7 +21,6 @@ from financial_dashboard.db.models import (
 
 
 _PAN_PATTERN = re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]")
-_NO_PAN_KEY = "PRIMARY"
 
 
 class CasIngestError(ValueError):
@@ -52,8 +51,7 @@ async def ingest_cas_payload(
 
     Raises:
         CasIngestError: The payload has no grand total or no valid period end,
-            the replacement is refused, or the payload has no PAN and a PAN
-            portfolio exists.
+            the replacement is refused, or the payload has no PAN.
     """
     meta = payload.get("meta") or {}
     summary = payload.get("summary") or {}
@@ -72,17 +70,13 @@ async def ingest_cas_payload(
         ) from exc
 
     grand_total = _decimal(summary["grand_total"])
-    portfolio_key = (meta.get("pan") or _NO_PAN_KEY).upper()
-    # A statement with no PAN must not start a second portfolio next to a
-    # PAN portfolio. Net worth would then count the holdings two times.
-    if portfolio_key == _NO_PAN_KEY and (
-        await session.scalar(
-            select(CasUpload.id).where(CasUpload.portfolio_key != _NO_PAN_KEY).limit(1)
-        )
-    ):
+    # Each CAS belongs to one PAN. Without a PAN, net worth cannot tell the
+    # statement apart from the other portfolios and can count it two times.
+    portfolio_key = str(meta.get("pan") or "").strip().upper()
+    if not portfolio_key:
         raise CasIngestError(
-            "CAS shows no PAN and a PAN portfolio exists; refusing to import. "
-            "Upload it with the PAN as the password."
+            "CAS shows no PAN; refusing to import. "
+            "Upload the encrypted PDF with the PAN as the password."
         )
     incoming_source = str(meta.get("source") or "unknown").lower()
 
@@ -213,21 +207,36 @@ async def ingest_cas_pdf(
     Args:
         session: The database session. The caller commits.
         pdf_path: The path of the PDF file.
-        password: The PDF password, or None for an open file. A password in
-            the form of a PAN gives the PAN when the statement shows none.
+        password: The PDF password, or None for an open file. When the
+            statement shows no full PAN, the password of an encrypted PDF
+            gives the PAN.
         force_replace: True to let a CDSL statement replace an NSDL statement
             of the same date.
 
     Returns:
         The new upload row.
-    """
-    from financial_dashboard.integrations.parsers import parse_cas_pdf
 
+    Raises:
+        CasIngestError: The statement has no PAN, or the import is refused.
+    """
+    from financial_dashboard.integrations.parsers import (
+        cas_pdf_is_encrypted,
+        parse_cas_pdf,
+    )
+
+    password = (password or "").strip() or None
     parsed = parse_cas_pdf(Path(pdf_path), password=password)
     payload = parsed.model_dump(mode="json")
-    # Some statements print the PAN masked. The password of a CAS is the PAN.
-    meta = payload.setdefault("meta", {})
-    candidate = (password or "").strip().upper()
-    if not meta.get("pan") and _PAN_PATTERN.fullmatch(candidate):
-        meta["pan"] = candidate
+    meta = payload.get("meta") or {}
+    payload["meta"] = meta
+    pan = str(meta.get("pan") or "").strip().upper()
+    if not _PAN_PATTERN.fullmatch(pan):
+        # Some statements print the PAN masked. The password of an encrypted
+        # CAS is the PAN, and the parse proves that the password is correct.
+        candidate = (password or "").upper()
+        proven = _PAN_PATTERN.fullmatch(candidate) and cas_pdf_is_encrypted(
+            Path(pdf_path)
+        )
+        pan = candidate if proven else None
+    meta["pan"] = pan
     return await ingest_cas_payload(session, payload, force_replace=force_replace)
