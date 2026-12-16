@@ -18,11 +18,11 @@ import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from telegram.ext import ContextTypes
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes
 
 from financial_dashboard.db.active_statement import no_statement_since
 from financial_dashboard.db import (

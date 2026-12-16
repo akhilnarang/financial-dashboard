@@ -103,7 +103,7 @@ def _active_model_name() -> str:
 
 async def _llm_classify(
     *,
-    fields,  # convention: allow ANN001 (see PR note)
+    fields,
     examples: Sequence[FewShotExample],
     active_slugs: list[str],
 ) -> LlmResult:

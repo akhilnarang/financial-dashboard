@@ -2,11 +2,8 @@
 
 import logging
 from datetime import date as _date, datetime as _datetime
-from typing import TYPE_CHECKING, Annotated, NamedTuple
+from typing import Annotated, NamedTuple
 from urllib.parse import urlencode
-
-if TYPE_CHECKING:
-    pass
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import Request as FastAPIRequest

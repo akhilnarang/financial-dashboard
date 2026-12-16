@@ -212,21 +212,28 @@ def _ruff_findings() -> Iterator[Finding]:
         yield Finding(item["code"], path, item["location"]["row"])
 
 
-def _signature_spans(tree: ast.Module) -> dict[int, range]:
-    """Map each line of a function signature to the lines of that signature.
+def _marker_spans(tree: ast.Module) -> dict[int, range]:
+    """Map each line of a signature or a call to the lines of that node.
 
     Args:
         tree: The parsed module.
 
     Returns:
-        The line range from ``def`` to the line before the body, for each line
-        in it. The formatter can move a comment to any of these lines.
+        For a function, the line range from ``def`` to the line before the
+        body. For a call, the line range of the call. The formatter can move a
+        comment to any of these lines.
     """
     spans: dict[int, range] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            span = range(node.lineno, max(node.lineno, node.body[0].lineno - 1) + 1)
-            spans.update(dict.fromkeys(span, span))
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                end = max(node.lineno, node.body[0].lineno - 1)
+            case ast.Call(end_lineno=int(end)) if end > node.lineno:
+                pass
+            case _:
+                continue
+        span = range(node.lineno, end + 1)
+        spans.update(dict.fromkeys(span, span))
     return spans
 
 
@@ -240,9 +247,9 @@ def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
     Yields:
         One marker per ``convention: allow`` comment. The rule or the reason
         is empty when the comment does not give it. A marker in a function
-        signature covers all lines of the signature.
+        signature or a wrapped call covers all lines of that node.
     """
-    spans = _signature_spans(ast.parse(source))
+    spans = _marker_spans(ast.parse(source))
     for token in tokenize.generate_tokens(StringIO(source).readline):
         if token.type != tokenize.COMMENT:
             continue
@@ -392,6 +399,12 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
         _rules_in("def _narrow(\n    value: object,\n) -> str:" + allowed + body) == []
     )
     assert _rules_in(signature + body) == ["object-annotation"]
+    assert (
+        _rules_in(
+            "x = getattr(\n    v, 'x', None\n)  # convention: allow getattr-default (why)\n"
+        )
+        == []
+    )
     assert _rules_in(signature + "  # convention: allow object-annotation" + body) == [
         ALLOW_MARKER_RULE,
         "object-annotation",

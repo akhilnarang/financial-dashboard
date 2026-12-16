@@ -261,7 +261,7 @@ def build_account_label(account: Account | None, card: Card | None) -> str:
 
 
 async def _send_with_retry(
-    app,  # convention: allow ANN001 (see PR note)
+    app: Application,
     *,
     chat_id: int,
     text: str,
