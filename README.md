@@ -39,7 +39,7 @@ Once running:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `EMAIL_SOURCE_MASTER_KEY` | (required) | Fernet key that encrypts credentials at rest. If it is unset and the database holds email credentials or secret settings, startup stops. On an empty database, startup makes a temporary key that does not survive a restart. |
+| `EMAIL_SOURCE_MASTER_KEY` | (empty) | Fernet key that encrypts credentials at rest. If it is unset and the database holds email credentials or secret settings, startup stops. On an empty database, startup makes a temporary key that does not survive a restart. |
 | `ALLOW_EPHEMERAL_MASTER_KEY` | `false` | Set to `true` to start with a temporary key even when the database holds them. They then do not decrypt. Use it only on a throwaway database. |
 | `DB_URL` | `sqlite+aiosqlite:///./data/financial_dashboard.db` | SQLAlchemy database URL |
 | `TRANSACTION_ATTACHMENT_ROOT` | `./data/transaction_attachments` | Folder for receipt files attached through Telegram |
