@@ -1,8 +1,9 @@
 """Bounded, redacted account queries for the JSON API."""
 
 from collections import defaultdict
+from typing import NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import Row, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload
 
@@ -21,7 +22,14 @@ _CARD_LIMIT_PER_ACCOUNT = 50
 _BALANCE_CATEGORY_LIMIT = 50
 
 
-def _card_read(row) -> account_schemas.AccountCardRead:
+class AccountCards(NamedTuple):
+    """The capped cards of one account."""
+
+    items: list[account_schemas.AccountCardRead]
+    truncated: bool
+
+
+def _card_read(row: Row) -> account_schemas.AccountCardRead:
     """Map one projected card row to its redacted API schema."""
     return account_schemas.AccountCardRead(
         id=row.id,
@@ -35,7 +43,7 @@ def _card_read(row) -> account_schemas.AccountCardRead:
 async def _cards_by_account(
     session: AsyncSession,
     account_ids: list[int],
-) -> dict[int, tuple[list[account_schemas.AccountCardRead], bool]]:
+) -> dict[int, AccountCards]:
     """Load capped card summaries for several accounts in one query."""
     if not account_ids:
         return {}
@@ -71,10 +79,10 @@ async def _cards_by_account(
     for row in rows:
         grouped[row.account_id].append(row)
 
-    result: dict[int, tuple[list[account_schemas.AccountCardRead], bool]] = {}
+    result: dict[int, AccountCards] = {}
     for account_id in account_ids:
         account_rows = grouped[account_id]
-        result[account_id] = (
+        result[account_id] = AccountCards(
             [_card_read(row) for row in account_rows[:_CARD_LIMIT_PER_ACCOUNT]],
             len(account_rows) > _CARD_LIMIT_PER_ACCOUNT,
         )
@@ -83,7 +91,7 @@ async def _cards_by_account(
 
 def _account_read(
     account: Account,
-    cards: tuple[list[account_schemas.AccountCardRead], bool],
+    cards: AccountCards,
 ) -> account_schemas.AccountRead:
     """Map one account and its bounded cards to the summary schema."""
     card_items, cards_truncated = cards
@@ -143,7 +151,9 @@ async def list_accounts(
         )
 
     items = [
-        _account_read(account, cards_by_account.get(account.id, ([], False)))
+        _account_read(
+            account, cards_by_account.get(account.id, AccountCards([], False))
+        )
         for account in accounts
     ]
     return account_schemas.AccountListResponse(
@@ -237,7 +247,7 @@ async def get_account_detail(
         ).one()
         snapshots = await _latest_balance_snapshots(session, account_id)
 
-    summary = _account_read(account, cards.get(account_id, ([], False)))
+    summary = _account_read(account, cards.get(account_id, AccountCards([], False)))
     return account_schemas.AccountDetailResponse(
         **summary.model_dump(),
         transaction_count=counts.transaction_count,

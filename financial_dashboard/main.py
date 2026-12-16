@@ -1,6 +1,7 @@
 """Application factory for financial-dashboard."""
 
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
@@ -30,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     logger.info("Initializing database...")
     await init_db()
     attachment_root()

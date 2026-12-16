@@ -30,7 +30,7 @@ router = APIRouter()
 async def networth_index(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     summary = await current_networth(session)
     return templates.TemplateResponse(
         request,
@@ -43,7 +43,7 @@ async def networth_index(
 async def manual_items_index(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     items = (
         (
             await session.execute(
@@ -126,7 +126,7 @@ async def manual_item_create(
     as_of_date: datetime.date = Form(...),
     notes: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     await create_item(
         session,
         name=name,
@@ -146,7 +146,7 @@ async def manual_item_update_value(
     value: Decimal = Form(...),
     as_of_date: datetime.date = Form(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     await update_value(session, item_id=item_id, value=value, as_of_date=as_of_date)
     await session.commit()
     return RedirectResponse(url="/networth/manual", status_code=303)
@@ -156,7 +156,7 @@ async def manual_item_update_value(
 async def manual_item_deactivate(
     item_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     await deactivate(session, item_id=item_id)
     await session.commit()
     return RedirectResponse(url="/networth/manual", status_code=303)
@@ -187,7 +187,7 @@ async def manual_snapshot_edit(
     value: Decimal = Form(...),
     as_of_date: datetime.date = Form(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     return await _snapshot_action(
         session,
         lambda: edit_snapshot(
@@ -200,7 +200,7 @@ async def manual_snapshot_edit(
 async def manual_snapshot_delete(
     snapshot_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     return await _snapshot_action(
         session, lambda: delete_snapshot(session, snapshot_id=snapshot_id)
     )

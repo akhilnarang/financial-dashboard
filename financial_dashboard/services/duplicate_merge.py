@@ -103,6 +103,13 @@ class BatchRefused(Exception):
         self.refusals = refusals
 
 
+class CycleChoice(NamedTuple):
+    """The card cycle to recompute, and the conflicts that say why not."""
+
+    cycle: StatementUpload | None
+    conflicts: list[str]
+
+
 def _normalized_ref(ref: str | None) -> str:
     """Return the reference without spaces or leading zeros."""
     return (ref or "").strip().lstrip("0")
@@ -238,26 +245,26 @@ async def _fold_manual_fields(
 
 async def _cc_cycle(
     session: AsyncSession, keep: Transaction, dup: Transaction
-) -> tuple[StatementUpload | None, list[str]]:
+) -> CycleChoice:
     """Return the card cycle to recompute, or a conflict that says why not."""
     if not _is_cc_payment(dup):
-        return None, []
+        return CycleChoice(None, [])
     assert keep.account_id is not None and dup.transaction_date is not None
     cycle = await _latest_active_cycle(session, keep.account_id, include_paid=True)
     if cycle is None:
-        return None, []
+        return CycleChoice(None, [])
     window = await cc_cycle_window(session, cycle)
     if dup.transaction_date < window.start or (
         window.end is not None and dup.transaction_date >= window.end
     ):
-        return None, [
-            f"cc cycle {cycle.id} does not hold the duplicate; not recomputed"
-        ]
+        return CycleChoice(
+            None, [f"cc cycle {cycle.id} does not hold the duplicate; not recomputed"]
+        )
     if cycle.payment_status == PaymentStatus.PAID:
         # No marker tells a manual "Mark as Paid" from a paid sum, so neither a
         # recompute nor a skip is safe.
         raise PairRefused("the duplicate is a payment in a paid card cycle")
-    return cycle, []
+    return CycleChoice(cycle, [])
 
 
 def _checked_statement(keep: Transaction, dup: Transaction) -> StatementRef | None:

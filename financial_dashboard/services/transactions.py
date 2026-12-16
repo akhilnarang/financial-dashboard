@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,9 @@ from financial_dashboard.services.receivables import payment_state, sync_statuse
 from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
+
+if TYPE_CHECKING:
+    from financial_dashboard.services.categorization.manual import CategoryAssignment
 
 logger = logging.getLogger(__name__)
 
@@ -218,20 +221,21 @@ async def update_transaction_category(
     session: AsyncSession,
     txn_id: int,
     category: str,
-) -> tuple[bool, str | None]:
+) -> CategoryAssignment:
     """Returns (ok, slug). Raises ValueError if the transaction exists but the
     category is invalid (so callers can return 400, not 404)."""
     from financial_dashboard.services.categorization.manual import (
+        CategoryAssignment,
         assign_category_manual,
     )
 
     txn = await session.get(Transaction, txn_id)
     if txn is None:
-        return False, None
-    ok, slug = await assign_category_manual(session, txn_id, category)
-    if not ok:
+        return CategoryAssignment(False, None)
+    assigned = await assign_category_manual(session, txn_id, category)
+    if not assigned.ok:
         raise ValueError(f"Invalid category: {category!r}")
-    return True, slug
+    return assigned
 
 
 class ApplyResult(NamedTuple):

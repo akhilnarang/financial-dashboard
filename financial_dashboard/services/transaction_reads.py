@@ -2,6 +2,7 @@
 
 import datetime
 from decimal import Decimal
+from typing import NamedTuple
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +26,14 @@ from financial_dashboard.services.read_helpers import bound_text, order_batch
 
 _DETAIL_TEXT_LIMIT = 50_000
 _LIST_TEXT_LIMIT = 1_000
+
+
+class SourceLinks(NamedTuple):
+    """The sources that a transaction came from."""
+
+    email: transaction_schemas.TransactionSourceLink | None
+    sms: transaction_schemas.TransactionSourceLink | None
+    statement: transaction_schemas.TransactionStatementLink | None
 
 
 def build_transaction_filter_clauses(
@@ -319,11 +328,7 @@ async def list_transactions(
 async def _source_links(
     session: AsyncSession,
     row: Transaction,
-) -> tuple[
-    transaction_schemas.TransactionSourceLink | None,
-    transaction_schemas.TransactionSourceLink | None,
-    transaction_schemas.TransactionStatementLink | None,
-]:
+) -> SourceLinks:
     """Project source provenance without loading raw source payloads."""
     email_link: transaction_schemas.TransactionSourceLink | None = None
     if row.email_id is not None:
@@ -393,7 +398,7 @@ async def _source_links(
                 account_id=statement.account_id,
             )
 
-    return email_link, sms_link, statement_link
+    return SourceLinks(email_link, sms_link, statement_link)
 
 
 async def get_transaction_detail(

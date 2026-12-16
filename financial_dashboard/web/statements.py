@@ -1,6 +1,7 @@
 """Statement HTML routes."""
 
 import asyncio
+import builtins
 import json
 import logging
 import tempfile
@@ -21,7 +22,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
@@ -129,8 +130,10 @@ async def statements_list(
         str | None, Query(description="Uploaded on/before (YYYY-MM-DD)")
     ] = None,
     session: AsyncSession = Depends(get_session),
-):
-    def _apply_common_filters(stmt, model):
+) -> HTMLResponse:
+    def _apply_common_filters[T: (StatementUpload, BankStatementUpload)](
+        stmt: Select[T], model: builtins.type[T]
+    ) -> Select[T]:
         if bank:
             stmt = stmt.where(model.bank == bank)
         if account_id:
@@ -204,9 +207,9 @@ async def statements_list(
 
     # Tag each upload with its type so templates can distinguish them
     for u in cc_uploads:
-        u._statement_type = "cc"
+        u._statement_type = "cc"  # ty: ignore[invalid-assignment]
     for u in bank_uploads:
-        u._statement_type = "bank"
+        u._statement_type = "bank"  # ty: ignore[invalid-assignment]
     uploads = sorted(
         [*cc_uploads, *bank_uploads],
         key=lambda u: u.created_at or datetime.min,
@@ -264,7 +267,7 @@ async def statement_upload(
     password: str = Form(""),
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = await session.get(Account, account_id)
     if not account or account.type != "credit_card":
         return RedirectResponse(url="/statements", status_code=303)
@@ -361,7 +364,7 @@ async def statement_detail(
     upload_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     if not (upload := await session.get(StatementUpload, upload_id)):
         return HTMLResponse("<p>Statement not found.</p>", 404)
 
@@ -399,12 +402,12 @@ async def statement_detail(
 async def statement_csv_download(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
     upload = await session.get(StatementUpload, upload_id)
     if not upload:
         return HTMLResponse("<p>Statement not found.</p>", 404)
 
-    def _csv_export_fail(msg: str):
+    def _csv_export_fail(msg: str) -> RedirectResponse:
         logger.warning("CSV export failed for statement %d: %s", upload_id, msg)
         return RedirectResponse(
             url=f"/statements/{upload_id}?{urlencode({'error': msg})}",
@@ -453,7 +456,7 @@ async def statement_retry(
     password: str = Form(...),
     save_password: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     if not (upload := await session.get(StatementUpload, upload_id)):
         return RedirectResponse(url="/statements", status_code=303)
     account_id = upload.account_id
@@ -529,7 +532,7 @@ async def statement_decide_held_row(
 async def statement_delete(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     upload = await session.get(StatementUpload, upload_id)
     if not upload:
         return RedirectResponse(url="/statements", status_code=303)
@@ -561,7 +564,7 @@ async def statement_payment(
     upload_id: int,
     action: str = Form(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     """Manually toggle a CC statement's payment status (mirrors the Telegram button).
 
     action=mark_paid   -> set PAID, stamp payment_paid_at, fill payment_paid_amount
@@ -615,7 +618,7 @@ async def statement_settle_sms(
     upload_id: int,
     sms_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     """Promote a provisional bill-payment SMS into a real credit transaction.
 
     HDFC (and others) send a "payment received" SMS the pipeline treats as
@@ -711,7 +714,7 @@ async def statement_settle_sms(
 async def statement_reprocess(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     """Re-parse the saved CC statement PDF and rebuild reconciliation data."""
     upload = await session.get(StatementUpload, upload_id)
     if not upload:
@@ -735,7 +738,7 @@ async def statement_reprocess(
     account = await session.get(Account, account_id)
     password = decrypt_statement_password(account)
 
-    def _reprocess_fail(msg: str):
+    def _reprocess_fail(msg: str) -> RedirectResponse:
         logger.warning("Reprocess failed for statement %d: %s", upload_id, msg)
         return RedirectResponse(
             url=f"/statements/{upload_id}?{urlencode({'error': msg})}",
@@ -844,7 +847,7 @@ async def statement_reprocess(
 @router.post("/statements/reprocess-failed")
 async def statements_reprocess_failed(
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     """Reprocess failed emails that have PDF attachments as statements (CC or bank)."""
     failed_emails = (
         await session.execute(

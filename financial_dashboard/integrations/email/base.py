@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
-from financial_dashboard.db import EmailSource
+from financial_dashboard.db import EmailSource, FetchRule
 
 INITIAL_BACKFILL_DAYS = 90
 JMAP_SESSION_URL = "https://api.fastmail.com/jmap/session"
@@ -29,7 +29,7 @@ class EmailProvider(Protocol):
     async def fetch_source(
         self,
         source: EmailSource,
-        rules,
+        rules: list[FetchRule],
         *,
         fetch_limit: int,
         existing_remote_ids: set[str],

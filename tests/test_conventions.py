@@ -3,6 +3,13 @@
 The ratchet counts each convention break per source file. A count must not
 rise above ``conventions_baseline.json``. When a count falls, run
 ``uv run python -m tests.test_conventions`` to lower the baseline.
+
+A genuine exception carries a marker on the line of the finding. For a
+finding in a function signature, any line of the signature will do::
+
+    def narrow(value: object) -> str:  # convention: allow object-annotation (why)
+
+The reason is mandatory. An allowed finding does not count.
 """
 
 import ast
@@ -10,8 +17,10 @@ import json
 import re
 import subprocess
 import sys
+import tokenize
 from collections import Counter
 from collections.abc import Iterator
+from io import StringIO
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,6 +32,18 @@ SCHEMA_DOC = REPO / "docs" / "database.md"
 SOURCE_ROOTS = ("financial_dashboard", "scripts")
 ROUTER_DIRS = ("financial_dashboard/api", "financial_dashboard/web")
 RUFF_RULES = ("ANN001", "ANN201", "ANN202", "ANN401")
+AST_RULES = (
+    "class-after-function",
+    "getattr-default",
+    "isinstance-tuple",
+    "object-annotation",
+    "public-docstring",
+    "route-opens-session",
+    "session-factory-parameter",
+    "tuple-signature",
+)
+ALLOW_MARKER_RULE = "allow-marker"
+ALLOW_MARKER = re.compile(r"convention:\s*allow\b[ \t]*([\w-]*)[ \t]*(?:\(([^)]*)\))?")
 ER_ENTITY = re.compile(r"^\s+([A-Z_]+) \{$")
 ER_EDGE = re.compile(r"^\s+([A-Z_]+) \S+ ([A-Z_]+) :")
 MODEL_TABLE_ROW = re.compile(r"^\| `\w+` \| `(\w+)` \|", re.M)
@@ -35,6 +56,13 @@ class Finding(NamedTuple):
     rule: str
     path: str
     line: int
+
+
+class AllowMarker(NamedTuple):
+    rule: str
+    path: str
+    lines: frozenset[int]
+    reason: str
 
 
 class ErDiagram(NamedTuple):
@@ -185,18 +213,109 @@ def _ruff_findings() -> Iterator[Finding]:
         yield Finding(item["code"], path, item["location"]["row"])
 
 
+def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
+    """Map each line of a signature or a call to the lines that a marker covers.
+
+    Args:
+        tree: The parsed module.
+
+    Returns:
+        For a line in a function signature, the lines from ``def`` to the line
+        before the body. For a line in a wrapped call, the line itself and the
+        first line of the smallest wrapped call that holds it, where the
+        checker reports a call. A line in both gets the lines of both. The
+        formatter can move a comment to any of these lines.
+    """
+    signatures: dict[int, frozenset[int]] = {}
+    calls: dict[int, tuple[int, int]] = {}
+    for node in ast.walk(tree):
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                end = max(node.lineno, node.body[0].lineno - 1)
+                span = frozenset(range(node.lineno, end + 1))
+                signatures.update(dict.fromkeys(span, span))
+            case ast.Call(end_lineno=int(end)) if end > node.lineno:
+                for line in range(node.lineno, end + 1):
+                    if line not in calls or calls[line][1] - calls[line][0] >= (
+                        end - node.lineno
+                    ):
+                        calls[line] = (node.lineno, end)
+    return {
+        line: signatures.get(line, frozenset())
+        | frozenset({line, calls.get(line, (line,))[0]})
+        for line in signatures.keys() | calls.keys()
+    }
+
+
+def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
+    """Yield each allow marker in the comments of one file.
+
+    Args:
+        path: The file path, relative to the repository root.
+        source: The text of the file.
+
+    Yields:
+        One marker per ``convention: allow`` comment. The rule or the reason
+        is empty when the comment does not give it. A marker in a function
+        signature or a wrapped call covers the lines of that node.
+    """
+    spans = _marker_spans(ast.parse(source))
+    for token in tokenize.generate_tokens(StringIO(source).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        line = token.start[0]
+        for found in ALLOW_MARKER.finditer(token.string):
+            reason = (found.group(2) or "").strip()
+            lines = spans.get(line, frozenset({line}))
+            yield AllowMarker(found.group(1), path, lines, reason)
+
+
+def _apply_allow_markers(
+    findings: list[Finding], markers: list[AllowMarker]
+) -> list[Finding]:
+    """Drop each allowed finding and report each bad marker.
+
+    Args:
+        findings: The findings of all rules.
+        markers: The allow markers of the same files.
+
+    Returns:
+        The findings that still count. A marker is a finding itself when it
+        names an unknown rule, gives no reason, or allows nothing.
+    """
+    kept: list[Finding] = []
+    allowed: set[Finding] = set()
+    for marker in markers:
+        covered = {
+            finding
+            for finding in findings
+            if (finding.rule, finding.path) == (marker.rule, marker.path)
+            and finding.line in marker.lines
+        }
+        if marker.rule in RUFF_RULES + AST_RULES and marker.reason and covered:
+            allowed |= covered
+        else:
+            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, min(marker.lines)))
+    kept.extend(finding for finding in findings if finding not in allowed)
+    return kept
+
+
 def collect_findings() -> list[Finding]:
     """Collect every convention break in the source roots.
 
     Returns:
-        The findings of the syntax-tree rules and the ruff rules.
+        The findings of the syntax-tree rules and the ruff rules, without the
+        findings that an allow marker covers.
     """
     findings = list(_ruff_findings())
+    markers: list[AllowMarker] = []
     for root in SOURCE_ROOTS:
         for file in sorted((REPO / root).rglob("*.py")):
             path = file.relative_to(REPO).as_posix()
-            findings.extend(_ast_findings(path, ast.parse(file.read_text())))
-    return findings
+            source = file.read_text()
+            findings.extend(_ast_findings(path, ast.parse(source)))
+            markers.extend(_allow_markers(path, source))
+    return _apply_allow_markers(findings, markers)
 
 
 def count_findings(findings: list[Finding]) -> Counts:
@@ -267,6 +386,71 @@ def test_convention_breaks_match_the_baseline() -> None:
         "Fewer breaks than the baseline. Run "
         "`uv run python -m tests.test_conventions` to lower it:\n" + "\n".join(fallen)
     )
+
+
+def _rules_in(source: str) -> list[str]:
+    """Check one source text with the syntax-tree rules and its allow markers.
+
+    Args:
+        source: The text of a Python module.
+
+    Returns:
+        The rule of each finding that still counts.
+    """
+    findings = list(_ast_findings("sample.py", ast.parse(source)))
+    markers = list(_allow_markers("sample.py", source))
+    return sorted(finding.rule for finding in _apply_allow_markers(findings, markers))
+
+
+def test_allow_marker_with_a_reason_drops_the_finding() -> None:
+    body = "\n    return str(value)\n"
+    signature = "def _narrow(value: object) -> str:"
+    allowed = "  # convention: allow object-annotation (narrows any value)"
+
+    assert _rules_in(signature + allowed + body) == []
+    # The formatter moves the comment of a long signature to its last line.
+    assert (
+        _rules_in("def _narrow(\n    value: object,\n) -> str:" + allowed + body) == []
+    )
+    assert _rules_in(signature + body) == ["object-annotation"]
+    assert (
+        _rules_in(
+            "x = getattr(\n    v, 'x', None\n)  # convention: allow getattr-default (why)\n"
+        )
+        == []
+    )
+    # A marker in one wrapped call does not cover a nested or a next call.
+    assert _rules_in(
+        "x = getattr(\n    getattr(v, 'a', None),\n    'b',\n    None,\n)"
+        "  # convention: allow getattr-default (why)\n"
+    ) == ["getattr-default"]
+    assert _rules_in(
+        "x = f(\n    getattr(\n        v, 'x', None\n    ),  # convention: allow"
+        " getattr-default (why)\n    getattr(\n        v, 'y', None\n    ),\n)\n"
+    ) == ["getattr-default"]
+    assert (
+        _rules_in(
+            "def _narrow(\n    value: object = dict(\n        a=1\n    ),"
+            + allowed
+            + "\n) -> str:"
+            + body
+        )
+        == []
+    )
+    assert _rules_in(signature + "  # convention: allow object-annotation" + body) == [
+        ALLOW_MARKER_RULE,
+        "object-annotation",
+    ]
+    assert _rules_in(signature + "  # convention: allow no-such-rule (why)" + body) == [
+        ALLOW_MARKER_RULE,
+        "object-annotation",
+    ]
+    assert _rules_in(
+        signature + "  # convention: allow tuple-signature (why)" + body
+    ) == [
+        ALLOW_MARKER_RULE,
+        "object-annotation",
+    ]
 
 
 def test_docs_schema_matches_the_models() -> None:

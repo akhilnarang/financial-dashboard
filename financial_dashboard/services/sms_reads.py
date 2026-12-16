@@ -1,8 +1,9 @@
 """Bounded SMS source queries for the JSON API."""
 
 import datetime
+from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import Row, SQLColumnExpression, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import SmsMessage, Transaction
@@ -15,7 +16,9 @@ _DETAIL_TEXT_LIMIT = 100_000
 _ATTACHMENT_LIMIT = 100
 
 
-def _summary_columns(*, error_limit: int = _LIST_ERROR_LIMIT):
+def _summary_columns(
+    *, error_limit: int = _LIST_ERROR_LIMIT
+) -> tuple[SQLColumnExpression[Any], ...]:
     """Build the bounded SQL projection shared by SMS reads."""
     return (
         SmsMessage.id,
@@ -43,7 +46,7 @@ def _summary_columns(*, error_limit: int = _LIST_ERROR_LIMIT):
     )
 
 
-def _summary(row) -> sms_schemas.SmsRead:
+def _summary(row: Row) -> sms_schemas.SmsRead:
     """Map one projected SMS row to its summary schema."""
     transaction = (
         sms_schemas.SmsTransactionLink(

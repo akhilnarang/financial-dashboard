@@ -32,7 +32,7 @@ _ACQUISITION_TYPES = ("purchase", "switch_in", "switch-in", "buy", "allotment")
 _DISPOSAL_TYPES = ("redemption", "switch_out", "switch-out", "sell", "sold")
 
 
-def _to_decimal(value) -> Decimal | None:
+def _to_decimal(value: str | float | Decimal | None) -> Decimal | None:
     """Parse a CAS numeric field into a finite ``Decimal``, or ``None``.
 
     Strings, ints, floats and existing Decimals are accepted because the input

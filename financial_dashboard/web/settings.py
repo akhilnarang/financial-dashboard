@@ -4,7 +4,7 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Path, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.auth import LOGIN_PATH, SESSION_COOKIE
@@ -42,7 +42,7 @@ router = APIRouter()
 async def settings_page(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "settings.html",
@@ -54,7 +54,7 @@ async def settings_page(
 async def save_settings_route(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
     form = await request.form()
     updates, errors = parse_form_updates({str(k): v for k, v in form.items()})
 
@@ -85,7 +85,7 @@ async def create_token_route(
     request: FastAPIRequest,
     session: AsyncSessionDep,
     name: Annotated[ItemName, Form()],
-):
+) -> HTMLResponse:
     """Make an API token and show it once. The page is never cached."""
     if (created := await create_api_token(session, name)) is None:
         return templates.TemplateResponse(
@@ -106,7 +106,7 @@ async def create_token_route(
 @router.post("/settings/tokens/{token_id}/revoke")
 async def revoke_token_route(
     session: AsyncSessionDep, token_id: Annotated[DatabaseId, Path()]
-):
+) -> RedirectResponse:
     """Revoke an API token. Clients that use it get 401 at once."""
     await revoke_api_token(session, token_id)
     return RedirectResponse(url="/settings#api-tokens", status_code=303)
@@ -115,14 +115,14 @@ async def revoke_token_route(
 @router.post("/settings/passkeys/{passkey_id}/delete")
 async def delete_passkey_route(
     session: AsyncSessionDep, passkey_id: Annotated[DatabaseId, Path()]
-):
+) -> RedirectResponse:
     """Delete a passkey. Open sessions stay signed in."""
     await delete_passkey(session, passkey_id)
     return RedirectResponse(url="/settings#passkeys", status_code=303)
 
 
 @router.post("/settings/sessions/end")
-async def end_sessions_route(session: AsyncSessionDep):
+async def end_sessions_route(session: AsyncSessionDep) -> RedirectResponse:
     """Sign out every browser, this one too."""
     await end_all_web_sessions(session)
     response = RedirectResponse(url=LOGIN_PATH, status_code=303)

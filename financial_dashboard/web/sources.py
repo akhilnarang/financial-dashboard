@@ -3,7 +3,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, Form, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,7 @@ router = APIRouter()
 async def source_list(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     result = await session.execute(select(EmailSource).order_by(EmailSource.id))
     sources = result.scalars().all()
 
@@ -53,7 +53,7 @@ async def create_source(
     account_identifier: str = Form(""),
     credential_value: str = Form(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     # Build creds dict based on provider
     if provider == "gmail":
         creds = {
@@ -84,7 +84,7 @@ async def edit_source_form(
     source_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
     source = await session.get(EmailSource, source_id)
     if not source:
         return RedirectResponse(url="/sources", status_code=303)
@@ -109,7 +109,7 @@ async def update_source(
     credential_value: str = Form(""),
     active: bool = Form(False),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     source = await session.get(EmailSource, source_id)
     if not source:
         return RedirectResponse(url="/sources", status_code=303)
@@ -141,7 +141,7 @@ async def update_source(
 async def delete_source(
     source_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     source = await session.get(EmailSource, source_id)
     if source:
         await session.execute(

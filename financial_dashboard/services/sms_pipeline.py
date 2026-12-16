@@ -23,6 +23,7 @@ from financial_dashboard.db import SmsMessage, Transaction
 from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import LinkContext, link_transaction
 from financial_dashboard.services.txn_merge import (
+    EnrichmentDiff,
     DUP_DEFER_NOTE,
     _bank_name_replaces_alias,
     merge_transaction,
@@ -36,12 +37,10 @@ class ProcessSmsOutcome:
     status: Literal["parsed", "enriched", "error", "skipped"]
     transaction_id: int | None
     primary_notification: dict | None = None
-    enrichment_notification: tuple[int, object, dict] | None = None
+    enrichment_notification: tuple[int, EnrichmentDiff, dict] | None = None
     """(txn_id, EnrichmentDiff, txn_info_payload) — txn_info matches the
     shape of primary_notification so the Telegram renderer can produce a
     concise inline message with bank/amount/counterparty context."""
-    # The second tuple member is an EnrichmentDiff (typed as object here to
-    # avoid a circular import with txn_merge).
     pending_payment_check: tuple[int, int, Decimal] | None = None
     """(txn_id, account_id, amount) — fires check_payment_received post-commit
     when the SMS is a CC payment-received alert with a resolved account_id."""
@@ -248,7 +247,7 @@ async def _complete_reference(
 
 
 async def process_sms_row(
-    session,
+    session: AsyncSession,
     sms_row: SmsMessage,
     link_context: LinkContext,
     *,
@@ -454,7 +453,7 @@ async def process_sms_row(
     )
 
 
-async def _notification_payload(txn_row, session) -> dict:
+async def _notification_payload(txn_row: Transaction, session: AsyncSession) -> dict:
     """Build the dict shape that send_transaction_notification expects."""
     from financial_dashboard.db import Account, Card
     from financial_dashboard.services.telegram import build_account_label

@@ -54,6 +54,7 @@ Batch usage:
 
 import logging
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -111,6 +112,13 @@ class LinkContext:
     """account_id -> account.type (e.g. 'bank_account', 'credit_card'). Used by
     the bank-only fallback to disambiguate between e.g. Slice Savings vs
     Slice CC when the SMS body carries no mask."""
+
+
+class CardMatch(NamedTuple):
+    """The account and card that a card mask denotes."""
+
+    account_id: int
+    card_id: int
 
 
 def expected_account_type(email_type: str | None) -> str | None:
@@ -182,7 +190,7 @@ async def build_link_context(session: AsyncSession) -> LinkContext:
 
 def _find_card_match(
     ctx: LinkContext, bank_key: str, incoming: str
-) -> tuple[int, int] | None:
+) -> CardMatch | None:
     """Find the card in *bank_key* whose stored mask *incoming* can denote.
 
     Both sides are normalized masks, matched positionally.
@@ -190,7 +198,7 @@ def _find_card_match(
     Logs a warning when several cards match (ambiguous — refuse to guess).
     """
     matches = [
-        (acct_id, card_id)
+        CardMatch(acct_id, card_id)
         for stored, acct_id, card_id in ctx.cards_by_bank.get(bank_key, [])
         if mask_matches(incoming, stored)
     ]

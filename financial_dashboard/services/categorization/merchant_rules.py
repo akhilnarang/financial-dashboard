@@ -8,6 +8,7 @@ get_merchant_rules() — no DB round-trips in the hot path.
 
 import asyncio
 import logging
+from typing import NamedTuple
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,11 +26,18 @@ logger = logging.getLogger(__name__)
 
 # Module-level ordered cache: list of (pattern, category) in match priority
 # order (lower priority number first, then longer pattern first for specificity).
-_cache: list[tuple[str, str]] = []
+_cache: list[MerchantPattern] = []
 # Hold across query and publish, so an older read cannot replace a newer one.
 _reload_lock = asyncio.Lock()
 # Rules match by substring. A shorter pattern matches almost every row.
 MIN_PATTERN_LENGTH = 3
+
+
+class MerchantPattern(NamedTuple):
+    """One cached merchant rule."""
+
+    pattern: str
+    category: str
 
 
 async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
@@ -42,7 +50,7 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
     async_session when None).
     """
 
-    async def _query(s) -> None:
+    async def _query(s: AsyncSession) -> None:
         stmt = (
             select(MerchantRule.pattern, MerchantRule.category)
             .where(MerchantRule.active.is_(True))
@@ -56,7 +64,9 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
         _cache.clear()
         # Defensive: skip blank patterns — an empty substring matches everything.
         _cache.extend(
-            (r.pattern, r.category) for r in rows if (r.pattern or "").strip()
+            MerchantPattern(r.pattern, r.category)
+            for r in rows
+            if (r.pattern or "").strip()
         )
         logger.info("Loaded %d merchant rules", len(_cache))
 
@@ -68,7 +78,7 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
                 await _query(session)
 
 
-def get_merchant_rules() -> tuple[tuple[str, str], ...]:
+def get_merchant_rules() -> tuple[MerchantPattern, ...]:
     """Return cached (pattern, category) tuples in priority order."""
     return tuple(_cache)
 

@@ -15,6 +15,7 @@ import logging
 from decimal import Decimal
 from email.header import decode_header
 from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -59,6 +60,13 @@ KNOWN_BANKS = {
 # ---------------------------------------------------------------------------
 # Helpers (reused from fetcher.py / main.py patterns)
 # ---------------------------------------------------------------------------
+
+
+class EmlResult(NamedTuple):
+    """The parse of one .eml file: an error, or a transaction, or neither."""
+
+    error: str | None
+    transaction: dict | None
 
 
 def _decode_header_value(raw: str | None) -> str:
@@ -122,7 +130,7 @@ def _process_eml(
     bank: str,
     raw_bytes: bytes,
     received_at: datetime.datetime | None = None,
-) -> tuple[str | None, dict | None]:
+) -> EmlResult:
     """Parse a single .eml file. Returns (error, transaction_dict).
 
     ``received_at`` is the email's Date header (aware datetime). Used to
@@ -132,21 +140,21 @@ def _process_eml(
     """
     html = _extract_html_body(raw_bytes)
     if not html:
-        return "No HTML/text body found in email", None
+        return EmlResult("No HTML/text body found in email", None)
 
     try:
         parsed = parse_email(bank, html)
     except (ParseError, UnsupportedEmailTypeError) as e:
-        return str(e), None
+        return EmlResult(str(e), None)
 
     txn = parsed.transaction
     if txn is None:
-        return None, None
+        return EmlResult(None, None)
     if parsed.ledger_role != "primary":
         # A completion, provisional or restatement leg opens no row. This
         # script inserts rows directly, with no matcher to complete an
         # earlier one, so importing such a leg would double-count the event.
-        return None, None
+        return EmlResult(None, None)
     transaction_date = txn.transaction_date
     if transaction_date is None and received_at is not None:
         transaction_date = email_received_at_ist(received_at).date()
@@ -158,23 +166,26 @@ def _process_eml(
         transaction_time = _disambiguate_am_pm(
             transaction_time, transaction_date, received_at
         )
-    return None, {
-        "bank": parsed.bank,
-        "email_type": parsed.email_type,
-        "direction": txn.direction,
-        "amount": Decimal(str(txn.amount.amount)),
-        "currency": txn.amount.currency,
-        "transaction_date": transaction_date,
-        "transaction_time": transaction_time,
-        "counterparty": txn.counterparty,
-        "counterparty_source": parsed.counterparty_source,
-        "card_mask": txn.card_mask,
-        "account_mask": txn.account_mask,
-        "reference_number": txn.reference_number,
-        "channel": txn.channel,
-        "balance": Decimal(str(txn.balance.amount)) if txn.balance else None,
-        "raw_description": txn.raw_description,
-    }
+    return EmlResult(
+        None,
+        {
+            "bank": parsed.bank,
+            "email_type": parsed.email_type,
+            "direction": txn.direction,
+            "amount": Decimal(str(txn.amount.amount)),
+            "currency": txn.amount.currency,
+            "transaction_date": transaction_date,
+            "transaction_time": transaction_time,
+            "counterparty": txn.counterparty,
+            "counterparty_source": parsed.counterparty_source,
+            "card_mask": txn.card_mask,
+            "account_mask": txn.account_mask,
+            "reference_number": txn.reference_number,
+            "channel": txn.channel,
+            "balance": Decimal(str(txn.balance.amount)) if txn.balance else None,
+            "raw_description": txn.raw_description,
+        },
+    )
 
 
 async def populate() -> None:

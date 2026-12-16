@@ -22,7 +22,12 @@ Set this to true to downgrade that fatal refusal to a warning (e.g. for a
 throwaway/dev DB you don't mind re-entering secrets in).
 """
 
+from typing import TYPE_CHECKING
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from cryptography.fernet import Fernet
 
 
 class Settings(BaseSettings):
@@ -72,10 +77,10 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
-_fernet_instance = None
+_fernet_instance: Fernet | None = None
 
 
-def get_fernet():
+def get_fernet() -> Fernet:
     global _fernet_instance
     if _fernet_instance is not None:
         return _fernet_instance

@@ -14,7 +14,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from financial_dashboard.db.models import BalanceSnapshot, StatementUpload
+from financial_dashboard.db.models import (
+    BalanceSnapshot,
+    BankStatementUpload,
+    StatementUpload,
+)
 from financial_dashboard.db.enums import SnapshotCategory, SnapshotKind, SnapshotSource
 
 
@@ -90,7 +94,9 @@ async def upsert_manual_snapshot(
     await session.execute(stmt)
 
 
-async def emit_bank_snapshot(session: AsyncSession, upload) -> bool:
+async def emit_bank_snapshot(
+    session: AsyncSession, upload: BankStatementUpload
+) -> bool:
     from financial_dashboard.services.statements.bank import _parse_amount, _parse_date
 
     if not upload.closing_balance or not upload.statement_period_end:

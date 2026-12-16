@@ -23,7 +23,7 @@ class CasIngestError(ValueError):
     pass
 
 
-def _decimal(value) -> Decimal:
+def _decimal(value: str | float | Decimal) -> Decimal:
     return Decimal(str(value))
 
 

@@ -25,6 +25,8 @@ import datetime
 import random
 from calendar import monthrange
 from decimal import Decimal
+from typing import NamedTuple
+from collections.abc import Callable
 
 from scripts.synth import constants as C
 from scripts.synth.coverage import compute_coverage
@@ -180,6 +182,23 @@ _MERCHANTS = (
     ("BIG BAZAAR", "groceries"),
     ("DMART", "groceries"),
 )
+
+
+class BuiltTransactions(NamedTuple):
+    """The transactions of a scenario and what derives from them."""
+
+    txns: list[SynthTransaction]
+    emails: list[SynthEmail]
+    sms: list[SynthSms]
+    balances: dict[int, Decimal]
+    cc_outstanding: dict[int, Decimal]
+
+
+class SynthHolding(NamedTuple):
+    """One holding of a synthetic depository statement."""
+
+    name: str
+    value: Decimal
 
 
 def build_scenario(
@@ -468,8 +487,8 @@ def _build_cas_uploads(
         depository: str,
         pan: str,
         period_end: datetime.date,
-        holdings,
-        transactions=None,
+        holdings: tuple[SynthHolding, ...],
+        transactions: list[dict] | None = None,
         *,
         portfolio_ok: bool = True,
         portfolio_delta: str = "0.00",
@@ -589,10 +608,10 @@ def _build_cas_uploads(
     ]
 
     nsdl_holdings = (
-        ("Synthetic Equity A", Decimal("125000.00")),
-        ("Synthetic Equity B", Decimal("75000.00")),
+        SynthHolding("Synthetic Equity A", Decimal("125000.00")),
+        SynthHolding("Synthetic Equity B", Decimal("75000.00")),
     )
-    cdsl_holdings = (("Synthetic ETF C", Decimal("50000.00")),)
+    cdsl_holdings = (SynthHolding("Synthetic ETF C", Decimal("50000.00")),)
     period_a = as_of - datetime.timedelta(days=75)
     period_b = as_of - datetime.timedelta(days=15)
 
@@ -635,7 +654,7 @@ def _build_cas_uploads(
     # the deterministic investment-lot count stays at one while the net-worth
     # surface sees an unreconciled portfolio.
     period_c = as_of - datetime.timedelta(days=45)
-    cdsl_holdings_c = (("Synthetic Equity D", Decimal("40000.00")),)
+    cdsl_holdings_c = (SynthHolding("Synthetic Equity D", Decimal("40000.00")),)
     unrecon_mf = [
         {
             "scope": "mf",
@@ -720,7 +739,11 @@ def _build_statement_uploads(
     services over scenario-derived rows (see :mod:`scripts.synth.reconcile`),
     not hand-invented counts.
     """
-    from scripts.synth.reconcile import reconcile_bank_offline, reconcile_cc_offline
+    from scripts.synth.reconcile import (
+        DateWindow,
+        reconcile_bank_offline,
+        reconcile_cc_offline,
+    )
 
     cc_acct = next(a for a in accounts if a.label == "HDFC Millennia CC")
     cc_acct_2 = next(a for a in accounts if a.label == "ICICI Sapphiro CC")
@@ -730,7 +753,7 @@ def _build_statement_uploads(
     period_end_date = as_of - datetime.timedelta(days=20)
     period_end = period_end_date.strftime("%d/%m/%Y")
     period_lo = period_end_date - datetime.timedelta(days=30)
-    window = (period_lo, period_end_date)
+    window = DateWindow(period_lo, period_end_date)
 
     # CC outstanding clamped to a non-negative minimum (the primary card is unpaid).
     cc_due_raw = cc_outstanding.get(cc_acct.pk, Decimal("0.00"))
@@ -1161,13 +1184,7 @@ def _build_transactions(
     as_of: datetime.date,
     accounts: list[SynthAccount],
     cards: list[SynthCard],
-) -> tuple[
-    list[SynthTransaction],
-    list[SynthEmail],
-    list[SynthSms],
-    dict[int, Decimal],
-    dict[int, Decimal],
-]:
+) -> BuiltTransactions:
     """Build the full transaction set plus the emails/SMS that sourced them.
 
     Returns the transactions, emails, SMS, the final per-account running
@@ -1750,7 +1767,7 @@ def _build_transactions(
     # --- Full category-vocabulary coverage (one row per otherwise-missing slug)
     _add_category_coverage(rng, as_of, savings, primary_cc, txns, push, apply_balance)
 
-    return txns, emails, sms, balances, cc_outstanding
+    return BuiltTransactions(txns, emails, sms, balances, cc_outstanding)
 
 
 def _txn(
@@ -1821,9 +1838,9 @@ def _add_edge_cases(
     cards: list[SynthCard],
     savings: list[SynthAccount],
     primary_cc: SynthAccount,
-    push,
-    apply_balance,
-    apply_cc,
+    push: Callable[..., None],
+    apply_balance: Callable[[int, str, Decimal], Decimal],
+    apply_cc: Callable[[int, str, Decimal], None],
 ) -> None:
     # Non-INR transactions in USD, EUR and GBP. The USD row on as_of-250 is
     # dated after the backdated INR row (as_of-400), so it does not become the
@@ -2526,8 +2543,8 @@ def _add_category_coverage(
     savings: list[SynthAccount],
     primary_cc: SynthAccount,
     txns: list[SynthTransaction],
-    push,
-    apply_balance,
+    push: Callable[..., None],
+    apply_balance: Callable[[int, str, Decimal], Decimal],
 ) -> None:
     """Emit one representative transaction for every seed category the monthly
     volume + edge cases did not already produce.

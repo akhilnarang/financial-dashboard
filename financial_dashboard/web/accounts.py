@@ -4,7 +4,7 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Query, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,7 +50,7 @@ async def account_list(
         str | None, Query(description="Filter by active status: true or false")
     ] = None,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
     stmt = select(Account)
     if bank:
         stmt = stmt.where(Account.bank == bank)
@@ -94,7 +94,7 @@ async def account_create(
     type: str = Form(...),
     account_number: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = Account(
         bank=bank.strip(),
         label=label.strip(),
@@ -116,7 +116,7 @@ async def account_edit_form(
     request: FastAPIRequest,
     account_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -156,7 +156,7 @@ async def account_update(
     statement_password: str = Form(""),
     statement_password_hint: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -207,7 +207,7 @@ async def account_update(
 async def account_delete(
     account_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = await session.get(Account, account_id)
     if account:
         await session.execute(
@@ -229,7 +229,7 @@ async def card_add(
     is_primary: str = Form(""),
     is_family: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     account = await session.get(Account, account_id)
     if not account:
         return RedirectResponse(url="/accounts", status_code=303)
@@ -254,7 +254,7 @@ async def card_edit(
     is_primary: str = Form(""),
     is_family: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     card = await session.get(Card, card_id)
     if card and card.account_id == account_id:
         card.label = label.strip() or card.label
@@ -269,7 +269,7 @@ async def card_delete(
     account_id: int,
     card_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     card = await session.get(Card, card_id)
     if card and card.account_id == account_id:
         await session.execute(

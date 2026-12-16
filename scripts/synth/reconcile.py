@@ -22,6 +22,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import NamedTuple, Sequence
 
+from scripts.synth.models import SynthTransaction
+
 
 class _DbTxn(NamedTuple):
     """The minimal attribute surface ``reconcile_*`` reads off a DB row."""
@@ -37,6 +39,13 @@ class _DbTxn(NamedTuple):
     channel: str | None
     balance: Decimal | None
     raw_description: str | None
+
+
+class DateWindow(NamedTuple):
+    """The first and the last date of a statement period."""
+
+    lo: datetime.date
+    hi: datetime.date
 
 
 def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
@@ -64,7 +73,7 @@ def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
     return out
 
 
-def _cc_stmt_row(t, *, idx: int):
+def _cc_stmt_row(t: SynthTransaction, *, idx: int) -> SimpleNamespace:
     """A statement row mimicking the cc-parser's debit transaction object."""
     return SimpleNamespace(
         amount=f"{t.amount:,.2f}",
@@ -75,7 +84,7 @@ def _cc_stmt_row(t, *, idx: int):
     )
 
 
-def _bank_stmt_row(t):
+def _bank_stmt_row(t: SynthTransaction) -> SimpleNamespace:
     """A statement row mimicking the bank-parser's transaction object."""
     return SimpleNamespace(
         transaction_type=t.direction,
@@ -93,7 +102,7 @@ def reconcile_cc_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     period_end: datetime.date,
     include_missing: bool = True,
 ) -> dict | None:
@@ -145,7 +154,7 @@ def reconcile_bank_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     closing_balance: str,
 ) -> dict | None:
     """Run the real :func:`reconcile_bank_statement` over scenario rows.

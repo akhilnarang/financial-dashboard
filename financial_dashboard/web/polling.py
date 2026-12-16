@@ -25,7 +25,7 @@ router = APIRouter()
 async def trigger_poll(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
     logger.info("Manual poll triggered")
     fetch_service = getattr(request.app.state, "fetch_service", None)
     if fetch_service is None:
