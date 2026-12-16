@@ -55,6 +55,7 @@ from financial_dashboard.services.telegram import (
     NotifiedTransaction,
     send_bulk_summary,
     send_disambiguation_prompt,
+    send_duplicate_disambiguation_prompt,
     send_enrichment_notification,
     send_transaction_notification,
 )
@@ -553,6 +554,32 @@ async def parse_email_by_kind(
     )
 
 
+def _duplicate_prompt_payload(
+    email_id: int, txn_data: dict, diff: EnrichmentDiff
+) -> dict:
+    """Build the Telegram prompt payload for an email held as a duplicate.
+
+    Args:
+        email_id: The id of the held email.
+        txn_data: The transaction fields from the parser.
+        diff: The merge result that holds the reason and the candidates.
+
+    Returns:
+        The payload for ``send_duplicate_disambiguation_prompt``.
+    """
+    return {
+        "email_id": email_id,
+        "reason": diff.deferral_reason,
+        "resolution_candidate_ids": list(diff.resolution_candidate_ids),
+        "bank": txn_data["bank"],
+        "direction": txn_data["direction"],
+        "amount": txn_data["amount"],
+        "currency": txn_data.get("currency"),
+        "counterparty": txn_data.get("counterparty"),
+        "transaction_date": txn_data.get("transaction_date"),
+    }
+
+
 async def handle_polled_email(
     *,
     rule: FetchRule,
@@ -633,6 +660,7 @@ async def handle_polled_email(
     pending_enrichment_notifications: list[tuple[int, EnrichmentDiff, dict]] = []
     pending_payment_checks: list[tuple[int, int, Decimal]] = []
     pending_disambiguations: list[dict] = []
+    pending_duplicate_prompts: list[dict] = []
 
     async with async_session() as session:
         async with session.begin():
@@ -755,9 +783,8 @@ async def handle_polled_email(
                                 # couldn't safely resolve. No Transaction row created;
                                 # mark the email `skipped` with the [dup-defer]
                                 # sentinel (machine-matchable) so the review queue can
-                                # tell it apart from the other skip shapes. The user
-                                # clicks Parse to force a real row if it's genuine.
-                                # Handled before any `txn_row` access (it is None here).
+                                # tell it apart from the other skip shapes. A Telegram
+                                # prompt lets the user merge or create a row.
                                 from financial_dashboard.services.txn_merge import (
                                     DUP_DEFER_NOTE,
                                 )
@@ -765,66 +792,108 @@ async def handle_polled_email(
                                 email_row.status = "skipped"
                                 email_row.error = DUP_DEFER_NOTE
                                 stats["skipped"] += 1
-                                return
-                            assert txn_row is not None  # "created" or "enriched"
-                            email_row.status = "parsed"
-                            email_row.error = None
-                            stats["parsed"] += 1
-                            if outcome == "created":
-                                link_transaction(link_context, txn_row)
-                                await session.flush()
-                                # Maskless CC bill-payment: try amount-match against
-                                # open statements; else queue a Telegram prompt.
-                                prompt_payload = await resolve_cc_payment_account(
-                                    session, txn_row
-                                )
-                                if prompt_payload is not None:
-                                    pending_disambiguations.append(prompt_payload)
-                                # Queue statement reconciliation for true CC
-                                # bill-payment credits only. Scoped to `created`:
-                                # an enriched row (second source for an already-
-                                # seen payment) must NOT re-fire — payment_paid_amount
-                                # is cumulative and would double-count.
-                                # The redundant `account_id is not None` check is
-                                # for ty's benefit: should_auto_reconcile_statement
-                                # already guarantees it at runtime, but ty can't
-                                # narrow through helper calls.
-                                if (
-                                    should_auto_reconcile_statement(txn_row)
-                                    and txn_row.account_id is not None
-                                ):
-                                    pending_payment_checks.append(
-                                        (txn_row.id, txn_row.account_id, txn_row.amount)
+                                if should_notify:
+                                    pending_duplicate_prompts.append(
+                                        _duplicate_prompt_payload(
+                                            email_row.id, txn_data, diff
+                                        )
                                     )
-                            elif outcome == "enriched":
-                                # Re-link if the enrichment filled card_mask/account_mask
-                                # and the row is still unlinked.
-                                if txn_row.account_id is None and (
-                                    diff.filled.get("card_mask")
-                                    or diff.filled.get("account_mask")
-                                ):
+                            else:
+                                assert txn_row is not None  # "created" or "enriched"
+                                email_row.status = "parsed"
+                                email_row.error = None
+                                stats["parsed"] += 1
+                                if outcome == "created":
                                     link_transaction(link_context, txn_row)
                                     await session.flush()
-                                # Queue an enrichment notification when this email
-                                # added or overwrote fields on an existing row. The
-                                # bulk dispatcher below drops these when one poll
-                                # produces more than `telegram.bulk_threshold`
-                                # primaries — they'd be lost in the summary anyway.
-                                if should_notify and diff.changed_fields:
-                                    enrich_account = (
+                                    # Maskless CC bill-payment: try amount-match against
+                                    # open statements; else queue a Telegram prompt.
+                                    prompt_payload = await resolve_cc_payment_account(
+                                        session, txn_row
+                                    )
+                                    if prompt_payload is not None:
+                                        pending_disambiguations.append(prompt_payload)
+                                    # Queue statement reconciliation for true CC
+                                    # bill-payment credits only. Scoped to `created`:
+                                    # an enriched row (second source for an already-
+                                    # seen payment) must NOT re-fire — payment_paid_amount
+                                    # is cumulative and would double-count.
+                                    # The redundant `account_id is not None` check is
+                                    # for ty's benefit: should_auto_reconcile_statement
+                                    # already guarantees it at runtime, but ty can't
+                                    # narrow through helper calls.
+                                    if (
+                                        should_auto_reconcile_statement(txn_row)
+                                        and txn_row.account_id is not None
+                                    ):
+                                        pending_payment_checks.append(
+                                            (
+                                                txn_row.id,
+                                                txn_row.account_id,
+                                                txn_row.amount,
+                                            )
+                                        )
+                                elif outcome == "enriched":
+                                    # Re-link if the enrichment filled card_mask/account_mask
+                                    # and the row is still unlinked.
+                                    if txn_row.account_id is None and (
+                                        diff.filled.get("card_mask")
+                                        or diff.filled.get("account_mask")
+                                    ):
+                                        link_transaction(link_context, txn_row)
+                                        await session.flush()
+                                    # Queue an enrichment notification when this email
+                                    # added or overwrote fields on an existing row. The
+                                    # bulk dispatcher below drops these when one poll
+                                    # produces more than `telegram.bulk_threshold`
+                                    # primaries — they'd be lost in the summary anyway.
+                                    if should_notify and diff.changed_fields:
+                                        enrich_account = (
+                                            await session.get(
+                                                Account, txn_row.account_id
+                                            )
+                                            if txn_row.account_id
+                                            else None
+                                        )
+                                        enrich_card = (
+                                            await session.get(Card, txn_row.card_id)
+                                            if txn_row.card_id
+                                            else None
+                                        )
+                                        pending_enrichment_notifications.append(
+                                            (
+                                                txn_row.id,
+                                                diff,
+                                                {
+                                                    "bank": txn_row.bank,
+                                                    "direction": txn_row.direction,
+                                                    "amount": txn_row.amount,
+                                                    "currency": txn_row.currency,
+                                                    "counterparty": txn_row.counterparty,
+                                                    "transaction_date": txn_row.transaction_date,
+                                                    "transaction_time": txn_row.transaction_time,
+                                                    "card_mask": txn_row.card_mask,
+                                                    "account_label": build_account_label(
+                                                        enrich_account, enrich_card
+                                                    ),
+                                                    "channel": txn_row.channel,
+                                                },
+                                            )
+                                        )
+                                if should_notify and outcome == "created":
+                                    account_obj = (
                                         await session.get(Account, txn_row.account_id)
                                         if txn_row.account_id
                                         else None
                                     )
-                                    enrich_card = (
+                                    card_obj = (
                                         await session.get(Card, txn_row.card_id)
                                         if txn_row.card_id
                                         else None
                                     )
-                                    pending_enrichment_notifications.append(
-                                        (
+                                    pending_notifications.append(
+                                        NotifiedTransaction(
                                             txn_row.id,
-                                            diff,
                                             {
                                                 "bank": txn_row.bank,
                                                 "direction": txn_row.direction,
@@ -835,42 +904,12 @@ async def handle_polled_email(
                                                 "transaction_time": txn_row.transaction_time,
                                                 "card_mask": txn_row.card_mask,
                                                 "account_label": build_account_label(
-                                                    enrich_account, enrich_card
+                                                    account_obj, card_obj
                                                 ),
                                                 "channel": txn_row.channel,
                                             },
                                         )
                                     )
-                            if should_notify and outcome == "created":
-                                account_obj = (
-                                    await session.get(Account, txn_row.account_id)
-                                    if txn_row.account_id
-                                    else None
-                                )
-                                card_obj = (
-                                    await session.get(Card, txn_row.card_id)
-                                    if txn_row.card_id
-                                    else None
-                                )
-                                pending_notifications.append(
-                                    NotifiedTransaction(
-                                        txn_row.id,
-                                        {
-                                            "bank": txn_row.bank,
-                                            "direction": txn_row.direction,
-                                            "amount": txn_row.amount,
-                                            "currency": txn_row.currency,
-                                            "counterparty": txn_row.counterparty,
-                                            "transaction_date": txn_row.transaction_date,
-                                            "transaction_time": txn_row.transaction_time,
-                                            "card_mask": txn_row.card_mask,
-                                            "account_label": build_account_label(
-                                                account_obj, card_obj
-                                            ),
-                                            "channel": txn_row.channel,
-                                        },
-                                    )
-                                )
                     elif error:
                         stats["failed"] += 1
                     else:
@@ -885,6 +924,7 @@ async def handle_polled_email(
                 pending_enrichment_notifications.clear()
                 pending_payment_checks.clear()
                 pending_disambiguations.clear()
+                pending_duplicate_prompts.clear()
 
     # The rows are committed. A failed send must not skip the payment checks.
     try:
@@ -962,3 +1002,11 @@ async def handle_polled_email(
                     payload.get("txn_id"),
                     exc,
                 )
+
+    for payload in pending_duplicate_prompts:
+        try:
+            await send_duplicate_disambiguation_prompt(payload, get_telegram_chat_id())
+        except Exception as exc:
+            logger.warning(
+                "Duplicate prompt failed for email %s: %s", payload["email_id"], exc
+            )

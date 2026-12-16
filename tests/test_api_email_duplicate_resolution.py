@@ -979,3 +979,90 @@ async def test_concurrent_different_emails_cannot_claim_same_target(
             assert stored_second.error == DUP_DEFER_NOTE
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_action", ["merge", "create_new"])
+async def test_telegram_taps_resolve_once_through_the_email_services(
+    tmp_path, monkeypatch, first_action
+):
+    """A Merge tap attaches the email to the chosen row. Two rival Create-new
+    taps make exactly one row. A late tap of the other button changes
+    nothing."""
+    from unittest.mock import MagicMock
+
+    from financial_dashboard.services import duplicate_resolution as service
+    from financial_dashboard.services import telegram
+    from financial_dashboard.web import emails as emails_web
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'telegram-taps.sqlite'}",
+        connect_args={"timeout": 5},
+    )
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with maker() as seed_session:
+            email, target = await _seed_deferred(seed_session)
+            email_id, target_id = email.id, target.id
+
+        _patch_current_parse(monkeypatch, _parsed_txn())
+        monkeypatch.setattr(
+            emails_web,
+            "load_or_fetch_raw_email",
+            AsyncMock(return_value=RawEmailResult(RAW_EMAIL, None, "provider")),
+        )
+        monkeypatch.setattr(
+            emails_web,
+            "parse_email_by_kind",
+            # The reparse writes into txn_data, so each call needs a new dict.
+            AsyncMock(
+                side_effect=lambda **_kwargs: EmailDispatchResult(
+                    None, _parsed_txn(reference_number=None), None, None, False
+                )
+            ),
+        )
+        monkeypatch.setattr(service, "should_notify_transactions", lambda: False)
+        monkeypatch.setattr(emails_web, "should_notify_transactions", lambda: False)
+        monkeypatch.setattr(telegram, "async_session", maker)
+        monkeypatch.setattr(telegram, "get_telegram_chat_id", lambda: 12345)
+
+        async def tap(data: str) -> MagicMock:
+            query = MagicMock()
+            query.data = data
+            query.message.chat.id = 12345
+            query.answer = AsyncMock()
+            query.edit_message_text = AsyncMock()
+            await telegram._handle_callback(
+                MagicMock(callback_query=query), MagicMock()
+            )
+            return query
+
+        merge = f"emaildup:v1:m:{email_id}:{target_id}"
+        create = f"emaildup:v1:n:{email_id}"
+        if first_action == "merge":
+            first = await tap(merge)
+            first.edit_message_text.assert_awaited_once_with(
+                f"Email #{email_id} merged into #{target_id}"
+            )
+            late = await tap(create)
+        else:
+            await asyncio.gather(tap(create), tap(create))
+            late = await tap(merge)
+
+        async with maker() as check:
+            rows = list(await check.scalars(select(Transaction)))
+            attached = [row.id for row in rows if row.email_id == email_id]
+            stored_email = await check.get(Email, email_id)
+        assert stored_email.status == "parsed"
+        assert len(attached) == 1
+        if first_action == "merge":
+            assert attached == [target_id] and len(rows) == 1
+        else:
+            assert attached != [target_id] and len(rows) == 2
+        late.edit_message_text.assert_awaited_once_with(
+            f"Already resolved as #{attached[0]}"
+        )
+    finally:
+        await engine.dispose()

@@ -466,6 +466,60 @@ async def test_processing_error_keeps_the_email_as_failed(session_maker, monkeyp
     send.assert_not_awaited()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("should_notify", [True, False])
+async def test_deferred_email_sends_one_duplicate_prompt_after_commit(
+    session_maker, monkeypatch, should_notify
+):
+    """An email held as a possible duplicate opens no row. When notifications
+    are on, one Merge/Create-new prompt goes out after the commit."""
+    rule_id = await _seed_rule(session_maker)
+    sent = []
+
+    async def capture_prompt(payload, chat_id):
+        async with session_maker() as s:
+            held = (await s.execute(select(Email))).scalars().all()[-1]
+            sent.append((payload, held.status))
+
+    monkeypatch.setattr(
+        emails_mod, "send_duplicate_disambiguation_prompt", capture_prompt
+    )
+    monkeypatch.setattr(emails_mod, "send_transaction_notification", AsyncMock())
+    monkeypatch.setattr(emails_mod, "send_disambiguation_prompt", AsyncMock())
+    await _run_handle_polled_email(
+        session_maker,
+        monkeypatch,
+        rule_id=rule_id,
+        txn_data=_txn_data(),
+        msg_id="held-first",
+        should_notify=False,
+    )
+
+    stats = await _run_handle_polled_email(
+        session_maker,
+        monkeypatch,
+        rule_id=rule_id,
+        txn_data=_txn_data(transaction_time=datetime.time(10, 1, 0)),
+        msg_id="held-second",
+        should_notify=should_notify,
+    )
+
+    assert stats["skipped"] == 1
+    async with session_maker() as s:
+        first_txn = (await s.execute(select(Transaction))).scalar_one()
+        held = (
+            await s.execute(select(Email).where(Email.message_id == "held-second"))
+        ).scalar_one()
+    assert held.error.startswith("[dup-defer]")
+    if not should_notify:
+        assert sent == []
+        return
+    [(payload, status_at_send)] = sent
+    assert status_at_send == "skipped"
+    assert payload["email_id"] == held.id
+    assert payload["resolution_candidate_ids"] == [first_txn.id]
+
+
 # ---------------------------------------------------------------------------
 # Reparse with >1 attached transaction → 409 (MultipleResultsFound).
 # ---------------------------------------------------------------------------
