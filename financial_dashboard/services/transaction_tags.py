@@ -3,13 +3,14 @@
 import re
 from typing import NamedTuple, cast
 
-from sqlalchemy import CursorResult, delete, literal, select, update
+from sqlalchemy import CursorResult, delete, func, literal, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.base import instance_state
 
 from financial_dashboard.db import Transaction, TransactionTag
 
+MAX_TAGS_PER_TRANSACTION = 50
 _TAG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _WHITESPACE = re.compile(r"\s+")
 
@@ -74,7 +75,8 @@ def normalize_tag(raw: str) -> str:
 async def _add_tag(session: AsyncSession, txn_ids: set[int], tag: str) -> int:
     """Add ``tag`` to each of ``txn_ids`` that exists and does not carry it.
 
-    One statement reads the transactions and writes the tag rows. Thus a
+    A transaction that already has ``MAX_TAGS_PER_TRANSACTION`` tags gets no
+    new tag. One statement reads the transactions and writes the tag rows. Thus a
     transaction that a concurrent merge or delete removed gets no tag row, and
     a tag that a concurrent save wrote is not written twice.
 
@@ -90,7 +92,13 @@ async def _add_tag(session: AsyncSession, txn_ids: set[int], tag: str) -> int:
         sqlite_insert(TransactionTag)
         .from_select(
             ["transaction_id", "tag"],
-            select(Transaction.id, literal(tag)).where(Transaction.id.in_(txn_ids)),
+            select(Transaction.id, literal(tag)).where(
+                Transaction.id.in_(txn_ids),
+                select(func.count())
+                .where(TransactionTag.transaction_id == Transaction.id)
+                .scalar_subquery()
+                < MAX_TAGS_PER_TRANSACTION,
+            ),
         )
         .on_conflict_do_nothing(index_elements=["transaction_id", "tag"])
     )
@@ -129,20 +137,25 @@ async def set_transaction_tags(
     Returns:
         The result with the sorted tags, or a missing result when no transaction
         has this id.
+
+    Raises:
+        ValueError: A tag is invalid, or there are too many tags.
     """
     desired = sorted({normalize_tag(raw) for raw in raw_tags if raw.strip()})
+    if len(desired) > MAX_TAGS_PER_TRANSACTION:
+        raise ValueError(f"At most {MAX_TAGS_PER_TRANSACTION} tags per transaction")
+    # Delete first, so that the old tags do not use up the tag limit.
+    await session.execute(
+        delete(TransactionTag).where(
+            TransactionTag.transaction_id == txn_id,
+            TransactionTag.tag.not_in(desired),
+        )
+    )
     for tag in desired:
         await _add_tag(session, {txn_id}, tag)
     found = (
         await session.scalar(select(Transaction.id).where(Transaction.id == txn_id))
     ) is not None
-    if found:
-        await session.execute(
-            delete(TransactionTag).where(
-                TransactionTag.transaction_id == txn_id,
-                TransactionTag.tag.not_in(desired),
-            )
-        )
     await session.commit()
     _expire_loaded_tags(session, {txn_id})
     return TagResult(found=found, tags=desired if found else [])
@@ -197,6 +210,9 @@ async def bulk_remove_tag(
 async def move_tags(session: AsyncSession, old_id: int, new_id: int) -> dict[str, int]:
     """Move the tags of ``old_id`` to ``new_id`` and drop the collisions.
 
+    The keeper gets at most ``MAX_TAGS_PER_TRANSACTION`` tags. The move drops
+    the tags of ``old_id`` that do not fit, last in sort order first.
+
     Args:
         session: The open database session.
         old_id: The transaction that goes away.
@@ -221,6 +237,23 @@ async def move_tags(session: AsyncSession, old_id: int, new_id: int) -> dict[str
         )
         if count := cast(CursorResult, dropped).rowcount:
             moved["transaction_tags.dropped"] = count
+    free_slots = max(0, MAX_TAGS_PER_TRANSACTION - len(kept_tags))
+    overflow = (
+        await session.scalars(
+            select(TransactionTag.tag)
+            .where(TransactionTag.transaction_id == old_id)
+            .order_by(TransactionTag.tag)
+            .offset(free_slots)
+        )
+    ).all()
+    if overflow:
+        await session.execute(
+            delete(TransactionTag).where(
+                TransactionTag.transaction_id == old_id,
+                TransactionTag.tag.in_(overflow),
+            )
+        )
+        moved["transaction_tags.over_limit"] = len(overflow)
     result = await session.execute(
         update(TransactionTag)
         .where(TransactionTag.transaction_id == old_id)
