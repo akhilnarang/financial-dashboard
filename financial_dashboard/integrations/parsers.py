@@ -79,6 +79,19 @@ def parse_bank_statement_pdf(
     return parser.parse(raw_data)
 
 
+def cas_pdf_is_encrypted(pdf_path: Path) -> bool:
+    """Tell if a CAS PDF needs a password.
+
+    Args:
+        pdf_path: The path of the PDF.
+
+    Returns:
+        True when the PDF is encrypted.
+    """
+    extractor = import_module("cas_parser.extractor")
+    return bool(extractor.is_pdf_encrypted(pdf_path))
+
+
 def parse_cas_pdf(pdf_path: Path, password: str | None = None) -> CasStatement:
     """Parse a depository consolidated account statement PDF.
 
