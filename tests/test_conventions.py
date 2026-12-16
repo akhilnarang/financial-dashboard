@@ -60,7 +60,7 @@ class Finding(NamedTuple):
 class AllowMarker(NamedTuple):
     rule: str
     path: str
-    lines: range
+    lines: frozenset[int]
     reason: str
 
 
@@ -212,8 +212,8 @@ def _ruff_findings() -> Iterator[Finding]:
         yield Finding(item["code"], path, item["location"]["row"])
 
 
-def _marker_spans(tree: ast.Module) -> dict[int, range]:
-    """Map each line of a signature or a call to the lines of that node.
+def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
+    """Map each line of a signature or a call to the lines that a marker covers.
 
     Args:
         tree: The parsed module.
@@ -221,9 +221,10 @@ def _marker_spans(tree: ast.Module) -> dict[int, range]:
     Returns:
         For a function, the line range from ``def`` to the line before the
         body. For a call, the line range of the call. The formatter can move a
-        comment to any of these lines.
+        comment to any of these lines. A line in more than one node covers
+        the lines of all those nodes.
     """
-    spans: dict[int, range] = {}
+    spans: dict[int, frozenset[int]] = {}
     for node in ast.walk(tree):
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -232,8 +233,9 @@ def _marker_spans(tree: ast.Module) -> dict[int, range]:
                 pass
             case _:
                 continue
-        span = range(node.lineno, end + 1)
-        spans.update(dict.fromkeys(span, span))
+        span = frozenset(range(node.lineno, end + 1))
+        for line in span:
+            spans[line] = spans.get(line, frozenset()) | span
     return spans
 
 
@@ -256,7 +258,7 @@ def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
         line = token.start[0]
         for found in ALLOW_MARKER.finditer(token.string):
             reason = (found.group(2) or "").strip()
-            lines = spans.get(line, range(line, line + 1))
+            lines = spans.get(line, frozenset({line}))
             yield AllowMarker(found.group(1), path, lines, reason)
 
 
@@ -285,7 +287,7 @@ def _apply_allow_markers(
         if marker.rule in RUFF_RULES + AST_RULES and marker.reason and covered:
             allowed |= covered
         else:
-            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, marker.lines[0]))
+            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, min(marker.lines)))
     kept.extend(finding for finding in findings if finding not in allowed)
     return kept
 
@@ -402,6 +404,15 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
     assert (
         _rules_in(
             "x = getattr(\n    v, 'x', None\n)  # convention: allow getattr-default (why)\n"
+        )
+        == []
+    )
+    assert (
+        _rules_in(
+            "def _narrow(\n    value: object = dict(\n        a=1\n    ),"
+            + allowed
+            + "\n) -> str:"
+            + body
         )
         == []
     )
