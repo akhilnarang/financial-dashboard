@@ -399,7 +399,6 @@ async def _merge_pair(
     Raises:
         PairRefused: The duplicate is a payment in a paid card cycle.
     """
-    await session.refresh(keep, ["tags"])
     before = transaction_read(keep)
     data = {name: getattr(dup, name) for name in _COLUMNS}
     original = json.dumps(data, default=str, sort_keys=True)
@@ -497,7 +496,6 @@ async def _merge_pair(
         )
         await session.flush()
 
-    await session.refresh(keep, ["tags"])
     return TransactionMergeReport(
         keep_id=keep.id,
         duplicate_id=data["id"],

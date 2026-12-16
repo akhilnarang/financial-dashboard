@@ -22,7 +22,6 @@ from financial_dashboard.db import (
     TelegramMessageContext,
     TelegramOutboundDelivery,
     Transaction,
-    TransactionTag,
 )
 from financial_dashboard.services.assistant.delivery import make_delivery
 from financial_dashboard.services.reminders import recompute_cc_payment_state
@@ -195,14 +194,6 @@ async def test_batch_merges_each_pair_once(client, session):
         session, alert_ref="555666", statement_ref="UTR000555666", direction="credit"
     )
     # A receivable links a row once, and a payment row pays one receivable.
-    session.add_all(
-        [
-            TransactionTag(transaction_id=alert_id, tag="shared"),
-            TransactionTag(transaction_id=alert_id, tag="work"),
-            TransactionTag(transaction_id=statement_id, tag="shared"),
-            TransactionTag(transaction_id=statement_id, tag="2026-trip"),
-        ]
-    )
     shared, own, paid, paid_twice = (
         Receivable(person=f"Friend {name}", amount=Decimal("100.00")) for name in "ABCD"
     )
@@ -251,13 +242,7 @@ async def test_batch_merges_each_pair_once(client, session):
     assert merges[0]["moved_references"] == seeded | {
         "receivable_links": 1,
         "receivable_links.dropped": 1,
-        "transaction_tags": 1,
-        "transaction_tags.dropped": 1,
     }
-    keep_detail = await client.get(f"/api/transactions/{alert_id}")
-    assert keep_detail.status_code == 200, keep_detail.text
-    assert keep_detail.json()["tags"] == ["2026-trip", "shared", "work"]
-    assert merges[0]["keeper_after"]["tags"] == ["2026-trip", "shared", "work"]
     assert merges[3]["moved_references"] == seeded | {"receivable_links.dropped": 1}
     session.expire_all()
     links = await session.execute(
@@ -778,7 +763,6 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
                     ReceivableLink(transaction_id=rows["phantom"].id, role="payment")
                 ],
             ),
-            TransactionTag(transaction_id=rows["phantom"].id, tag="shared"),
         ]
     )
     real_id, phantom_id = rows["real"].id, rows["phantom"].id
@@ -935,9 +919,7 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     assert response.status_code == 200
     report = response.json()["deletions"][0]
     assert report["transaction"]["counterparty"] == "SYNTHETIC PHANTOM"
-    assert report["transaction"]["tags"] == ["shared"]
     assert report["cleaned_references"] == {
-        "transaction_tags": 1,
         "receivable_links": 1,
         "audit_actions": 1,
         "bank_statement_uploads.reconciliation_data": 1,
@@ -945,7 +927,6 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     session.expire_all()
     remaining = await session.scalars(select(Transaction.id))
     assert sorted(remaining) == sorted(set(ids.values()) - {phantom_id})
-    assert await session.scalar(select(func.count(TransactionTag.id))) == 0
     assert await session.scalar(select(TelegramMessageContext.transaction_id)) is None
     assert await session.scalar(select(func.count(ReceivableLink.id))) == 0
     assert await session.scalar(select(Receivable.status)) == "open"

@@ -22,7 +22,6 @@ from financial_dashboard.services.categorization.decision_lifecycle import (
 )
 from financial_dashboard.services.receivables import move_receivable_links
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
-from financial_dashboard.services.transaction_tags import move_tags
 
 _REFERRING_MODELS = (
     SmsMessage,
@@ -82,7 +81,6 @@ async def move_references(
     moved = {}
     await supersede_active_decisions(session, old_id)
     await move_transaction_references(session, old_id, new_id)
-    moved.update(await move_tags(session, old_id, new_id))
     moved.update(await move_receivable_links(session, old_id, new_id))
     for model in _REFERRING_MODELS:
         if new_id is None and model is CategoryReviewDecision:
