@@ -2,11 +2,12 @@ import datetime
 import html
 import re
 from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import null, select
 
-from financial_dashboard.db.models import Card, Transaction
+from financial_dashboard.db.models import Card, Transaction, TransactionTag
 from tests.conftest import MISSING_ACCOUNT_ID, ensure_account
 
 pytestmark = pytest.mark.anyio
@@ -134,6 +135,118 @@ async def test_non_inr_zero_lists_inr_and_null_currency_rows(client, session):
     # An omitted non_inr is no filter: USD and NULL dining rows both list.
     r = await client.get("/transactions?category=dining")
     assert _count_rows(r.text) == 2
+
+
+async def test_currency_filter_selects_rows_and_preserves_links(client, session):
+    await _seed(session)
+    await _seed_null_currency(session)
+    session.add(
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("4"),
+            category="dining",
+            currency="EUR",
+            transaction_date=DATED,
+        )
+    )
+    await session.flush()
+
+    usd = await client.get("/transactions?currency=USD")
+    assert usd.status_code == 200
+    assert _count_rows(usd.text) == 1
+    assert "3.00" in _transaction_rows_html(usd.text)
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', usd.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', usd.text)
+    assert preset_link is not None
+    for link in (sort_link, preset_link.group(1)):
+        assert parse_qs(urlsplit(link).query).get("currency") == ["USD"]
+
+    inr = await client.get("/transactions?currency=inr")
+    inr_rows = _transaction_rows_html(inr.text)
+    assert _count_rows(inr.text) == 6
+    assert "11.00" in inr_rows
+    assert "3.00" not in inr_rows
+    assert "4.00" not in inr_rows
+
+    eur = await client.get("/transactions?currency=EUR")
+    eur_rows = _transaction_rows_html(eur.text)
+    assert _count_rows(eur.text) == 1
+    assert "4.00" in eur_rows
+    assert "3.00" not in eur_rows
+    assert "11.00" not in eur_rows
+
+
+async def test_tag_filter_selects_tagged_rows(client, session):
+    transactions = [
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("21"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("22"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("23"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+    ]
+    session.add_all(transactions)
+    await session.flush()
+    first, second, third = transactions
+    session.add_all(
+        [
+            TransactionTag(transaction_id=first.id, tag="2026-trip"),
+            TransactionTag(transaction_id=first.id, tag="reimbursable"),
+            TransactionTag(transaction_id=second.id, tag="2026-trip"),
+            TransactionTag(transaction_id=third.id, tag="work"),
+        ]
+    )
+    await session.commit()
+
+    page = await client.get("/transactions?tag=2026-trip")
+    assert page.status_code == 200
+    assert _count_rows(page.text) == 2
+    rows = _transaction_rows_html(page.text)
+    assert "21.00" in rows
+    assert "22.00" in rows
+    assert "23.00" not in rows
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
+    assert preset_link is not None
+    for link in (sort_link, preset_link.group(1)):
+        assert parse_qs(urlsplit(link).query).get("tag") == ["2026-trip"]
+
+    upper = await client.get("/transactions?tag=2026-TRIP")
+    assert upper.status_code == 200
+    assert _count_rows(upper.text) == 2
+
+    hashed = await client.get("/transactions?tag=%232026-trip")
+    assert hashed.status_code == 200
+    assert _count_rows(hashed.text) == 2
+
+    detail = await client.get(f"/transactions/{first.id}/detail")
+    assert detail.status_code == 200
+    assert "2026-trip, reimbursable" in detail.text
 
 
 async def test_provisional_lists_only_unconfirmed_screenshot_rows(client, session):
@@ -417,3 +530,58 @@ async def test_listed_accounts_and_cards_select_their_rows(client, session):
     assert "SAMPLE GROCER" in _transaction_rows_html(card_and_other_account.text)
     assert _count_rows(by_text.text) == 1
     assert "SAMPLE FOODS" in _transaction_rows_html(by_text.text)
+
+
+async def test_counterparty_search_filters_literally_and_preserves_links(
+    client, session
+):
+    account_id = await ensure_account(session, 701, "bank_account")
+    for _ in range(49):
+        await _add(
+            session,
+            amount="18",
+            account_id=account_id,
+            counterparty="Sample filler",
+        )
+    await _add(
+        session,
+        amount="11",
+        account_id=account_id,
+        counterparty="SampleTravelTechU",
+    )
+    await _add(session, amount="12", account_id=account_id, counterparty="SAMPLETravel")
+    await _add(session, amount="13", account_id=account_id, counterparty="OTHER SHOP")
+    await _add(session, amount="14", account_id=account_id, counterparty="100% CAFE")
+    await _add(session, amount="15", account_id=account_id, counterparty="1000 CAFE")
+    await _add(session, amount="16", account_id=account_id, counterparty="A_B")
+    await _add(session, amount="17", account_id=account_id, counterparty="AxB")
+
+    page = await client.get("/transactions?counterparty_search=sample")
+    assert page.status_code == 200
+    assert _count_rows(page.text) == 50
+    paged = await client.get("/transactions?counterparty_search=SampleTravelTechU")
+    assert _count_rows(paged.text) == 1
+    assert "SampleTravelTechU" in _transaction_rows_html(paged.text)
+    assert "OTHER SHOP" not in _transaction_rows_html(page.text)
+
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    page_link = next(h for h in hrefs if "page=2" in h)
+    for link in (page_link, sort_link):
+        assert parse_qs(urlsplit(link).query).get("counterparty_search") == ["sample"]
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
+    assert preset_link is not None
+    assert parse_qs(urlsplit(html.unescape(preset_link.group(1))).query).get(
+        "counterparty_search"
+    ) == ["sample"]
+
+    percent = await client.get("/transactions?counterparty_search=%25")
+    assert _count_rows(percent.text) == 1
+    assert "100% CAFE" in _transaction_rows_html(percent.text)
+    underscore = await client.get("/transactions?counterparty_search=_")
+    assert _count_rows(underscore.text) == 1
+    assert "A_B" in _transaction_rows_html(underscore.text)
+
+    exact = await client.get("/transactions?counterparty=SampleTravelTechU")
+    assert _count_rows(exact.text) == 1
+    assert "SampleTravelTechU" in _transaction_rows_html(exact.text)

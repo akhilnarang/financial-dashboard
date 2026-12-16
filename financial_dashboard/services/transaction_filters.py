@@ -27,6 +27,7 @@ from financial_dashboard.services.cashflow.report import (
 from financial_dashboard.services.cashflow.scope import Scope, scope_predicate
 from financial_dashboard.services.transaction_reads import (
     build_transaction_filter_clauses,
+    normalized_currency,
 )
 
 SortKey = Literal["amount", "bank", "category", "counterparty", "date"]
@@ -76,11 +77,14 @@ class TransactionFilters(BaseModel):
         card_ids: Rows with any of these cards. A listed card narrows its own
             listed account to that card.
         direction: ``debit`` or ``credit``.
+        currency: The currency code.
         date_from: The first date.
         date_to: The last date.
         category: The category slug.
         counterparty: The exact counterparty. A blank text selects the rows
             with no counterparty.
+        counterparty_search: A case-insensitive literal substring of the
+            counterparty.
         card_holder: The cardholder that the card statement names.
         uncategorized: Only rows outside the known category buckets.
         category_null: Only rows with no category.
@@ -96,6 +100,7 @@ class TransactionFilters(BaseModel):
         source: The exact row source.
         review_status: The category review status.
         reference: A payment reference.
+        tag: The tag that a row carries.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -104,10 +109,12 @@ class TransactionFilters(BaseModel):
     account_ids: tuple[int, ...] = ()
     card_ids: tuple[int, ...] = ()
     direction: str | None = None
+    currency: str | None = None
     date_from: datetime.date | None = None
     date_to: datetime.date | None = None
     category: str | None = None
     counterparty: str | None = None
+    counterparty_search: str | None = None
     card_holder: str | None = None
     uncategorized: bool = False
     category_null: bool = False
@@ -122,6 +129,7 @@ class TransactionFilters(BaseModel):
     source: str | None = None
     review_status: str | None = None
     reference: str | None = None
+    tag: str | None = None
 
     def clauses(self) -> list[ColumnElement[bool]]:
         """Return the SQL clauses that select the filtered rows.
@@ -129,19 +137,34 @@ class TransactionFilters(BaseModel):
         Returns:
             Clauses to AND together on ``Transaction``.
         """
-        clauses = build_transaction_filter_clauses(
-            bank=self.bank,
-            direction=self.direction,
-            date_from=self.date_from,
-            date_to=self.date_to,
-            category=self.category,
-            amount=self.amount,
-            source=self.source,
-            review_status=self.review_status,
-            reference=self.reference,
-            search=self.q,
-            excluded=self.excluded,
-        )
+        return [
+            *build_transaction_filter_clauses(
+                bank=self.bank,
+                direction=self.direction,
+                currency=self.currency,
+                date_from=self.date_from,
+                date_to=self.date_to,
+                category=self.category,
+                amount=self.amount,
+                source=self.source,
+                review_status=self.review_status,
+                reference=self.reference,
+                tag=self.tag,
+                search=self.q,
+                counterparty_search=self.counterparty_search,
+                excluded=self.excluded,
+            ),
+            *self._identity_clauses(),
+            *self._state_clauses(),
+        ]
+
+    def _identity_clauses(self) -> list[ColumnElement[bool]]:
+        """Return clauses for the accounts, cards, counterparty and flags.
+
+        Returns:
+            Clauses for the web-only identity and category filters.
+        """
+        clauses: list[ColumnElement[bool]] = []
         if self.account_ids or self.card_ids:
             clauses.append(self._account_or_card())
         if self.counterparty is not None:
@@ -164,6 +187,15 @@ class TransactionFilters(BaseModel):
             clauses.append(
                 Transaction.category.in_(tuple(internal_slugs_for_scope(self.scope)))
             )
+        return clauses
+
+    def _state_clauses(self) -> list[ColumnElement[bool]]:
+        """Return clauses for the currency, date and scope filters.
+
+        Returns:
+            Clauses for the remaining boolean, date and scope flags.
+        """
+        clauses: list[ColumnElement[bool]] = []
         if self.non_inr is True:
             clauses.append(NON_INR)
         elif self.non_inr is False:
@@ -212,10 +244,12 @@ class TransactionFilters(BaseModel):
             *(("account_id", str(value)) for value in self.account_ids),
             *(("card_id", str(value)) for value in self.card_ids),
             ("direction", self.direction),
+            ("currency", self.currency),
             ("date_from", self.date_from.isoformat() if self.date_from else None),
             ("date_to", self.date_to.isoformat() if self.date_to else None),
             ("category", self.category),
             ("counterparty", self.counterparty),
+            ("counterparty_search", self.counterparty_search),
             ("card_holder", self.card_holder),
             ("uncategorized", _flag(self.uncategorized)),
             ("category_null", _flag(self.category_null)),
@@ -230,6 +264,7 @@ class TransactionFilters(BaseModel):
             ("source", self.source),
             ("review_status", self.review_status),
             ("reference", self.reference),
+            ("tag", self.tag),
         ]
         return [
             (key, value)
@@ -307,12 +342,7 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
     """
     filtered = stmt.subquery()
     live = filtered.c.voided.is_not(True)
-    is_inr = (
-        func.coalesce(
-            func.nullif(func.upper(func.trim(filtered.c.currency)), ""), "INR"
-        )
-        == "INR"
-    ) & live
+    is_inr = (normalized_currency(filtered.c.currency) == "INR") & live
     row = (
         await session.execute(
             select(

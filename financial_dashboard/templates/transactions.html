@@ -84,6 +84,82 @@
     .table.transactions-table {
         overflow-x: auto;
     }
+    .transactions-table th.col-select,
+    .transactions-table td.col-select {
+        width: 2.4rem;
+        min-width: 2.4rem;
+        padding-left: 0.5rem;
+        padding-right: 0.25rem;
+        text-align: center;
+    }
+    .transactions-table .col-select input[type="checkbox"] {
+        cursor: pointer;
+        vertical-align: middle;
+    }
+    .transactions-table tr.is-selected {
+        background: color-mix(in srgb, var(--clr-credit) 10%, transparent);
+    }
+    .selected-totals-head {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin-bottom: 0.45rem;
+    }
+    .selected-totals-head .text-sm {
+        flex: 1;
+    }
+    .selected-totals-clear {
+        padding: 0.2rem 0.6rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        color: inherit;
+        background: var(--surface-muted);
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .selected-bulk-tags {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 0.6rem;
+    }
+    .selected-bulk-tags input[type="text"] {
+        flex: 1 1 10rem;
+        min-width: 0;
+        padding: 0.25rem 0.5rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        background: var(--surface-muted);
+        color: inherit;
+        font-size: 0.78rem;
+    }
+    .selected-bulk-tags button {
+        padding: 0.25rem 0.6rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        color: inherit;
+        background: var(--surface-muted);
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .tag-pill {
+        display: inline-block;
+        padding: 0.05rem 0.45rem;
+        border: 1px solid var(--border-light);
+        border-radius: 999px;
+        background: var(--surface-muted);
+        color: inherit;
+        text-decoration: none;
+        font-size: 0.72rem;
+        line-height: 1.5;
+    }
+    .tag-pill:hover {
+        border-color: var(--clr-credit);
+        color: var(--clr-credit);
+    }
     @media (max-width: 700px) {
         .transactions-filter {
             grid-template-columns: 1fr;
@@ -136,11 +212,33 @@
         </select>
     </label>
     <label data-field>
+        Currency
+        <select name="currency" id="currency-filter">
+            <option value="">All Currencies</option>
+            {% for code in currencies %}
+            <option value="{{ code }}" {% if filters.currency == code %}selected{% endif %}>{{ code }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label data-field>
         Category
         <select name="category" id="category-filter">
             <option value="">All Categories</option>
             {% for slug, label in category_labels.items() %}
             <option value="{{ slug }}" {% if filters.category == slug %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label data-field>
+        Counterparty
+        <input type="text" name="counterparty_search" id="counterparty-search" value="{{ filters.counterparty_search or '' }}" placeholder="Search counterparty..." autocomplete="off">
+    </label>
+    <label data-field>
+        Tag
+        <select name="tag" id="tag-filter">
+            <option value="">All Tags</option>
+            {% for tag_name in all_tags %}
+            <option value="{{ tag_name }}" {% if filters.tag == tag_name %}selected{% endif %}>#{{ tag_name }}</option>
             {% endfor %}
         </select>
     </label>
@@ -162,7 +260,7 @@
         <input type="hidden" name="date_to" id="date-to-iso" value="{{ filters.date_to or '' }}">
         <input type="text" id="date-to-display" value="{{ date_to_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
-    {% if filters.bank or filters.direction or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.uncategorized or filters.provisional %}
+    {% if filters.bank or filters.direction or filters.currency or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional or filters.tag %}
     <a
         href="/transactions"
         aria-label="Clear filters"
@@ -185,15 +283,37 @@
         <div class="text-sm text-muted" style="margin-bottom: 0.45rem;">Filtered totals</div>
         <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
             <dt>Credits</dt>
-            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">+₹{{ "{:,.2f}".format(summary.credits) }}</dd>
+            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">+{{ summary.credits|inr_exact }}</dd>
             <dt>Debits</dt>
-            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">&minus;₹{{ "{:,.2f}".format(summary.debits) }}</dd>
+            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">&minus;{{ summary.debits|inr_exact }}</dd>
             <dt>Net</dt>
-            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{% if summary.net < 0 %}&minus;{% else %}+{% endif %}₹{{ "{:,.2f}".format(summary.net|abs) }}</dd>
+            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{% if summary.net < 0 %}&minus;{% else %}+{% endif %}{{ summary.net|abs|inr_exact }}</dd>
         </dl>
         {% if summary.foreign_count %}
         <p class="text-sm text-muted" data-total="foreign" style="margin: 0.45rem 0 0;">{{ summary.foreign_count }} foreign-currency {{ "row" if summary.foreign_count == 1 else "rows" }} not counted.</p>
         {% endif %}
+    </article>
+    <article class="card" id="selected-totals-card" hidden style="margin: 0; padding: 0.85rem 1rem;">
+        <div class="selected-totals-head">
+            <span class="text-sm text-muted">Selected on this page (<span data-selected-total="count">0</span>)</span>
+            <button type="button" id="clear-selection-btn" class="selected-totals-clear">Clear</button>
+        </div>
+        <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
+            <dt>Credits</dt>
+            <dd class="amt amt-credit" data-selected-total="credits" style="margin: 0; text-align: right;">+₹0.00</dd>
+            <dt>Debits</dt>
+            <dd class="amt amt-debit" data-selected-total="debits" style="margin: 0; text-align: right;">&minus;₹0.00</dd>
+            <dt>Net</dt>
+            <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">+₹0.00</dd>
+        </dl>
+        <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
+        <div class="selected-bulk-tags">
+            <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="64" autocomplete="off">
+            <datalist id="known-tags-list">{% for tag_name in all_tags %}<option value="{{ tag_name }}"></option>{% endfor %}</datalist>
+            <button type="button" id="bulk-tag-add-btn">Add tag</button>
+            <button type="button" id="bulk-tag-remove-btn" class="secondary">Remove</button>
+        </div>
+        <small id="bulk-tag-error" class="amt-debit" hidden></small>
     </article>
 </section>
 
@@ -204,6 +324,7 @@
         <table>
             <thead>
                 <tr>
+                    <th class="col-select"><input type="checkbox" id="select-all-transactions" aria-label="Select all transactions on this page"></th>
                     <th>{{ sort_link('date', 'Date') }}</th>
                     <th>{{ sort_link('bank', 'Bank') }}</th>
                     <th>Direction</th>
@@ -218,6 +339,9 @@
             <tbody>
                 {% for txn in transactions %}
                 <tr onclick="openDetailModal('/transactions/{{ txn.id }}/detail')" style="cursor: pointer;">
+                    <td class="col-select" onclick="event.stopPropagation();">
+                        <input type="checkbox" class="txn-select" aria-label="Select transaction {{ txn.id }}" data-txn-id="{{ txn.id }}" data-direction="{{ txn.direction }}" data-amount="{{ txn.amount }}" data-currency="{{ txn.currency or 'INR' }}" data-voided="{{ '1' if txn.voided else '0' }}">
+                    </td>
                     <td class="text-sm">{{ txn.transaction_date.strftime("%d %b %Y") if txn.transaction_date else "&mdash;"|safe }}</td>
                     <td><span class="badge">{{ txn.bank }}</span></td>
                     <td>
@@ -239,7 +363,11 @@
                         <span class="badge">{{ category_labels.get(txn.category, txn.category.replace('_', ' ')|title) }}</span>
                         {% endif %}
                     </td>
-                    <td class="text-sm">{{ txn.note or "" }}{% if txn.attachment_path %}<span class="badge" title="Receipt attached" style="margin-left: 0.3rem;">Receipt</span>{% endif %}</td>
+                    <td class="text-sm">{{ txn.note or "" }}{% if txn.attachment_path %}<span class="badge" title="Receipt attached" style="margin-left: 0.3rem;">Receipt</span>{% endif %}
+                        {% for t in txn.tags %}
+                        <a href="/transactions?tag={{ t.tag | urlencode }}" class="tag-pill" onclick="event.stopPropagation();">#{{ t.tag }}</a>
+                        {% endfor %}
+                    </td>
                     <td class="text-sm text-muted">{% if txn.card %}<a href="/accounts/{{ txn.card.account_id }}/edit" onclick="event.stopPropagation();">{% if txn.account %}{{ txn.account.label }} - {% endif %}{{ txn.card.label or txn.card.card_mask }}{% if txn.card.label and not txn.card.is_primary %} (addon){% endif %}</a>{% elif txn.account %}<a href="/accounts/{{ txn.account.id }}/edit" onclick="event.stopPropagation();">{{ txn.account.label }}</a>{% else %}{{ txn.card_mask or txn.account_mask or "&mdash;"|safe }}{% endif %}{% if txn.card_holder %} · <a href="/transactions?card_holder={{ txn.card_holder|urlencode }}" onclick="event.stopPropagation();">{{ txn.card_holder }}</a>{% endif %}</td>
                     <td class="text-sm text-muted" style="font-family: var(--font-mono);">{{ txn.reference_number or "&mdash;"|safe }}</td>
                 </tr>
@@ -417,6 +545,16 @@
             display.addEventListener("input", () => display.setCustomValidity(""));
             display.addEventListener("change", requestFilterSubmit);
         }
+        const counterpartySearch = document.getElementById("counterparty-search");
+        if (counterpartySearch) {
+            counterpartySearch.addEventListener("change", requestFilterSubmit);
+            counterpartySearch.addEventListener("keydown", (event) => {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    requestFilterSubmit();
+                }
+            });
+        }
         transactionsFilterForm.addEventListener("submit", (event) => {
             if (!syncDisplayDates()) {
                 event.preventDefault();
@@ -444,5 +582,179 @@
             }
         });
     }
+
+    const txnCheckboxes = Array.from(document.querySelectorAll(".txn-select"));
+    const selectAllTransactions = document.getElementById("select-all-transactions");
+    const selectedTotalsCard = document.getElementById("selected-totals-card");
+    const clearSelectionButton = document.getElementById("clear-selection-btn");
+    const inrFormatter = new Intl.NumberFormat("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+    let lastCheckedIndex = null;
+
+    function selectedTotalElement(key) {
+        return document.querySelector(`[data-selected-total="${key}"]`);
+    }
+
+    function setSelectedAmount(key, paise) {
+        const element = selectedTotalElement(key);
+        const magnitude = "₹" + inrFormatter.format(Math.abs(paise) / 100);
+        if (key === "credits") {
+            element.textContent = "+" + magnitude;
+        } else if (key === "debits") {
+            element.textContent = "−" + magnitude;
+        } else if (paise < 0) {
+            element.textContent = "−" + magnitude;
+        } else {
+            element.textContent = "+" + magnitude;
+        }
+        if (key === "net") {
+            element.classList.toggle("amt-debit", paise < 0);
+            element.classList.toggle("amt-credit", paise >= 0);
+        }
+    }
+
+    function updateSelectedTotals() {
+        let selectedCount = 0;
+        let credits = 0;
+        let debits = 0;
+        let foreignCount = 0;
+        for (const checkbox of txnCheckboxes) {
+            checkbox.closest("tr").classList.toggle("is-selected", checkbox.checked);
+            if (!checkbox.checked) continue;
+            selectedCount += 1;
+            if (checkbox.dataset.voided === "1") continue;
+            const currency = (checkbox.dataset.currency || "INR").trim().toUpperCase();
+            if (currency && currency !== "INR") {
+                if (checkbox.dataset.direction === "credit" || checkbox.dataset.direction === "debit") {
+                    foreignCount += 1;
+                }
+                continue;
+            }
+            const paise = Math.round(Number(checkbox.dataset.amount) * 100);
+            if (checkbox.dataset.direction === "credit") credits += paise;
+            else if (checkbox.dataset.direction === "debit") debits += paise;
+        }
+        if (selectedTotalsCard) {
+            selectedTotalsCard.hidden = selectedCount === 0;
+            selectedTotalElement("count").textContent = String(selectedCount);
+            setSelectedAmount("credits", credits);
+            setSelectedAmount("debits", debits);
+            setSelectedAmount("net", credits - debits);
+            const foreignNote = selectedTotalElement("foreign");
+            foreignNote.style.display = foreignCount ? "" : "none";
+            foreignNote.textContent = `${foreignCount} foreign-currency ${foreignCount === 1 ? "row" : "rows"} not counted.`;
+        }
+        if (selectAllTransactions) {
+            const checkedCount = txnCheckboxes.filter((checkbox) => checkbox.checked).length;
+            selectAllTransactions.disabled = txnCheckboxes.length === 0;
+            selectAllTransactions.checked = txnCheckboxes.length > 0 && checkedCount === txnCheckboxes.length;
+            selectAllTransactions.indeterminate = checkedCount > 0 && checkedCount < txnCheckboxes.length;
+        }
+    }
+
+    txnCheckboxes.forEach((checkbox, index) => {
+        checkbox.addEventListener("click", (event) => {
+            if (event.shiftKey && lastCheckedIndex !== null) {
+                const [start, end] = [lastCheckedIndex, index].sort((a, b) => a - b);
+                for (let i = start; i <= end; i += 1) {
+                    txnCheckboxes[i].checked = checkbox.checked;
+                }
+            }
+            lastCheckedIndex = index;
+            updateSelectedTotals();
+        });
+    });
+
+    if (selectAllTransactions) {
+        selectAllTransactions.addEventListener("change", () => {
+            for (const checkbox of txnCheckboxes) {
+                checkbox.checked = selectAllTransactions.checked;
+            }
+            updateSelectedTotals();
+        });
+    }
+
+    if (clearSelectionButton && selectedTotalsCard) {
+        clearSelectionButton.addEventListener("click", () => {
+            for (const checkbox of txnCheckboxes) {
+                checkbox.checked = false;
+            }
+            lastCheckedIndex = null;
+            updateSelectedTotals();
+        });
+    }
+
+    const bulkTagInput = document.getElementById("bulk-tag-input");
+    const bulkTagAddButton = document.getElementById("bulk-tag-add-btn");
+    const bulkTagRemoveButton = document.getElementById("bulk-tag-remove-btn");
+    const bulkTagError = document.getElementById("bulk-tag-error");
+
+    async function submitBulkTag(action) {
+        const selectedIds = txnCheckboxes
+            .filter((checkbox) => checkbox.checked)
+            .map((checkbox) => Number(checkbox.dataset.txnId));
+        const rawTag = (bulkTagInput ? bulkTagInput.value.trim() : "");
+        if (!rawTag) {
+            if (bulkTagError) {
+                bulkTagError.textContent = "Enter a tag";
+                bulkTagError.hidden = false;
+            }
+            return;
+        }
+        if (selectedIds.length === 0) return;
+        bulkTagAddButton.disabled = true;
+        bulkTagRemoveButton.disabled = true;
+        if (bulkTagError) {
+            bulkTagError.hidden = true;
+            bulkTagError.textContent = "";
+        }
+        try {
+            const response = await fetch(`/api/transactions/tags/bulk-${action}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ids: selectedIds, tag: rawTag }),
+            });
+            if (response.ok) {
+                window.location.reload();
+                return;
+            }
+            let detail = "Could not update tag";
+            try {
+                const payload = await response.json();
+                if (payload && typeof payload.detail === "string") {
+                    detail = payload.detail;
+                }
+            } catch (error) {
+                detail = "Could not update tag";
+            }
+            if (bulkTagError) {
+                bulkTagError.textContent = detail;
+                bulkTagError.hidden = false;
+            }
+        } catch (error) {
+            if (bulkTagError) {
+                bulkTagError.textContent = "Could not update tag";
+                bulkTagError.hidden = false;
+            }
+        } finally {
+            bulkTagAddButton.disabled = false;
+            bulkTagRemoveButton.disabled = false;
+        }
+    }
+
+    if (bulkTagInput && bulkTagAddButton && bulkTagRemoveButton) {
+        bulkTagAddButton.addEventListener("click", () => submitBulkTag("add"));
+        bulkTagRemoveButton.addEventListener("click", () => submitBulkTag("remove"));
+        bulkTagInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submitBulkTag("add");
+            }
+        });
+    }
+
+    updateSelectedTotals();
 </script>
 {% endblock %}
