@@ -64,8 +64,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-NON_TRANSACTION_EMAIL_TYPES = frozenset({"icici_cc_usage_control_notice"})
-
 
 class ProcessedEmailParse(NamedTuple):
     error: str | None
@@ -444,12 +442,7 @@ async def parse_email_by_kind(
     raw_error, txn_data, password_hint, parsed_email = _process_email_full(
         bank, raw_bytes
     )
-    recognized_non_transaction = bool(
-        parsed_email is not None
-        and parsed_email.email_type in NON_TRANSACTION_EMAIL_TYPES
-        and parsed_email.transaction is None
-        and parsed_email.statement is None
-    )
+    recognized_non_transaction = parsed_email is not None and parsed_email.notice
 
     # Compute routing booleans once.
     is_statement_rule = email_kind in _STATEMENT_KINDS
