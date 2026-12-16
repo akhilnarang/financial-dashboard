@@ -220,12 +220,13 @@ def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
 
     Returns:
         For a line in a function signature, the lines from ``def`` to the line
-        before the body. For a line in a wrapped call, the lines of the
-        smallest wrapped call that holds it. A line in both covers the lines
-        of both. The formatter can move a comment to any of these lines.
+        before the body. For a line in a wrapped call, the line itself and the
+        first line of the smallest wrapped call that holds it, where the
+        checker reports a call. A line in both gets the lines of both. The
+        formatter can move a comment to any of these lines.
     """
     signatures: dict[int, frozenset[int]] = {}
-    calls: dict[int, frozenset[int]] = {}
+    calls: dict[int, tuple[int, int]] = {}
     for node in ast.walk(tree):
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -233,12 +234,14 @@ def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
                 span = frozenset(range(node.lineno, end + 1))
                 signatures.update(dict.fromkeys(span, span))
             case ast.Call(end_lineno=int(end)) if end > node.lineno:
-                span = frozenset(range(node.lineno, end + 1))
-                for line in span:
-                    if len(calls.get(line, span)) >= len(span):
-                        calls[line] = span
+                for line in range(node.lineno, end + 1):
+                    if line not in calls or calls[line][1] - calls[line][0] >= (
+                        end - node.lineno
+                    ):
+                        calls[line] = (node.lineno, end)
     return {
-        line: signatures.get(line, frozenset()) | calls.get(line, frozenset())
+        line: signatures.get(line, frozenset())
+        | frozenset({line, calls.get(line, (line,))[0]})
         for line in signatures.keys() | calls.keys()
     }
 
@@ -411,7 +414,11 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
         )
         == []
     )
-    # A marker in one wrapped call does not cover the next call.
+    # A marker in one wrapped call does not cover a nested or a next call.
+    assert _rules_in(
+        "x = getattr(\n    getattr(v, 'a', None),\n    'b',\n    None,\n)"
+        "  # convention: allow getattr-default (why)\n"
+    ) == ["getattr-default"]
     assert _rules_in(
         "x = f(\n    getattr(\n        v, 'x', None\n    ),  # convention: allow"
         " getattr-default (why)\n    getattr(\n        v, 'y', None\n    ),\n)\n"
