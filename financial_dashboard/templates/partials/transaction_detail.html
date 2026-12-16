@@ -224,27 +224,32 @@
         let dirty = false;
         let lastNormalized = null;
         // Run one save at a time, so an old request cannot overwrite a newer list.
+        // Each save sends the list as it was when the save was queued.
         let saving = Promise.resolve();
+        let queued = 0;
         function queueSave() {
-            saving = saving.then(save);
+            const seq = ++queued;
+            const value = input.value;
+            dirty = false;
+            saving = saving.then(() => save(value, seq));
         }
 
-        async function save() {
-            dirty = false;
+        async function save(value, seq) {
             status.textContent = 'Saving...';
             try {
                 const resp = await fetch(`/api/transactions/${txnId}/tags`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        tags: input.value.split(',').map((s) => s.trim()).filter(Boolean),
+                        tags: value.split(',').map((s) => s.trim()).filter(Boolean),
                     }),
                 });
                 const data = await resp.json().catch(() => null);
                 if (resp.ok) {
-                    if (data && Array.isArray(data.tags)) {
+                    // Do not replace an edit that is newer than this save.
+                    if (seq === queued && data && Array.isArray(data.tags)) {
                         lastNormalized = data.tags.join(', ');
-                        if (document.activeElement !== input) {
+                        if (!dirty && document.activeElement !== input) {
                             input.value = lastNormalized;
                         }
                     }
