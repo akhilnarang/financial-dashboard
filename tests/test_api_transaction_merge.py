@@ -257,6 +257,7 @@ async def test_batch_merges_each_pair_once(client, session):
     keep_detail = await client.get(f"/api/transactions/{alert_id}")
     assert keep_detail.status_code == 200, keep_detail.text
     assert keep_detail.json()["tags"] == ["2026-trip", "shared", "work"]
+    assert merges[0]["keeper_after"]["tags"] == ["2026-trip", "shared", "work"]
     assert merges[3]["moved_references"] == seeded | {"receivable_links.dropped": 1}
     session.expire_all()
     links = await session.execute(
