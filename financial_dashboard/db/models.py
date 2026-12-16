@@ -552,10 +552,9 @@ class Transaction(Base):
         DateTime, default=utc_now
     )
 
+    # SQLite does not enforce the foreign key. The ORM must delete the tags.
     tags: Mapped[list["TransactionTag"]] = relationship(
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-        order_by="TransactionTag.tag",
+        cascade="all, delete-orphan", order_by="TransactionTag.tag"
     )
 
     __table_args__ = (

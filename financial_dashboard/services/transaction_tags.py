@@ -107,18 +107,20 @@ async def set_transaction_tags(
     return TagResult(found=True, tags=sorted(desired))
 
 
-def _expire_loaded_tags(session: AsyncSession, txn_ids: set[int] | list[int]) -> None:
-    """Expire cached tags on loaded transactions after a bulk tag change.
+def _expire_loaded_tags(session: AsyncSession, txn_ids: set[int]) -> None:
+    """Expire the loaded tags of transactions after a tag write in plain SQL.
+
+    A stale list shows old tags. The ORM delete of a merged row would also
+    delete the tags in its stale list, and those tags are on the keeper now.
 
     Args:
         session: The open database session.
         txn_ids: Transaction ids whose tag state changed.
     """
-    changing = set(txn_ids)
     for obj in session.identity_map.values():
         if (identity := instance_state(obj).identity) is None:
             continue
-        if isinstance(obj, Transaction) and identity[0] in changing:
+        if isinstance(obj, Transaction) and identity[0] in txn_ids:
             session.expire(obj, ["tags"])
 
 
@@ -195,26 +197,17 @@ async def bulk_remove_tag(
     return BulkTagResult(tag=tag, updated_count=deleted)
 
 
-async def move_tags(
-    session: AsyncSession, old_id: int, new_id: int | None
-) -> dict[str, int]:
+async def move_tags(session: AsyncSession, old_id: int, new_id: int) -> dict[str, int]:
     """Move the tags of ``old_id`` to ``new_id`` and drop the collisions.
 
     Args:
         session: The open database session.
         old_id: The transaction that goes away.
-        new_id: The transaction that stays, or None for a plain delete.
+        new_id: The transaction that stays.
 
     Returns:
         The changed tag row counts.
     """
-    if new_id is None:
-        result = await session.execute(
-            delete(TransactionTag).where(TransactionTag.transaction_id == old_id)
-        )
-        if count := cast(CursorResult, result).rowcount:
-            return {"transaction_tags": count}
-        return {}
     await session.flush()
     kept_tags = (
         await session.scalars(

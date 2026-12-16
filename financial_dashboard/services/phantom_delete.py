@@ -188,7 +188,6 @@ async def _delete_row(
     before = transaction_read(row)
     columns = _snapshot(row)
     cleaned = await move_references(session, row.id, None)
-    session.expire(row, ["tags"])
     session.add(
         AuditAction(
             action_type="delete_transaction",

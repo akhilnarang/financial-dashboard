@@ -11,7 +11,9 @@ from financial_dashboard.db import (
     SmsMessage,
     StatementUpload,
     Transaction,
+    TransactionTag,
 )
+from financial_dashboard.services.transaction_references import move_references
 
 pytestmark = pytest.mark.anyio
 
@@ -323,6 +325,19 @@ async def test_transaction_tags_crud_bulk_and_filter(client, session):
     assert remaining.status_code == 200, remaining.text
     assert [item["id"] for item in remaining.json()["items"]] == [second_id]
     assert third_id not in {item["id"] for item in remaining.json()["items"]}
+
+    # A merge moves tags that the session holds loaded. A delete removes tags
+    # that the session does not hold.
+    session.expire_all()
+    await session.refresh(first, ["tags"])
+    await move_references(session, first_id, third_id)
+    for row in (first, second):
+        await session.delete(row)
+    await session.commit()
+    tag_rows = await session.execute(
+        select(TransactionTag.transaction_id, TransactionTag.tag)
+    )
+    assert tag_rows.all() == [(third_id, "reimbursable")]
 
 
 async def test_transaction_list_orders_newest_first_and_paginates(client, session):

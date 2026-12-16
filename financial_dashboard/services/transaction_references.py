@@ -69,6 +69,7 @@ async def move_references(
     ``None`` cleans the references of a deleted row. A category review row
     only expires, because its link cannot be empty. An audit row keeps its
     target id as history. A stored statement reconciliation forgets the row.
+    The tags of a deleted row go with the row: the ORM delete removes them.
 
     Args:
         session: The session that deletes ``old_id``.
@@ -82,7 +83,8 @@ async def move_references(
     moved = {}
     await supersede_active_decisions(session, old_id)
     await move_transaction_references(session, old_id, new_id)
-    moved.update(await move_tags(session, old_id, new_id))
+    if new_id is not None:
+        moved.update(await move_tags(session, old_id, new_id))
     moved.update(await move_receivable_links(session, old_id, new_id))
     for model in _REFERRING_MODELS:
         if new_id is None and model is CategoryReviewDecision:

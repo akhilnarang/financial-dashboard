@@ -937,7 +937,6 @@ async def test_delete_batch_removes_only_phantom_statement_rows(
     assert report["transaction"]["counterparty"] == "SYNTHETIC PHANTOM"
     assert report["transaction"]["tags"] == ["shared"]
     assert report["cleaned_references"] == {
-        "transaction_tags": 1,
         "receivable_links": 1,
         "audit_actions": 1,
         "bank_statement_uploads.reconciliation_data": 1,
