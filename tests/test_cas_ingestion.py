@@ -251,6 +251,8 @@ async def test_cas_pan_comes_from_the_statement_or_the_encrypted_pdf_password(
     # A statement with no full PAN and an open PDF has no proof of its PAN.
     with pytest.raises(CasIngestError):
         await ingest_cas_pdf(session, pdf, password=pan)
+    with pytest.raises(CasIngestError):
+        await ingest_cas_payload(session, masked)
 
     await ingest_cas_payload(session, cas_statement_payload)
     await session.flush()

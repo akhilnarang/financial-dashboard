@@ -51,7 +51,7 @@ async def ingest_cas_payload(
 
     Raises:
         CasIngestError: The payload has no grand total or no valid period end,
-            the replacement is refused, or the payload has no PAN.
+            the replacement is refused, or the payload has no full PAN.
     """
     meta = payload.get("meta") or {}
     summary = payload.get("summary") or {}
@@ -73,9 +73,9 @@ async def ingest_cas_payload(
     # Each CAS belongs to one PAN. Without a PAN, net worth cannot tell the
     # statement apart from the other portfolios and can count it two times.
     portfolio_key = str(meta.get("pan") or "").strip().upper()
-    if not portfolio_key:
+    if not _PAN_PATTERN.fullmatch(portfolio_key):
         raise CasIngestError(
-            "CAS shows no PAN; refusing to import. "
+            "CAS shows no full PAN; refusing to import. "
             "Upload the encrypted PDF with the PAN as the password."
         )
     incoming_source = str(meta.get("source") or "unknown").lower()

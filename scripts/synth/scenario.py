@@ -629,13 +629,13 @@ def _build_cas_uploads(
     period_b = as_of - datetime.timedelta(days=15)
 
     payload_a = _payload(
-        C.DEPOSITORY_NSDL, "ABCSYNTH01F", period_a, nsdl_holdings, nsdl_mf_transactions
+        C.DEPOSITORY_NSDL, "ABCSY0001F", period_a, nsdl_holdings, nsdl_mf_transactions
     )
     out.append(
         SynthCasUpload(
             stable_id=stable_id("cas", "nsdl"),
             pk=1,
-            portfolio_key="ABCSYNTH01F",
+            portfolio_key="ABCSY0001F",
             depository_source=C.DEPOSITORY_NSDL,
             investor_name="Synthetic Investor",
             statement_date=period_a,
@@ -646,12 +646,12 @@ def _build_cas_uploads(
             raw_payload=payload_a,
         )
     )
-    payload_b = _payload(C.DEPOSITORY_CDSL, "ABCSYNTH02F", period_b, cdsl_holdings)
+    payload_b = _payload(C.DEPOSITORY_CDSL, "ABCSY0002F", period_b, cdsl_holdings)
     out.append(
         SynthCasUpload(
             stable_id=stable_id("cas", "cdsl"),
             pk=2,
-            portfolio_key="ABCSYNTH02F",
+            portfolio_key="ABCSY0002F",
             depository_source=C.DEPOSITORY_CDSL,
             investor_name="Synthetic Investor",
             statement_date=period_b,
@@ -695,7 +695,7 @@ def _build_cas_uploads(
     ]
     payload_c = _payload(
         C.DEPOSITORY_NSDL,
-        "ABCSYNTH03F",
+        "ABCSY0003F",
         period_c,
         cdsl_holdings_c,
         unrecon_mf,
@@ -706,7 +706,7 @@ def _build_cas_uploads(
         SynthCasUpload(
             stable_id=stable_id("cas", "nsdl-unrecon"),
             pk=3,
-            portfolio_key="ABCSYNTH03F",
+            portfolio_key="ABCSY0003F",
             depository_source=C.DEPOSITORY_NSDL,
             investor_name="Synthetic Investor",
             statement_date=period_c,
