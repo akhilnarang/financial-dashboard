@@ -2,7 +2,7 @@ import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import null
+from sqlalchemy import null, select
 
 from financial_dashboard.db import (
     Account,
@@ -231,6 +231,13 @@ async def test_transaction_list_currency_filter(client, session):
             amount=Decimal("4.00"),
             currency="EUR",
         ),
+        "sgd": Transaction(
+            bank="synthetic",
+            email_type="synthetic",
+            direction="debit",
+            amount=Decimal("5.00"),
+            currency="SGD",
+        ),
     }
     session.add_all(rows.values())
     await session.commit()
@@ -244,7 +251,78 @@ async def test_transaction_list_currency_filter(client, session):
     assert await _names("INR") == {"inr", "null"}
     assert await _names("inr") == {"inr", "null"}
     assert await _names("USD") == {"usd"}
-    assert await _names("NON_INR") == {"usd", "eur"}
+    assert await _names("EUR") == {"eur"}
+    assert await _names("SGD") == {"sgd"}
+
+
+async def test_transaction_tags_crud_bulk_and_filter(client, session):
+    session.add_all(
+        [
+            Transaction(
+                bank="synthetic",
+                email_type="synthetic",
+                direction="debit",
+                amount=Decimal(amount),
+            )
+            for amount in ("42.15", "43.15", "44.15")
+        ]
+    )
+    await session.commit()
+    first, second, third = (
+        await session.scalars(select(Transaction).order_by(Transaction.id))
+    ).all()
+    first_id, second_id, third_id = first.id, second.id, third.id
+
+    tagged = await client.post(
+        f"/api/transactions/{first_id}/tags",
+        json={"tags": ["#2026-Trip", " Reimbursable ", "2026-trip"]},
+    )
+    assert tagged.status_code == 200, tagged.text
+    assert tagged.json()["tags"] == ["2026-trip", "reimbursable"]
+
+    invalid = await client.post(
+        f"/api/transactions/{first_id}/tags", json={"tags": ["bad/tag"]}
+    )
+    assert invalid.status_code == 400
+
+    missing = await client.post(
+        "/api/transactions/999999/tags", json={"tags": ["2026-trip"]}
+    )
+    assert missing.status_code == 404
+
+    added = await client.post(
+        "/api/transactions/tags/bulk-add",
+        json={"ids": [first_id, second_id], "tag": "2026-trip"},
+    )
+    assert added.status_code == 200, added.text
+    assert added.json()["updated_count"] == 1
+
+    repeat = await client.post(
+        "/api/transactions/tags/bulk-add",
+        json={"ids": [first_id, second_id], "tag": "2026-trip"},
+    )
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["updated_count"] == 0
+
+    listed = await client.get("/api/transactions", params={"tag": "2026-trip"})
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["items"]
+    assert {item["id"] for item in items} == {first_id, second_id}
+    assert all("2026-trip" in item["tags"] for item in items)
+
+    detail = await client.get(f"/api/transactions/{first_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["tags"] == ["2026-trip", "reimbursable"]
+
+    removed = await client.post(
+        "/api/transactions/tags/bulk-remove",
+        json={"ids": [first_id], "tag": "2026-trip"},
+    )
+    assert removed.status_code == 200, removed.text
+    remaining = await client.get("/api/transactions", params={"tag": "2026-trip"})
+    assert remaining.status_code == 200, remaining.text
+    assert [item["id"] for item in remaining.json()["items"]] == [second_id]
+    assert third_id not in {item["id"] for item in remaining.json()["items"]}
 
 
 async def test_transaction_list_orders_newest_first_and_paginates(client, session):

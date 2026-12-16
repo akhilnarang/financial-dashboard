@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from sqlalchemy import null, select
 
-from financial_dashboard.db.models import Card, Transaction
+from financial_dashboard.db.models import Card, Transaction, TransactionTag
 from tests.conftest import MISSING_ACCOUNT_ID, ensure_account
 
 pytestmark = pytest.mark.anyio
@@ -177,12 +177,93 @@ async def test_currency_filter_selects_rows_and_preserves_links(client, session)
     assert "3.00" not in inr_rows
     assert "4.00" not in inr_rows
 
-    foreign = await client.get("/transactions?currency=NON_INR")
-    foreign_rows = _transaction_rows_html(foreign.text)
-    assert _count_rows(foreign.text) == 2
-    assert "3.00" in foreign_rows
-    assert "4.00" in foreign_rows
-    assert "11.00" not in foreign_rows
+    eur = await client.get("/transactions?currency=EUR")
+    eur_rows = _transaction_rows_html(eur.text)
+    assert _count_rows(eur.text) == 1
+    assert "4.00" in eur_rows
+    assert "3.00" not in eur_rows
+    assert "11.00" not in eur_rows
+
+
+async def test_tag_filter_selects_tagged_rows_and_renders_pills(client, session):
+    transactions = [
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("21"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("22"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("23"),
+            category="dining",
+            currency="INR",
+            transaction_date=DATED,
+        ),
+    ]
+    session.add_all(transactions)
+    await session.flush()
+    first, second, third = transactions
+    session.add_all(
+        [
+            TransactionTag(transaction_id=first.id, tag="2026-trip"),
+            TransactionTag(transaction_id=first.id, tag="reimbursable"),
+            TransactionTag(transaction_id=second.id, tag="2026-trip"),
+            TransactionTag(transaction_id=third.id, tag="work"),
+        ]
+    )
+    await session.commit()
+
+    page = await client.get("/transactions?tag=2026-trip")
+    assert page.status_code == 200
+    assert _count_rows(page.text) == 2
+    rows = _transaction_rows_html(page.text)
+    assert "21.00" in rows
+    assert "22.00" in rows
+    assert "23.00" not in rows
+    assert re.search(
+        r'<select name="tag" id="tag-filter">.*?<option value="2026-trip" selected>#2026-trip</option>',
+        page.text,
+        flags=re.DOTALL,
+    )
+    assert 'class="filter-clear"' in page.text
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
+    assert preset_link is not None
+    for link in (sort_link, preset_link.group(1)):
+        assert parse_qs(urlsplit(link).query).get("tag") == ["2026-trip"]
+    assert re.search(r'<a href="/transactions\?tag=2026-trip" class="tag-pill"', rows)
+    assert "#2026-trip</a>" in rows
+
+    upper = await client.get("/transactions?tag=2026-TRIP")
+    assert upper.status_code == 200
+    assert _count_rows(upper.text) == 2
+
+    hashed = await client.get("/transactions?tag=%232026-trip")
+    assert hashed.status_code == 200
+    assert _count_rows(hashed.text) == 2
+
+    detail = await client.get(f"/transactions/{first.id}/detail")
+    assert detail.status_code == 200
+    assert re.search(
+        r'<input id="detail-tags-\d+"[^>]*value="2026-trip, reimbursable"',
+        detail.text,
+    )
 
 
 async def test_provisional_lists_only_unconfirmed_screenshot_rows(client, session):
