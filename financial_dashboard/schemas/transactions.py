@@ -185,10 +185,14 @@ class TransactionTagsResponse(BaseModel):
 
 
 class TransactionBulkTagRequest(BaseModel):
-    """One tag to add to or remove from many transactions."""
+    """One tag to add to or remove from many transactions.
+
+    The tag can have a leading ``#``. Thus the text can be one character
+    longer than a stored tag.
+    """
 
     ids: DatabaseIdBatch
-    tag: str = Field(min_length=1, max_length=64)
+    tag: str = Field(min_length=1, max_length=65)
 
 
 class TransactionBulkTagResponse(BaseModel):

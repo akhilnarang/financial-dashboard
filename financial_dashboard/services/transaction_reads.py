@@ -200,6 +200,7 @@ def build_transaction_filter_clauses(
         reference_number: Keep only transactions with exactly this reference.
         reference: Another name for ``reference_number``. It is used when that one is
             None.
+        tag: Keep only transactions that carry this tag.
         search: Text to find in the bank, counterparty, reference, channel, category,
             note or narration. The match ignores case.
         excluded: True keeps only rows excluded from the cashflow. False keeps only
@@ -430,6 +431,7 @@ async def list_transactions(
         categories: Keep only transactions with one of these categories.
         review_status: Keep only transactions with this review status.
         reference_number: Keep only transactions with exactly this reference.
+        tag: Keep only transactions that carry this tag.
         search: Text to find in the main text fields. The match ignores case.
         excluded: True keeps only rows excluded from the cashflow. False keeps only
             included rows. None keeps both.

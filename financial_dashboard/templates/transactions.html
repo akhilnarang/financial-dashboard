@@ -308,7 +308,7 @@
         </dl>
         <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
         <div class="selected-bulk-tags">
-            <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="64" autocomplete="off">
+            <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="65" autocomplete="off">
             <datalist id="known-tags-list">{% for tag_name in all_tags %}<option value="{{ tag_name }}"></option>{% endfor %}</datalist>
             <button type="button" id="bulk-tag-add-btn">Add tag</button>
             <button type="button" id="bulk-tag-remove-btn" class="secondary">Remove</button>

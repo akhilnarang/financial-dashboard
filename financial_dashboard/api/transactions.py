@@ -107,7 +107,7 @@ async def transactions_list(
     exclude_from_cashflow: bool | None = None,
     review_status: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
     reference_number: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
-    tag: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    tag: Annotated[str | None, Query(min_length=1, max_length=65)] = None,
 ) -> transaction_schemas.TransactionListResponse:
     """List a bounded page of transactions matching optional filters.
 
@@ -138,6 +138,8 @@ async def transactions_list(
             the included rows when false.
         review_status: Keep only the transactions with this review status.
         reference_number: Keep only the transactions with this reference number.
+        tag: Keep only the transactions that carry this tag. A leading ``#`` is
+            optional.
 
     Returns:
         One page of transaction summaries.
