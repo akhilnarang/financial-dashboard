@@ -244,10 +244,10 @@ def sync_counterparty_source(txn: Transaction, incoming: dict) -> None:
 
 
 def _is_information_downgrade(
-    field: str, old_val: object, new_val: object
-) -> (
-    bool
-):  # convention: allow object-annotation (takes any column value and narrows it)
+    field: str,
+    old_val: object,  # convention: allow object-annotation (any column value)
+    new_val: object,
+) -> bool:
     # Only the three string-valued fields below can degrade; every other
     # field short-circuits to False without touching old_val/new_val, so the
     # `object` annotation is honest about what callers actually pass.
@@ -769,10 +769,8 @@ def _decide(
 
 
 def _normalized_currency(
-    value: object,
-) -> (
-    str
-):  # convention: allow object-annotation (normalizes any value to a currency code)
+    value: object,  # convention: allow object-annotation (normalizes any value)
+) -> str:
     return str(value or "INR").strip().upper()
 
 

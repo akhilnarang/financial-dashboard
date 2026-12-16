@@ -14,7 +14,6 @@ import re
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import NamedTuple, cast
-from telegram.ext import ContextTypes
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Bot
 
 from telegram import Document
+from telegram.ext import ContextTypes
 
 from financial_dashboard.core.links import page_link
 from financial_dashboard.core.dates import IST

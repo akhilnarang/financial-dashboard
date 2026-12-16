@@ -60,7 +60,7 @@ class Finding(NamedTuple):
 class AllowMarker(NamedTuple):
     rule: str
     path: str
-    lines: range
+    lines: frozenset[int]
     reason: str
 
 
@@ -212,22 +212,38 @@ def _ruff_findings() -> Iterator[Finding]:
         yield Finding(item["code"], path, item["location"]["row"])
 
 
-def _signature_spans(tree: ast.Module) -> dict[int, range]:
-    """Map each line of a function signature to the lines of that signature.
+def _marker_spans(tree: ast.Module) -> dict[int, frozenset[int]]:
+    """Map each line of a signature or a call to the lines that a marker covers.
 
     Args:
         tree: The parsed module.
 
     Returns:
-        The line range from ``def`` to the line before the body, for each line
-        in it. The formatter can move a comment to any of these lines.
+        For a line in a function signature, the lines from ``def`` to the line
+        before the body. For a line in a wrapped call, the line itself and the
+        first line of the smallest wrapped call that holds it, where the
+        checker reports a call. A line in both gets the lines of both. The
+        formatter can move a comment to any of these lines.
     """
-    spans: dict[int, range] = {}
+    signatures: dict[int, frozenset[int]] = {}
+    calls: dict[int, tuple[int, int]] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            span = range(node.lineno, max(node.lineno, node.body[0].lineno - 1) + 1)
-            spans.update(dict.fromkeys(span, span))
-    return spans
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                end = max(node.lineno, node.body[0].lineno - 1)
+                span = frozenset(range(node.lineno, end + 1))
+                signatures.update(dict.fromkeys(span, span))
+            case ast.Call(end_lineno=int(end)) if end > node.lineno:
+                for line in range(node.lineno, end + 1):
+                    if line not in calls or calls[line][1] - calls[line][0] >= (
+                        end - node.lineno
+                    ):
+                        calls[line] = (node.lineno, end)
+    return {
+        line: signatures.get(line, frozenset())
+        | frozenset({line, calls.get(line, (line,))[0]})
+        for line in signatures.keys() | calls.keys()
+    }
 
 
 def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
@@ -240,16 +256,16 @@ def _allow_markers(path: str, source: str) -> Iterator[AllowMarker]:
     Yields:
         One marker per ``convention: allow`` comment. The rule or the reason
         is empty when the comment does not give it. A marker in a function
-        signature covers all lines of the signature.
+        signature or a wrapped call covers the lines of that node.
     """
-    spans = _signature_spans(ast.parse(source))
+    spans = _marker_spans(ast.parse(source))
     for token in tokenize.generate_tokens(StringIO(source).readline):
         if token.type != tokenize.COMMENT:
             continue
         line = token.start[0]
         for found in ALLOW_MARKER.finditer(token.string):
             reason = (found.group(2) or "").strip()
-            lines = spans.get(line, range(line, line + 1))
+            lines = spans.get(line, frozenset({line}))
             yield AllowMarker(found.group(1), path, lines, reason)
 
 
@@ -278,7 +294,7 @@ def _apply_allow_markers(
         if marker.rule in RUFF_RULES + AST_RULES and marker.reason and covered:
             allowed |= covered
         else:
-            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, marker.lines[0]))
+            kept.append(Finding(ALLOW_MARKER_RULE, marker.path, min(marker.lines)))
     kept.extend(finding for finding in findings if finding not in allowed)
     return kept
 
@@ -392,6 +408,30 @@ def test_allow_marker_with_a_reason_drops_the_finding() -> None:
         _rules_in("def _narrow(\n    value: object,\n) -> str:" + allowed + body) == []
     )
     assert _rules_in(signature + body) == ["object-annotation"]
+    assert (
+        _rules_in(
+            "x = getattr(\n    v, 'x', None\n)  # convention: allow getattr-default (why)\n"
+        )
+        == []
+    )
+    # A marker in one wrapped call does not cover a nested or a next call.
+    assert _rules_in(
+        "x = getattr(\n    getattr(v, 'a', None),\n    'b',\n    None,\n)"
+        "  # convention: allow getattr-default (why)\n"
+    ) == ["getattr-default"]
+    assert _rules_in(
+        "x = f(\n    getattr(\n        v, 'x', None\n    ),  # convention: allow"
+        " getattr-default (why)\n    getattr(\n        v, 'y', None\n    ),\n)\n"
+    ) == ["getattr-default"]
+    assert (
+        _rules_in(
+            "def _narrow(\n    value: object = dict(\n        a=1\n    ),"
+            + allowed
+            + "\n) -> str:"
+            + body
+        )
+        == []
+    )
     assert _rules_in(signature + "  # convention: allow object-annotation" + body) == [
         ALLOW_MARKER_RULE,
         "object-annotation",

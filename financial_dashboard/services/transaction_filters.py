@@ -200,9 +200,7 @@ class TransactionFilters(BaseModel):
 
     def query(
         self,
-    ) -> list[
-        tuple[str, str]
-    ]:  # convention: allow tuple-signature (the pair shape that urlencode takes)
+    ) -> list[tuple[str, str]]:  # convention: allow tuple-signature (urlencode pairs)
         """Return the URL query pairs of the transactions page for these filters.
 
         Returns:
