@@ -48,7 +48,7 @@ wheels = [
 [[package]]
 name = "bank-email-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-email-parser#65625ead8462ed1844ce5fbb6e496cb8dfb3cb74" }
+source = { git = "https://github.com/akhilnarang/bank-email-parser#6ea040ce141d7bd8e5f0b6d01614df55e59b6f2c" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "pydantic" },
