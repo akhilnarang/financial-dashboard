@@ -7,7 +7,7 @@ Public surface:
   synthetic SQLite DB.
 * :func:`run_cli` — the ``uv run python -m scripts.synth`` entrypoint.
 
-See ``AGENTS.md`` and the module docstrings for the safety model.
+See the module docstrings for the safety model.
 """
 
 from scripts.synth.constants import (

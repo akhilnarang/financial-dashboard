@@ -39,7 +39,7 @@ jobs:
         run: uv sync
 
       # Guard against an accidental path-source edit sneaking into a commit —
-      # CI must always run off the committed git sources (AGENTS.md).
+      # CI must always run off the committed git sources.
       - name: Refuse path-based uv sources
         run: |
           if grep -Eq 'path *= *"\.\.' pyproject.toml; then
