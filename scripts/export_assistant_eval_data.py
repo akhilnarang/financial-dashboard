@@ -11,6 +11,14 @@ from financial_dashboard.services.assistant.evals import iter_audit_eval_rows
 
 
 async def export(path: Path | None) -> int:
+    """Write the assistant audit rows as JSON lines for evaluation.
+
+    Args:
+        path: The output file. None writes to standard output.
+
+    Returns:
+        The number of rows written.
+    """
     output = path.open("w", encoding="utf-8") if path is not None else sys.stdout
     count = 0
     try:
@@ -25,6 +33,7 @@ async def export(path: Path | None) -> int:
 
 
 def main() -> None:
+    """Read the command line and run the export."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output", type=Path, help="JSONL destination; stdout by default"

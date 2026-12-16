@@ -2,9 +2,10 @@
 
 import datetime
 import json
-from typing import NamedTuple
+from typing import Any, NamedTuple
+from sqlalchemy.orm import InstrumentedAttribute
 
-from sqlalchemy import case, func, select
+from sqlalchemy import Join, Label, SQLColumnExpression, case, func, select
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,17 +34,25 @@ class _StatementPage(NamedTuple):
     total_count: int
 
 
-def _text(column, label: str, limit: int = _VALUE_LIMIT):
+type _StatementModel = type[StatementUpload] | type[BankStatementUpload]
+type _Columns = tuple[SQLColumnExpression[Any], ...]
+
+
+def _text(
+    column: SQLColumnExpression[str | None], label: str, limit: int = _VALUE_LIMIT
+) -> Label[str]:
     """Build a bounded text projection with a stable result label."""
     return func.substr(column, 1, limit).label(label)
 
 
-def _truncated(column, label: str, limit: int):
+def _truncated(
+    column: SQLColumnExpression[str | None], label: str, limit: int
+) -> Label[bool]:
     """Build the truncation flag paired with a bounded text projection."""
     return case((func.length(column) > limit, True), else_=False).label(label)
 
 
-def _account(row) -> statement_schemas.StatementAccountLink | None:
+def _account(row: Row) -> statement_schemas.StatementAccountLink | None:
     """Map optional projected account columns to a provenance link."""
     if row.linked_account_id is None:
         return None
@@ -55,7 +64,7 @@ def _account(row) -> statement_schemas.StatementAccountLink | None:
     )
 
 
-def _common_columns(model, *, error_limit: int):
+def _common_columns(model: _StatementModel, *, error_limit: int) -> _Columns:
     """Build columns shared by CC and bank statement summaries."""
     return (
         model.id,
@@ -79,7 +88,7 @@ def _common_columns(model, *, error_limit: int):
     )
 
 
-def _cc_columns(*, error_limit: int):
+def _cc_columns(*, error_limit: int) -> _Columns:
     """Build the bounded CC statement projection."""
     return (
         *_common_columns(StatementUpload, error_limit=error_limit),
@@ -101,7 +110,7 @@ def _cc_columns(*, error_limit: int):
     )
 
 
-def _bank_columns(*, error_limit: int):
+def _bank_columns(*, error_limit: int) -> _Columns:
     """Build the bounded bank statement projection."""
     return (
         *_common_columns(BankStatementUpload, error_limit=error_limit),
@@ -123,7 +132,7 @@ def _bank_columns(*, error_limit: int):
     )
 
 
-def _cc_read(row) -> statement_schemas.CcStatementRead:
+def _cc_read(row: Row) -> statement_schemas.CcStatementRead:
     """Map one projected CC statement to its summary schema."""
     return statement_schemas.CcStatementRead(
         id=row.id,
@@ -155,7 +164,7 @@ def _cc_read(row) -> statement_schemas.CcStatementRead:
     )
 
 
-def _bank_read(row) -> statement_schemas.BankStatementRead:
+def _bank_read(row: Row) -> statement_schemas.BankStatementRead:
     """Map one projected bank statement to its summary schema."""
     return statement_schemas.BankStatementRead(
         id=row.id,
@@ -184,7 +193,7 @@ def _bank_read(row) -> statement_schemas.BankStatementRead:
 
 
 def _filters(
-    model,
+    model: _StatementModel,
     *,
     statement_id: int | None,
     account_id: int | None,
@@ -213,15 +222,15 @@ def _filters(
     return clauses
 
 
-def _account_join(model):
+def _account_join(model: _StatementModel) -> Join:
     """Join a statement model to its optional account projection."""
     return model.__table__.outerjoin(Account.__table__, Account.id == model.account_id)
 
 
 async def _statement_page(
     session: AsyncSession,
-    model,
-    columns,
+    model: _StatementModel,
+    columns: _Columns,
     clauses: list,
     *,
     limit: int,
@@ -250,8 +259,8 @@ async def _statement_page(
 
 async def _statement_batch_rows(
     session: AsyncSession,
-    model,
-    columns,
+    model: _StatementModel,
+    columns: _Columns,
     ids: list[int],
 ) -> list[Row]:
     """Execute the shared explicit-ID query for a statement model."""
@@ -281,7 +290,23 @@ async def list_cc_statements(
     date_from: datetime.datetime | None,
     date_to: datetime.datetime | None,
 ) -> statement_schemas.CcStatementListResponse:
-    """Return one stable page of CC statement summaries."""
+    """Return one stable page of CC statement summaries.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of statements in the page.
+        offset: The number of matching statements to skip.
+        statement_id: Keep only the statement with this id.
+        account_id: Keep only statements of this account.
+        email_id: Keep only statements that this email delivered.
+        bank: Keep only statements of this bank.
+        status: Keep only statements with this processing status.
+        date_from: Keep only statements created at or after this time.
+        date_to: Keep only statements created at or before this time.
+
+    Returns:
+        The page of statement summaries with the total count of matches.
+    """
     clauses = _filters(
         StatementUpload,
         statement_id=statement_id,
@@ -323,7 +348,23 @@ async def list_bank_statements(
     date_from: datetime.datetime | None,
     date_to: datetime.datetime | None,
 ) -> statement_schemas.BankStatementListResponse:
-    """Return one stable page of bank statement summaries."""
+    """Return one stable page of bank statement summaries.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of statements in the page.
+        offset: The number of matching statements to skip.
+        statement_id: Keep only the statement with this id.
+        account_id: Keep only statements of this account.
+        email_id: Keep only statements that this email delivered.
+        bank: Keep only statements of this bank.
+        status: Keep only statements with this processing status.
+        date_from: Keep only statements created at or after this time.
+        date_to: Keep only statements created at or before this time.
+
+    Returns:
+        The page of statement summaries with the total count of matches.
+    """
     clauses = _filters(
         BankStatementUpload,
         statement_id=statement_id,
@@ -352,7 +393,9 @@ async def list_bank_statements(
     )
 
 
-def _valid_id(value) -> int | None:
+def _valid_id(
+    value: object,
+) -> int | None:  # convention: allow object-annotation (narrows any JSON value)
     """Accept positive integer IDs from untrusted reconciliation JSON."""
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
@@ -424,8 +467,8 @@ def _reconciliation_summary(
 
 async def _statement_detail_row(
     session: AsyncSession,
-    model,
-    columns,
+    model: _StatementModel,
+    columns: _Columns,
     statement_id: int,
 ) -> Row | None:
     """Load one summary plus reconciliation JSON only when it is bounded."""
@@ -450,7 +493,7 @@ async def _statement_detail_row(
 
 async def _imported_ids(
     session: AsyncSession,
-    link_column,
+    link_column: InstrumentedAttribute[int | None],
     statement_id: int,
 ) -> list[int]:
     """Load transaction IDs canonically linked to one statement upload."""
@@ -471,7 +514,16 @@ async def get_cc_statement_detail(
     session: AsyncSession,
     statement_id: int,
 ) -> statement_schemas.CcStatementDetailResponse | None:
-    """Return one CC statement with bounded reconciliation evidence."""
+    """Return one CC statement with bounded reconciliation evidence.
+
+    Args:
+        session: The database session to read from.
+        statement_id: The id of the credit card statement.
+
+    Returns:
+        The statement summary with a summary of its reconciliation. None when
+        the statement does not exist.
+    """
     with session.no_autoflush:
         row = await _statement_detail_row(
             session,
@@ -501,7 +553,16 @@ async def get_bank_statement_detail(
     session: AsyncSession,
     statement_id: int,
 ) -> statement_schemas.BankStatementDetailResponse | None:
-    """Return one bank statement with bounded reconciliation evidence."""
+    """Return one bank statement with bounded reconciliation evidence.
+
+    Args:
+        session: The database session to read from.
+        statement_id: The id of the bank statement.
+
+    Returns:
+        The statement summary with a summary of its reconciliation. None when
+        the statement does not exist.
+    """
     with session.no_autoflush:
         row = await _statement_detail_row(
             session,
@@ -531,7 +592,15 @@ async def get_cc_statements_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> statement_schemas.CcStatementBatchResponse:
-    """Return CC summaries in requested ID order and report missing IDs."""
+    """Return CC summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The statement ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the statements that exist, and the ids that do not.
+    """
     rows = await _statement_batch_rows(
         session,
         StatementUpload,
@@ -549,7 +618,15 @@ async def get_bank_statements_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> statement_schemas.BankStatementBatchResponse:
-    """Return bank summaries in requested ID order and report missing IDs."""
+    """Return bank summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The statement ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the statements that exist, and the ids that do not.
+    """
     rows = await _statement_batch_rows(
         session,
         BankStatementUpload,

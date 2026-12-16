@@ -60,6 +60,13 @@ def normalize_mask(s: str | None) -> str:
     "730055113942"        -> "730055113942"   (a bare number is its own mask)
     "12A3456"             -> ""               (rejected, not silently "123456")
     None                  -> ""
+
+    Args:
+        s: The raw mask or account number, or None.
+
+    Returns:
+        The digits and wildcards of the mask. An empty string for an empty or unreadable
+        mask.
     """
     if not s:
         return ""
@@ -86,6 +93,12 @@ def trailing_visible_digits(normalized: str) -> int:
     "73XXXXXX3942" -> 4
     "123XXXXXXXXX" -> 0
     "1234"         -> 4
+
+    Args:
+        normalized: A mask from ``normalize_mask``.
+
+    Returns:
+        The number of digits at the right end of the mask.
     """
     n = 0
     for ch in reversed(normalized):
@@ -96,7 +109,14 @@ def trailing_visible_digits(normalized: str) -> int:
 
 
 def is_usable_mask(normalized: str) -> bool:
-    """Whether a normalized mask carries enough trailing signal to match on."""
+    """Whether a normalized mask carries enough trailing signal to match on.
+
+    Args:
+        normalized: A mask from ``normalize_mask``.
+
+    Returns:
+        True when the mask ends in at least ``MIN_MASK_DIGITS`` digits.
+    """
     return trailing_visible_digits(normalized) >= MIN_MASK_DIGITS
 
 
@@ -111,6 +131,14 @@ def mask_matches(pattern: str, stored: str) -> bool:
     Both arguments must already be normalized — the stored side is a mask too
     (a card_mask carries wildcards of its own), and flattening either side to
     its digits would reintroduce the very bug this function exists to fix.
+
+    Args:
+        pattern: The normalized mask to test.
+        stored: The normalized stored mask or number.
+
+    Returns:
+        True when no position in the overlap has two different digits. False when a side
+        is empty.
     """
     if not pattern or not stored:
         return False
@@ -133,6 +161,12 @@ def mask_digits(s: str | None) -> str:
     digits (Arabic-Indic, fullwidth, superscripts) that a card mask
     should never contain — treating those as significant would silently
     corrupt last-4 / suffix matching.
+
+    Args:
+        s: The raw mask, or None.
+
+    Returns:
+        The digits of the mask.
     """
     if not s:
         return ""
@@ -140,7 +174,14 @@ def mask_digits(s: str | None) -> str:
 
 
 def display_mask(value: str | None) -> str | None:
-    """Return a redacted display value containing at most four trailing digits."""
+    """Return a redacted display value containing at most four trailing digits.
+
+    Args:
+        value: The raw mask or account number, or None.
+
+    Returns:
+        ``XXXX`` and the trailing digits. None when the value has no digits.
+    """
     last_digits = mask_last4(value, partial=True)
     return f"XXXX{last_digits}" if last_digits else None
 
@@ -151,6 +192,13 @@ def mask_last4(s: str | None, *, partial: bool = False) -> str | None:
     With fewer than 4 digits: return None by default, or the digits we do
     have (possibly "") when ``partial=True`` — used where a statement
     shows a short suffix like "XX34" and a 2-digit match is still useful.
+
+    Args:
+        s: The raw mask, or None.
+        partial: Accept a mask with fewer than four digits.
+
+    Returns:
+        The trailing digits, or None.
     """
     digits = mask_digits(s)
     if len(digits) >= 4:

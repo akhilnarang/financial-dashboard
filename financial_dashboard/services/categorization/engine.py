@@ -2,8 +2,9 @@
 selection query used by the sweep."""
 
 import json
+from collections.abc import Sequence
 
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import (
@@ -23,7 +24,10 @@ from financial_dashboard.services.categorization.family import (
     load_family_cards,
     requeue_family_spend,
 )
-from financial_dashboard.services.categorization.fewshot import get_similar_examples
+from financial_dashboard.services.categorization.fewshot import (
+    FewShotExample,
+    get_similar_examples,
+)
 from financial_dashboard.services.categorization.llm import NEEDS_REVIEW, LlmResult
 from financial_dashboard.services.categorization.hashing import (
     build_input_payload,
@@ -62,6 +66,18 @@ from financial_dashboard.services.settings import (
 
 
 async def resolve_account_type(session: AsyncSession, txn: Transaction) -> str | None:
+    """Read the type of the account that a transaction is linked to.
+
+    The account is read again from the database, so a change by another writer
+    is seen.
+
+    Args:
+        session: The database session to read from.
+        txn: The transaction.
+
+    Returns:
+        The account type, or None when the transaction has no account.
+    """
     if txn.account_id is None:
         return None
     account = await session.get(Account, txn.account_id, populate_existing=True)
@@ -73,6 +89,10 @@ async def requeue_after_enrichment(session: AsyncSession, txn: Transaction) -> N
 
     A row that the enrichment shows to be a family spend goes back to the rule
     pass, so that the family rule can set it.
+
+    Args:
+        session: The database session. The caller commits.
+        txn: The transaction that a second source just enriched.
     """
     if await requeue_family_spend(session, await load_family_cards(session), txn):
         return
@@ -97,7 +117,12 @@ def _active_model_name() -> str:
     return get_setting("openai.model") or "gpt-4o-mini"
 
 
-async def _llm_classify(*, fields, examples, active_slugs) -> LlmResult:
+async def _llm_classify(
+    *,
+    fields,
+    examples: Sequence[FewShotExample],
+    active_slugs: list[str],
+) -> LlmResult:
     # Thin indirection so tests can monkeypatch the network call.
     return await openai_provider.classify(
         fields=fields,
@@ -207,6 +232,22 @@ async def _record_merchant_lookup(
 async def categorize_one(
     session: AsyncSession, txn: Transaction, *, use_llm: bool
 ) -> str:
+    """Categorize one transaction with the rules, then with the model.
+
+    The self-transfer rule and the fixed rules run first and are authoritative.
+    The model runs only when no rule matches. A model result that is not sure
+    gets a direction default and a review decision.
+
+    Args:
+        session: The database session. The caller commits.
+        txn: The transaction to categorize. The function changes it in place.
+        use_llm: False for the rule pass. A row without a rule match is then
+            left for the model pass.
+
+    Returns:
+        ``rule`` when a rule set the category, ``llm`` when the model pass
+        handled the row, and ``skip`` when nothing was decided.
+    """
     if await apply_reference_self_transfer_rule(session, txn):
         return "rule"
 
@@ -433,7 +474,7 @@ async def categorize_one(
     return "llm"
 
 
-def select_needs_work_stmt(*, llm: bool, limit: int):
+def select_needs_work_stmt(*, llm: bool, limit: int) -> Select[Transaction]:
     """Rows needing (re)categorization.
 
     State machine for category_method:
@@ -445,6 +486,13 @@ def select_needs_work_stmt(*, llm: bool, limit: int):
     llm=True: LLM pass — 'pending_llm' rows, brand-new NULL rows, OR a prior LLM
     'unknown' or unresolved review whose vocabulary is now stale (a new slug
     may now fit). Review rows already have direction-default categories.
+
+    Args:
+        llm: True to select for the model pass. False to select for the rule pass.
+        limit: The maximum number of rows to select.
+
+    Returns:
+        The select statement, in id order.
     """
     current_vocab = get_vocab_version()
     if not llm:

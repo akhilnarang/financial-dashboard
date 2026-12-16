@@ -4,7 +4,7 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Path, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.auth import LOGIN_PATH, SESSION_COOKIE
@@ -42,7 +42,16 @@ router = APIRouter()
 async def settings_page(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
+    """Show the settings page.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The settings page.
+    """
     return templates.TemplateResponse(
         request,
         "settings.html",
@@ -54,7 +63,20 @@ async def settings_page(
 async def save_settings_route(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
+    """Save the settings form.
+
+    The route saves nothing when a value is invalid. A change to a Telegram setting
+    restarts the background services.
+
+    Args:
+        request: The incoming request. Its form holds the setting values.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the settings page. The settings page with the errors and status
+        422 when a value is invalid.
+    """
     form = await request.form()
     updates, errors = parse_form_updates({str(k): v for k, v in form.items()})
 
@@ -85,8 +107,18 @@ async def create_token_route(
     request: FastAPIRequest,
     session: AsyncSessionDep,
     name: Annotated[ItemName, Form()],
-):
-    """Make an API token and show it once. The page is never cached."""
+) -> HTMLResponse:
+    """Make an API token and show it once. The page is never cached.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+        name: The name of the new token.
+
+    Returns:
+        The page that shows the token. The settings page with status 409 when the name
+        is in use.
+    """
     if (created := await create_api_token(session, name)) is None:
         return templates.TemplateResponse(
             request,
@@ -106,8 +138,16 @@ async def create_token_route(
 @router.post("/settings/tokens/{token_id}/revoke")
 async def revoke_token_route(
     session: AsyncSessionDep, token_id: Annotated[DatabaseId, Path()]
-):
-    """Revoke an API token. Clients that use it get 401 at once."""
+) -> RedirectResponse:
+    """Revoke an API token. Clients that use it get 401 at once.
+
+    Args:
+        session: The database session of the request.
+        token_id: The ID of the token.
+
+    Returns:
+        A redirect to the token list.
+    """
     await revoke_api_token(session, token_id)
     return RedirectResponse(url="/settings#api-tokens", status_code=303)
 
@@ -115,15 +155,30 @@ async def revoke_token_route(
 @router.post("/settings/passkeys/{passkey_id}/delete")
 async def delete_passkey_route(
     session: AsyncSessionDep, passkey_id: Annotated[DatabaseId, Path()]
-):
-    """Delete a passkey. Open sessions stay signed in."""
+) -> RedirectResponse:
+    """Delete a passkey. Open sessions stay signed in.
+
+    Args:
+        session: The database session of the request.
+        passkey_id: The ID of the passkey.
+
+    Returns:
+        A redirect to the passkey list.
+    """
     await delete_passkey(session, passkey_id)
     return RedirectResponse(url="/settings#passkeys", status_code=303)
 
 
 @router.post("/settings/sessions/end")
-async def end_sessions_route(session: AsyncSessionDep):
-    """Sign out every browser, this one too."""
+async def end_sessions_route(session: AsyncSessionDep) -> RedirectResponse:
+    """Sign out every browser, this one too.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the sign-in page. The response deletes the session cookie.
+    """
     await end_all_web_sessions(session)
     response = RedirectResponse(url=LOGIN_PATH, status_code=303)
     response.delete_cookie(SESSION_COOKIE)

@@ -33,6 +33,7 @@ from financial_dashboard.services.settings import get_app_base_url, load_all_set
 def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.set_defaults(token_cmd=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
     enroll = sub.add_parser("enroll", help="Print a one-time link that adds a passkey")
     enroll.add_argument(
@@ -53,7 +54,7 @@ async def _main(args: argparse.Namespace) -> int:
     """Run one command and return the exit status."""
     await init_db()
     async with async_session() as session:
-        match args.cmd, getattr(args, "token_cmd", None):
+        match args.cmd, args.token_cmd:
             case "enroll", _:
                 await load_all_settings()
                 origin = (args.origin or get_app_base_url()).rstrip("/")

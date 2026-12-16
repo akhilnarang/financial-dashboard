@@ -23,6 +23,7 @@ from email.header import decode_header
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from typing import NamedTuple
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,7 +46,24 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
+class FastmailSession(NamedTuple):
+    """What a JMAP request to Fastmail needs."""
+
+    token: str
+    api_url: str
+    account_id: str
+
+
 def decode_header_value(raw: str | None) -> str:
+    """Decode an email header that can hold encoded words.
+
+    Args:
+        raw: The raw header value, or None.
+
+    Returns:
+        The readable text. An empty string for an empty header. Bytes that do not fit
+        the charset show as replacement characters.
+    """
     if not raw:
         return ""
     parts = decode_header(raw)
@@ -112,6 +130,14 @@ def _imap_search_criteria(args: argparse.Namespace) -> str:
 
 
 def gmail_list(args: argparse.Namespace) -> None:
+    """Print a table of the Gmail messages that match the search.
+
+    The table shows the UID, date, sender and subject of the newest matches, up to the
+    limit.
+
+    Args:
+        args: The parsed ``list`` arguments: sender, subject, since, limit and folder.
+    """
     conn = _gmail_connect()
     folder = args.folder or "[Gmail]/All Mail"
     typ, _ = conn.select(f'"{folder}"', readonly=True)
@@ -158,6 +184,14 @@ def gmail_list(args: argparse.Namespace) -> None:
 
 
 def gmail_dump(args: argparse.Namespace) -> None:
+    """Save Gmail messages as ``.eml`` files.
+
+    The function prints a message for each UID that it does not find.
+
+    Args:
+        args: The parsed ``dump`` arguments: the email IDs, the folder and the output
+            folder.
+    """
     conn = _gmail_connect()
     folder = args.folder or "[Gmail]/All Mail"
     conn.select(f'"{folder}"', readonly=True)
@@ -200,7 +234,7 @@ def _jmap_request(token: str, url: str, body: dict | None = None) -> dict:
         sys.exit(1)
 
 
-def _fastmail_session() -> tuple[str, str, str]:
+def _fastmail_session() -> FastmailSession:
     """Returns (token, api_url, account_id)."""
     if not (token := settings.fastmail_token.get_secret_value()):
         console.print("[red]Set FASTMAIL_TOKEN in env or .env[/red]")
@@ -208,7 +242,7 @@ def _fastmail_session() -> tuple[str, str, str]:
     session = _jmap_request(token, JMAP_SESSION_URL)
     api_url = session["apiUrl"]
     account_id = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-    return token, api_url, account_id
+    return FastmailSession(token, api_url, account_id)
 
 
 def _resolve_mailbox_id(
@@ -250,6 +284,14 @@ def _resolve_mailbox_id(
 
 
 def fastmail_list(args: argparse.Namespace) -> None:
+    """Print a table of the Fastmail messages that match the search.
+
+    The table shows the ID, date, sender and subject of the newest matches, up to the
+    limit.
+
+    Args:
+        args: The parsed ``list`` arguments: sender, subject, since, limit and folder.
+    """
     token, api_url, account_id = _fastmail_session()
 
     jmap_filter: dict = {}
@@ -322,6 +364,14 @@ def fastmail_list(args: argparse.Namespace) -> None:
 
 
 def fastmail_dump(args: argparse.Namespace) -> None:
+    """Save Fastmail messages as ``.eml`` files.
+
+    The function prints a message for each ID that it does not find.
+
+    Args:
+        args: The parsed ``dump`` arguments: the email IDs, the folder and the output
+            folder.
+    """
     token, api_url, account_id = _fastmail_session()
 
     body = {
@@ -368,14 +418,28 @@ def fastmail_dump(args: argparse.Namespace) -> None:
 
 
 def cmd_list(args: argparse.Namespace) -> None:
+    """Run the ``list`` command for the chosen provider.
+
+    Args:
+        args: The parsed arguments. ``provider`` selects Gmail or Fastmail.
+    """
     {"gmail": gmail_list, "fastmail": fastmail_list}[args.provider](args)
 
 
 def cmd_dump(args: argparse.Namespace) -> None:
+    """Run the ``dump`` command for the chosen provider.
+
+    Args:
+        args: The parsed arguments. ``provider`` selects Gmail or Fastmail.
+    """
     {"gmail": gmail_dump, "fastmail": fastmail_dump}[args.provider](args)
 
 
 def app() -> None:
+    """Read the command line and run the ``list`` or ``dump`` command.
+
+    The tool fetches bank emails from a mailbox for parser development.
+    """
     parser = argparse.ArgumentParser(
         description="Fetch and dump bank emails for parser development"
     )

@@ -270,6 +270,15 @@ class Scenario(NamedTuple):
     coverage: frozenset[str] | None = None
 
     def counts(self) -> dict[str, int]:
+        """Count the rows that the scenario puts in each table.
+
+        The manifest records these counts. The verify command compares them with the
+        database.
+
+        Returns:
+            The row count per table name. Emails include the emails without a
+            transaction.
+        """
         return {
             "accounts": len(self.accounts),
             "cards": len(self.cards),
@@ -287,4 +296,9 @@ class Scenario(NamedTuple):
 
 
 def now_utc() -> datetime.datetime:
+    """Give the current time in UTC.
+
+    Returns:
+        A timezone-aware datetime.
+    """
     return datetime.datetime.now(datetime.UTC)

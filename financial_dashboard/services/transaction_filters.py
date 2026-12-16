@@ -230,7 +230,9 @@ class TransactionFilters(BaseModel):
             and_(on_account, Transaction.account_id.not_in(narrowed)),
         )
 
-    def query(self) -> list[tuple[str, str]]:
+    def query(
+        self,
+    ) -> list[tuple[str, str]]:  # convention: allow tuple-signature (urlencode pairs)
         """Return the URL query pairs of the transactions page for these filters.
 
         Returns:

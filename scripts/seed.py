@@ -19,7 +19,7 @@ from sqlalchemy import select
 from financial_dashboard.db import EmailSource, FetchRule, init_db, async_session
 
 
-def _ensure_fernet_key():
+def _ensure_fernet_key() -> None:
     """Generate EMAIL_SOURCE_MASTER_KEY and write to .env if not already set."""
     from financial_dashboard.config import Settings
 
@@ -210,7 +210,13 @@ RULES = [
 ]
 
 
-async def main():
+async def main() -> None:
+    """Add the built-in fetch rules to the database.
+
+    The script skips a rule that is already there. It fills the email kind of an
+    existing rule that has none. Then it links each rule without a source to the email
+    source of the same provider. The script is safe to run again.
+    """
     await init_db()
     async with async_session() as session:
         existing = await session.execute(select(FetchRule))

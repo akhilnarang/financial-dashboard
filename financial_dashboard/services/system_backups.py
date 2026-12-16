@@ -260,6 +260,18 @@ def _run_online_backup(source_path: Path, destination_path: Path) -> None:
     deadline = monotonic() + _BACKUP_TIMEOUT_SECONDS
 
     def enforce_deadline(_status: int, _remaining: int, _total: int) -> None:
+        """Stop the backup when it runs past its deadline.
+
+        SQLite calls this after each batch of pages.
+
+        Args:
+            _status: The status of the last step. Not used.
+            _remaining: The number of pages still to copy. Not used.
+            _total: The total number of pages. Not used.
+
+        Raises:
+            BackupTimeoutError: The deadline has passed.
+        """
         if monotonic() >= deadline:
             raise BackupTimeoutError("SQLite online backup timed out")
 
@@ -830,7 +842,17 @@ async def list_system_backups(
     *,
     limit: int,
 ) -> system_schemas.SystemBackupListResponse:
-    """List bounded sidecar metadata without opening backup database files."""
+    """List bounded sidecar metadata without opening backup database files.
+
+    Args:
+        session: The database session that identifies the database.
+        limit: The maximum number of backups to return.
+
+    Returns:
+        The backups with a status. The status tells when the database is not a
+        SQLite file, when another listing is in progress, or when the listing
+        fails.
+    """
     try:
         engine = database_engine(session)
     except Exception as exc:
@@ -889,7 +911,16 @@ async def list_system_backups(
 async def create_system_backup(
     session: AsyncSession,
 ) -> system_schemas.SystemBackupCreateResponse:
-    """Create, verify, hash, and atomically publish one online SQLite backup."""
+    """Create, verify, hash, and atomically publish one online SQLite backup.
+
+    Args:
+        session: The database session that identifies the database.
+
+    Returns:
+        The metadata of the new backup with a status. The status tells when the
+        database is not a SQLite file, when another backup is in progress, or
+        when the backup fails.
+    """
     try:
         engine = database_engine(session)
     except Exception as exc:

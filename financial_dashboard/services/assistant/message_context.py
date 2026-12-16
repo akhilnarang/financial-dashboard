@@ -35,6 +35,16 @@ _REF_RE = re.compile(r"(?:^|\n)Ref:\s*([A-Za-z0-9_-]{8,100})\s*\Z")
 async def resolve_reply(
     session: AsyncSession, *, chat_id: int, message_id: int
 ) -> TelegramMessageContext | None:
+    """Find what a Telegram message of the bot was about.
+
+    Args:
+        session: The database session to read from.
+        chat_id: The chat of the message.
+        message_id: The id of the message that the user replied to.
+
+    Returns:
+        The stored context of the message, or None when none is recorded.
+    """
     return await session.scalar(
         select(TelegramMessageContext).where(
             TelegramMessageContext.chat_id == chat_id,
@@ -46,6 +56,15 @@ async def resolve_reply(
 async def resolve_delivery_token(
     session: AsyncSession, token: str
 ) -> TelegramOutboundDelivery | None:
+    """Find an outbound delivery by its Ref token.
+
+    Args:
+        session: The database session to read from.
+        token: The delivery token printed in the message.
+
+    Returns:
+        The delivery, or None when no delivery has the token.
+    """
     return await session.scalar(
         select(TelegramOutboundDelivery).where(
             TelegramOutboundDelivery.delivery_token == token
@@ -64,6 +83,16 @@ async def recover_ref_context(
 
     The caller must first verify that the replied-to message was authored by
     this bot.  A token alone is never accepted as a free-text mutation target.
+
+    Args:
+        session: The database session. The function flushes but does not commit.
+        chat_id: The chat of the message.
+        message_id: The id of the message that the user replied to.
+        message_text: The text of that message, which holds the Ref token.
+
+    Returns:
+        The new context row. None when the text has no token, or the delivery
+        does not belong to this chat or is cancelled.
     """
     match = _REF_RE.search(message_text)
     if match is None:
@@ -135,6 +164,24 @@ async def record_physical_message(
     interaction_id: int | None = None,
     outbound_delivery_id: int | None = None,
 ) -> TelegramMessageContext:
+    """Store what one sent Telegram message was about.
+
+    A later reply to the message finds its conversation and its transaction
+    through this row.
+
+    Args:
+        session: The database session. The function flushes but does not commit.
+        chat_id: The chat of the message.
+        message_id: The id that Telegram gave the message.
+        context_kind: The kind of message, such as an assistant response.
+        conversation_id: The conversation of the message, or None.
+        transaction_id: The transaction that the message is about, or None.
+        interaction_id: The interaction that produced the message, or None.
+        outbound_delivery_id: The outbound delivery that sent the message, or None.
+
+    Returns:
+        The new context row.
+    """
     row = TelegramMessageContext(
         chat_id=chat_id,
         message_id=message_id,

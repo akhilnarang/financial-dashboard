@@ -31,7 +31,17 @@ def candidate_evidence(
     reason: str,
     gates: tuple[str, ...],
 ) -> dict:
-    """Return bounded, deterministic candidate evidence for operators."""
+    """Return bounded, deterministic candidate evidence for operators.
+
+    Args:
+        candidates: The ids of the stored transactions that the row could be.
+        reason: Why the row was not matched.
+        gates: The checks that refused the candidates.
+
+    Returns:
+        A dict with the first candidate ids in ascending order, the full count,
+        a flag that tells if ids were left out, the reason and the gates.
+    """
     ordered = sorted(candidates)
     return {
         "candidate_transaction_ids": ordered[:CANDIDATE_EVIDENCE_LIMIT],
@@ -50,5 +60,11 @@ def contended_miss(candidates: set[int]) -> bool:
     auto-import. A row with an *empty* set must still import — that is what
     keeps a genuinely new transaction from being dropped merely because an
     unrelated DB row shares its date and amount.
+
+    Args:
+        candidates: The ids of the stored transactions that the row could be.
+
+    Returns:
+        True when the row has a candidate.
     """
     return bool(candidates)

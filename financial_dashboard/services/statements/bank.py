@@ -83,6 +83,7 @@ from financial_dashboard.services.statements.skip_summary import import_skip_sum
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_statement_balance_note,
     send_transaction_notification,
@@ -201,8 +202,56 @@ class BankStatementProcessingError(Exception):
 # ---------------------------------------------------------------------------
 
 
-def parse_bank_statement(pdf_path: Path, bank: str, password: str | None = None):
-    """Parse a bank account statement PDF. Returns a ParsedBankStatement."""
+class CompatibleCandidates(NamedTuple):
+    """Candidate IDs from one date bucket that could match a statement row.
+
+    ``strong_ids`` is the subset with reference-substring evidence;
+    ``compatible_ids`` contains every candidate that passed the gates.
+    """
+
+    strong_ids: list[int]
+    compatible_ids: list[int]
+
+
+class RefreshIdentity(NamedTuple):
+    """What distinguishes two statement rows competing for the same DB row.
+
+    Two rows with equal identities are interchangeable as *winners*: pairing
+    either with the same DB row leaves it in the same state. ``counterparty``
+    holds the value enrichment would land — falling back to the narration
+    exactly as enrichment does — not the raw field, which would read two rows
+    with merely *absent* counterparties as identical. ``channel`` is not
+    written by any refresh today but stays as a semantic discriminator: rows
+    arriving through different channels are not obviously the same event, and
+    keeping it can only err toward a spare demotion.
+    """
+
+    counterparty: str
+    channel: str | None
+
+
+class ManualBankUploadResult(NamedTuple):
+    """Outcome of one manual bank statement upload."""
+
+    parsed: ParsedBankStatement | None
+    recon: dict | None
+    upload: BankStatementUpload | None
+    error: str | None
+
+
+def parse_bank_statement(
+    pdf_path: Path, bank: str, password: str | None = None
+) -> ParsedBankStatement:
+    """Parse a bank account statement PDF. Returns a ParsedBankStatement.
+
+    Args:
+        pdf_path: The path of the PDF file.
+        bank: The bank whose statement parser must be used.
+        password: The PDF password, or None for an open file.
+
+    Returns:
+        The parsed statement.
+    """
     return parse_bank_statement_pdf(pdf_path, bank, password)
 
 
@@ -440,17 +489,6 @@ def _is_statement_candidate_compatible(
     return False
 
 
-class CompatibleCandidates(NamedTuple):
-    """Candidate IDs from one date bucket that could match a statement row.
-
-    ``strong_ids`` is the subset with reference-substring evidence;
-    ``compatible_ids`` contains every candidate that passed the gates.
-    """
-
-    strong_ids: list[int]
-    compatible_ids: list[int]
-
-
 def _compatible_candidates(
     candidate_ids: list[int] | None,
     consumed_ids: set[int],
@@ -529,23 +567,6 @@ def _select_unique_compatible(candidates: CompatibleCandidates) -> int | None:
     if len(pool_to_use) == 1:
         return pool_to_use[0]
     return None
-
-
-class RefreshIdentity(NamedTuple):
-    """What distinguishes two statement rows competing for the same DB row.
-
-    Two rows with equal identities are interchangeable as *winners*: pairing
-    either with the same DB row leaves it in the same state. ``counterparty``
-    holds the value enrichment would land — falling back to the narration
-    exactly as enrichment does — not the raw field, which would read two rows
-    with merely *absent* counterparties as identical. ``channel`` is not
-    written by any refresh today but stays as a semantic discriminator: rows
-    arriving through different channels are not obviously the same event, and
-    keeping it can only err toward a spare demotion.
-    """
-
-    counterparty: str
-    channel: str | None
 
 
 def _refresh_identity(txn: BankTransaction) -> RefreshIdentity:
@@ -673,6 +694,15 @@ def reconcile_bank_statement(
     by reference.
 
     Returns a dict with matched, missing lists and balance verification.
+
+    Args:
+        parsed: The parsed statement.
+        db_transactions: The stored transactions of the account to match against.
+        account_id: The account that the statement belongs to.
+
+    Returns:
+        The reconciliation, with the ``matched`` and ``missing`` lists and the
+        result of the balance check.
     """
     stmt_txns: list[tuple[str, BankTransaction]] = [
         (txn.transaction_type, txn) for txn in parsed.transactions or []
@@ -989,6 +1019,12 @@ async def enrich_matched_transactions(recon: dict) -> int:
 
     A matched screenshot row gets a bank source, so it is no longer
     provisional and the 60-day sweep skips it.
+
+    Args:
+        recon: The reconciliation of the statement.
+
+    Returns:
+        The number of stored rows that gained a counterparty or a narration.
     """
     enriched = 0
     async with async_session() as session:
@@ -1122,12 +1158,26 @@ async def notify_balance_mismatches(
 
 
 def reconciliation_to_json(data: dict) -> str:
-    """Serialize reconciliation data to JSON."""
+    """Serialize reconciliation data to JSON.
+
+    Args:
+        data: The reconciliation dict.
+
+    Returns:
+        The JSON text to store on the upload row.
+    """
     return json.dumps(data)
 
 
 def reconciliation_from_json(data: str) -> dict:
-    """Deserialize reconciliation data from JSON."""
+    """Deserialize reconciliation data from JSON.
+
+    Args:
+        data: The JSON text from the upload row.
+
+    Returns:
+        The reconciliation dict.
+    """
     return json.loads(data)
 
 
@@ -1136,7 +1186,9 @@ def reconciliation_from_json(data: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _parse_pdf_bytes_sync(pdf_bytes: bytes, bank: str, password: str | None = None):
+def _parse_pdf_bytes_sync(
+    pdf_bytes: bytes, bank: str, password: str | None = None
+) -> ParsedBankStatement:
     """Save PDF bytes to temp file, parse, and clean up."""
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
         f.write(pdf_bytes)
@@ -1158,7 +1210,9 @@ def _last4(account_number: str | None) -> str | None:
     return mask_last4(account_number, partial=True)
 
 
-async def _find_bank_account(bank: str, parsed) -> "Account | None":
+async def _find_bank_account(
+    bank: str, parsed: ParsedBankStatement
+) -> "Account | None":
     """Find an existing bank_account Account. Returns None when no match;
     statements do not auto-create accounts.
     """
@@ -1301,7 +1355,7 @@ async def import_bank_row(
 
 
 async def import_missing_bank_txns(
-    session,
+    session: AsyncSession,
     upload: "BankStatementUpload",
     parsed: ParsedBankStatement,
     account: "Account",
@@ -1385,15 +1439,6 @@ async def import_missing_bank_txns(
             imported.append(txn)
 
     return imported
-
-
-class ManualBankUploadResult(NamedTuple):
-    """Outcome of one manual bank statement upload."""
-
-    parsed: ParsedBankStatement | None
-    recon: dict | None
-    upload: BankStatementUpload | None
-    error: str | None
 
 
 async def upload_bank_statement(
@@ -1510,7 +1555,20 @@ async def process_bank_statement_email(
 ) -> dict | None:
     """Try to process an email as a bank account statement.
 
-    Returns a dict with bank_statement_upload_id and stats if successful, None otherwise.
+    Returns a dict with bank_statement_upload_id and stats if successful, None
+    otherwise.
+
+    Args:
+        bank: The bank of the fetch rule.
+        raw_bytes: The raw email message.
+        email_subject: The subject line. It must name a statement and must not name a
+            card.
+        source_id: The id of the email source, used in the saved file name.
+        password_hint: The password hint from the email body, or None.
+
+    Returns:
+        The upload id and the import stats, or None when the email is not a
+        bank statement that can be processed.
     """
     subject_lower = (email_subject or "").lower()
 
@@ -1771,14 +1829,14 @@ async def process_bank_statement_email(
             session, upload, parsed, account, recon
         )
 
-        imported_txns: list[tuple[int, dict]] = []
+        imported_txns: list[NotifiedTransaction] = []
         for txn in imported_rows:
             account_obj = (
                 await session.get(Account, txn.account_id) if txn.account_id else None
             )
             card_obj = await session.get(Card, txn.card_id) if txn.card_id else None
             imported_txns.append(
-                (
+                NotifiedTransaction(
                     txn.id,
                     {
                         "bank": txn.bank,

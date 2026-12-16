@@ -21,7 +21,14 @@ router = APIRouter()
 
 @router.get("/system/info")
 async def system_info(session: AsyncSessionDep) -> system_schemas.SystemInfoResponse:
-    """Return deployed revision, runtime, parser, and schema metadata."""
+    """Return deployed revision, runtime, parser, and schema metadata.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The system metadata.
+    """
     return await get_system_info(session)
 
 
@@ -29,7 +36,14 @@ async def system_info(session: AsyncSessionDep) -> system_schemas.SystemInfoResp
 async def system_health(
     session: AsyncSessionDep,
 ) -> system_schemas.SystemHealthResponse:
-    """Return connectivity and bounded SQLite health diagnostics."""
+    """Return connectivity and bounded SQLite health diagnostics.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The health diagnostics.
+    """
     return await get_system_health(session)
 
 
@@ -38,7 +52,15 @@ async def system_foreign_key_check(
     session: AsyncSessionDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> system_schemas.ForeignKeyCheckResponse:
-    """Return a bounded list of SQLite foreign-key violations."""
+    """Return a bounded list of SQLite foreign-key violations.
+
+    Args:
+        session: The database session of the request.
+        limit: The maximum number of violations to return.
+
+    Returns:
+        The violations found, up to the limit.
+    """
     return await get_system_foreign_key_check(session, limit=limit)
 
 
@@ -47,7 +69,15 @@ async def system_backups(
     session: AsyncSessionDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> system_schemas.SystemBackupListResponse:
-    """List verified backup metadata without exposing filesystem paths."""
+    """List verified backup metadata without exposing filesystem paths.
+
+    Args:
+        session: The database session of the request.
+        limit: The maximum number of backups to return.
+
+    Returns:
+        The backup records.
+    """
     return await list_system_backups(session, limit=limit)
 
 
@@ -55,5 +85,12 @@ async def system_backups(
 async def system_backup_create(
     session: AsyncSessionDep,
 ) -> system_schemas.SystemBackupCreateResponse:
-    """Create and verify an online SQLite backup."""
+    """Create and verify an online SQLite backup.
+
+    Args:
+        session: The database session of the request.
+
+    Returns:
+        The record of the new backup.
+    """
     return await create_system_backup(session)

@@ -32,7 +32,7 @@ _ACQUISITION_TYPES = ("purchase", "switch_in", "switch-in", "buy", "allotment")
 _DISPOSAL_TYPES = ("redemption", "switch_out", "switch-out", "sell", "sold")
 
 
-def _to_decimal(value) -> Decimal | None:
+def _to_decimal(value: str | float | Decimal | None) -> Decimal | None:
     """Parse a CAS numeric field into a finite ``Decimal``, or ``None``.
 
     Strings, ints, floats and existing Decimals are accepted because the input
@@ -194,6 +194,13 @@ def extract_lots_from_payload(payload: dict) -> LotExtractionResult:
     Repeated complete rows retain source multiplicity and receive a zero-based
     occurrence within their source identity.  ``LotExtractionResult`` remains
     tuple-compatible for existing unpacking and index access.
+
+    Args:
+        payload: The parsed CAS statement as a JSON-style dict.
+
+    Returns:
+        The complete lots and the transactions that were excluded, each with
+        its reason.
     """
     lots: list[CompleteLot] = []
     exclusions: list[LotExclusion] = []

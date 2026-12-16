@@ -214,7 +214,15 @@ def _find_closing_quote(text: str, start: int, closing: str) -> int | None:
 
 
 def has_global_no_change(text: str) -> bool:
-    """Return whether the turn explicitly forbids all changes."""
+    """Return whether the turn explicitly forbids all changes.
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        True when a clause forbids all changes. A clause that asks to change
+        the category or the note does not count.
+    """
     for clause in re.split(r"[,.;:!?\n]", text):
         normalized_clause = normalize_text(clause).strip()
         if re.search(
@@ -230,11 +238,26 @@ def has_global_no_change(text: str) -> bool:
 
 
 def has_ambiguous_intent(text: str) -> bool:
+    """Tell if the turn is unsure or offers alternatives.
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        True when the text has a word of doubt or a choice between two options.
+    """
     return bool(_AMBIGUOUS_INTENT.search(text))
 
 
 def has_non_mutating_intent(text: str) -> bool:
-    """Return whether the turn begins as a read or preservation request."""
+    """Return whether the turn begins as a read or preservation request.
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        True when the text starts with a read or a keep request.
+    """
     return bool(_NON_MUTATING_START.search(normalize_text(text).strip()))
 
 
@@ -318,7 +341,16 @@ _LINE_BREAKS = r"\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
 
 def parse_instruction(text: str) -> InstructionParts:
-    """Split application-bounded note content from the remaining instructions."""
+    """Split application-bounded note content from the remaining instructions.
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        The instruction text without the note content, the note content or
+        None, a flag that tells if a category instruction follows the note, and
+        a flag that tells if the note used the short form.
+    """
     match = re.search(
         rf"(?:\b(?:set|change|update|add|write)\s+(?:the\s+)?note[^\S{_LINE_BREAKS}]*"
         rf"(?:(?:to|as|is)\b|[:=])?[^\S{_LINE_BREAKS}]*|\bnote[^\S{_LINE_BREAKS}]*:[^\S{_LINE_BREAKS}]*"
@@ -368,12 +400,29 @@ def parse_instruction(text: str) -> InstructionParts:
 
 
 def instruction_view(text: str) -> str:
-    """Return the application-derived text used for privileged intent checks."""
+    """Return the application-derived text used for privileged intent checks.
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        The text without the note content. Words inside a note must not
+        trigger an intent check.
+    """
     return parse_instruction(text).text
 
 
 def negates_target(text: str, target: str) -> bool:
-    """Return whether a negation cue governs this specific target phrase."""
+    """Return whether a negation cue governs this specific target phrase.
+
+    Args:
+        text: The instruction text.
+        target: The word or slug that could be negated. Underscores count as spaces.
+
+    Returns:
+        True when a negation comes a few words before the target in the same
+        clause.
+    """
     target_text = normalize_text(target.replace("_", " ")).strip()
     if not target_text:
         return False
@@ -398,6 +447,10 @@ def preserves_target(text: str, target: str) -> bool:
     Args:
         text: The instruction text.
         target: A regex alternation of target words, such as "note|memo".
+
+    Returns:
+        True when one clause asks to keep, leave, preserve or retain the
+        target.
     """
     return any(
         re.search(
@@ -412,12 +465,31 @@ def preserves_target(text: str, target: str) -> bool:
 
 
 def evidence_is_current(user_text: str, evidence: str) -> bool:
-    """Require the model's evidence to be an exact span of this user turn."""
+    """Require the model's evidence to be an exact span of this user turn.
+
+    Args:
+        user_text: The text of the current user turn.
+        evidence: The quote that the model gives as its reason.
+
+    Returns:
+        True when the evidence is not empty and occurs in the user text. The
+        match ignores case.
+    """
     cleaned = evidence.strip()
     return bool(cleaned) and cleaned.casefold() in user_text.casefold()
 
 
 def mentions_category(text: str, category_slug: str) -> bool:
+    """Tell if the text names a category in whole words.
+
+    Args:
+        text: The text to search.
+        category_slug: The category slug. Underscores count as spaces.
+
+    Returns:
+        True when the words of the slug occur in the text. The match ignores
+        case.
+    """
     words = normalize_text(category_slug.replace("_", " ")).strip().casefold()
     normalized = normalize_text(text).casefold()
     if not words:
@@ -430,7 +502,17 @@ def merchant_rule_is_explicit(
     evidence: str,
     category_slug: str,
 ) -> bool:
-    """Authorize a durable rule only from a current-turn durable cue."""
+    """Authorize a durable rule only from a current-turn durable cue.
+
+    Args:
+        user_text: The text of the current user turn.
+        evidence: The quote that the model gives as its reason.
+        category_slug: The category that the rule would assign.
+
+    Returns:
+        True when the user text and the evidence each have a clause that asks
+        for a lasting rule and names the category, and no clause denies it.
+    """
     # An explicit denial vetoes any positive durable cue in another clause.
     if any(
         negates_target(text, target)
@@ -442,6 +524,15 @@ def merchant_rule_is_explicit(
         return False
 
     def clause_authorizes(clause: str) -> bool:
+        """Tell if one clause asks for a lasting rule for the category.
+
+        Args:
+            clause: One clause of the text.
+
+        Returns:
+            True when the clause has a lasting-rule cue and the category, and
+            negates neither.
+        """
         cue = _DURABLE_RULE_CUE.search(clause)
         return bool(
             cue
@@ -503,7 +594,14 @@ def intent_signals(user_text: str) -> IntentSignals:
 
 
 def is_direct_affirmative(user_text: str) -> bool:
-    """Recognize a terse reply to an application-authored confirmation."""
+    """Recognize a terse reply to an application-authored confirmation.
+
+    Args:
+        user_text: The reply of the user.
+
+    Returns:
+        True when the whole reply is a short confirmation, such as a yes.
+    """
     return bool(_AFFIRMATIVE.fullmatch(user_text.strip()))
 
 
@@ -533,7 +631,17 @@ def is_generic_counterparty(counterparty: str | None) -> bool:
 
 
 def derive_merchant_pattern(counterparty: str | None) -> str:
-    """Derive and validate the V1 rule pattern from trusted transaction data."""
+    """Derive and validate the V1 rule pattern from trusted transaction data.
+
+    Args:
+        counterparty: The counterparty of the transaction, or None.
+
+    Returns:
+        The normalized counterparty, used as the rule pattern.
+
+    Raises:
+        ValueError: The counterparty is too generic to identify a merchant.
+    """
     if is_generic_counterparty(counterparty):
         raise ValueError("Transaction counterparty is too generic for a merchant rule")
     return normalize_text(counterparty or "").strip()

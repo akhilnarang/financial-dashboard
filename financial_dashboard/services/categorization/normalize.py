@@ -22,6 +22,12 @@ def normalize_text(s: str | None) -> str:
     Regex handles the char-class replacement; the whitespace collapse is the
     idiomatic ``" ".join(... .split())`` rather than a second regex. Returns ""
     for None/empty.
+
+    Args:
+        s: The text, or None.
+
+    Returns:
+        The lower-case tokens joined by single spaces.
     """
     if not s:
         return ""
@@ -35,6 +41,13 @@ def normalize_counterparty(s: str | None) -> str:
     etc.) — e.g. ``"Foo Bar @upi" -> "foobarupi"`` — so the same party compares
     equal across narration formats. Pure ``str`` methods (``isalnum``); no regex
     needed. Returns "" for None/empty.
+
+    Args:
+        s: The counterparty, or None.
+
+    Returns:
+        The lower-case letters and digits of the value, with nothing between
+        them.
     """
     if not s:
         return ""
@@ -48,6 +61,13 @@ def redact_pii(s: str | None) -> str:
     (card / account / long reference numbers) becomes ``[redacted-num]``. These
     are positional digit patterns that ``str`` methods can't express, so regex
     is the right tool. Returns "" for None/empty.
+
+    Args:
+        s: The text, or None.
+
+    Returns:
+        The text with each phone number and each long digit run replaced by a
+        marker.
     """
     if not s:
         return ""
@@ -94,6 +114,13 @@ def redact_names(s: str | None, tokens: Sequence[str]) -> str:
     merchant name (e.g. a shop literally named 'Roe') is also masked. That
     matches the intent — remove the name wherever it appears — at the cost of an
     occasional merchant false-positive.
+
+    Args:
+        s: The text, or None.
+        tokens: The name tokens to remove.
+
+    Returns:
+        The text with each name replaced by one marker.
     """
     if not s:
         return ""

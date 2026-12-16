@@ -54,6 +54,7 @@ Batch usage:
 
 import logging
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,6 +114,13 @@ class LinkContext:
     Slice CC when the SMS body carries no mask."""
 
 
+class CardMatch(NamedTuple):
+    """The account and card that a card mask denotes."""
+
+    account_id: int
+    card_id: int
+
+
 def expected_account_type(email_type: str | None) -> str | None:
     """Infer the Account.type a transaction's email_type implies.
 
@@ -122,6 +130,9 @@ def expected_account_type(email_type: str | None) -> str | None:
       - "bank_account" for any '*_account_*' or '*_dc_*' email_type (the
         debit-card-on-savings shape)
       - None when the email_type doesn't carry an account-vs-card hint
+
+    Args:
+        email_type: The parser type of the alert, or None.
     """
     if not email_type:
         return None
@@ -140,6 +151,12 @@ async def build_link_context(session: AsyncSession) -> LinkContext:
     Call this once before processing a batch of transactions. The
     returned LinkContext is a plain Python object — no further DB
     queries are needed until you want to refresh it.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        The lookup tables of accounts and cards, keyed by bank and mask.
     """
     ctx = LinkContext()
 
@@ -182,7 +199,7 @@ async def build_link_context(session: AsyncSession) -> LinkContext:
 
 def _find_card_match(
     ctx: LinkContext, bank_key: str, incoming: str
-) -> tuple[int, int] | None:
+) -> CardMatch | None:
     """Find the card in *bank_key* whose stored mask *incoming* can denote.
 
     Both sides are normalized masks, matched positionally.
@@ -190,7 +207,7 @@ def _find_card_match(
     Logs a warning when several cards match (ambiguous — refuse to guess).
     """
     matches = [
-        (acct_id, card_id)
+        CardMatch(acct_id, card_id)
         for stored, acct_id, card_id in ctx.cards_by_bank.get(bank_key, [])
         if mask_matches(incoming, stored)
     ]
@@ -266,6 +283,14 @@ def link_transaction(ctx: LinkContext, txn: Transaction) -> bool:
        When neither mask is present and the bank has exactly one account
        registered, we link to it.  This covers banks that never include a
        mask in their emails (some UPI alert formats).
+
+    Args:
+        ctx: The lookup tables from ``build_link_context``.
+        txn: The transaction to link. The function changes it in place.
+
+    Returns:
+        True when the function set the account. False when the transaction was
+        already linked or no rule matched.
     """
     if txn.account_id is not None:
         # Already linked -- nothing to do.

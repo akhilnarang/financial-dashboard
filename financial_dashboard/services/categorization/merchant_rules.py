@@ -8,6 +8,7 @@ get_merchant_rules() — no DB round-trips in the hot path.
 
 import asyncio
 import logging
+from typing import NamedTuple
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,11 +26,18 @@ logger = logging.getLogger(__name__)
 
 # Module-level ordered cache: list of (pattern, category) in match priority
 # order (lower priority number first, then longer pattern first for specificity).
-_cache: list[tuple[str, str]] = []
+_cache: list[MerchantPattern] = []
 # Hold across query and publish, so an older read cannot replace a newer one.
 _reload_lock = asyncio.Lock()
 # Rules match by substring. A shorter pattern matches almost every row.
 MIN_PATTERN_LENGTH = 3
+
+
+class MerchantPattern(NamedTuple):
+    """One cached merchant rule."""
+
+    pattern: str
+    category: str
 
 
 async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
@@ -40,9 +48,12 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
 
     _session: inject an AsyncSession for testing (uses the global engine's
     async_session when None).
+
+    Args:
+        _session: A session to read from. None opens a new session.
     """
 
-    async def _query(s) -> None:
+    async def _query(s: AsyncSession) -> None:
         stmt = (
             select(MerchantRule.pattern, MerchantRule.category)
             .where(MerchantRule.active.is_(True))
@@ -56,7 +67,9 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
         _cache.clear()
         # Defensive: skip blank patterns — an empty substring matches everything.
         _cache.extend(
-            (r.pattern, r.category) for r in rows if (r.pattern or "").strip()
+            MerchantPattern(r.pattern, r.category)
+            for r in rows
+            if (r.pattern or "").strip()
         )
         logger.info("Loaded %d merchant rules", len(_cache))
 
@@ -68,8 +81,12 @@ async def load_merchant_rules(_session: AsyncSession | None = None) -> None:
                 await _query(session)
 
 
-def get_merchant_rules() -> tuple[tuple[str, str], ...]:
-    """Return cached (pattern, category) tuples in priority order."""
+def get_merchant_rules() -> tuple[MerchantPattern, ...]:
+    """Return cached (pattern, category) tuples in priority order.
+
+    Returns:
+        A copy of the cached rules. The matcher must try them in this order.
+    """
     return tuple(_cache)
 
 
@@ -87,6 +104,19 @@ async def add_merchant_rule(
 
     Does NOT refresh the module-level cache — caller calls load_merchant_rules()
     after committing if an up-to-date cache is needed.
+
+    Args:
+        session: The database session. The caller commits.
+        pattern: The merchant text to match.
+        category: The slug of an active category.
+        priority: The priority of the rule. A lower value is tried first.
+
+    Returns:
+        The normalized pattern that is stored.
+
+    Raises:
+        ValueError: The pattern is too short, or the category is not a valid
+            active slug.
     """
     pattern = normalize_text(pattern)
     if len(pattern) < MIN_PATTERN_LENGTH:
@@ -122,7 +152,14 @@ async def add_merchant_rule(
 
 
 async def list_merchant_rules(session: AsyncSession) -> list[MerchantRule]:
-    """Return all merchant rules ordered by priority ASC, length DESC, id ASC."""
+    """Return all merchant rules ordered by priority ASC, length DESC, id ASC.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        All merchant rules, active or not, in match order.
+    """
     stmt = select(MerchantRule).order_by(
         MerchantRule.priority.asc(),
         func.length(MerchantRule.pattern).desc(),

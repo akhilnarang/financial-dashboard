@@ -66,7 +66,12 @@ from pathlib import Path
 
 from sqlalchemy import bindparam, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from scripts.synth import constants as C
 from scripts.synth.identity import (
@@ -76,7 +81,7 @@ from scripts.synth.identity import (
     load_identity,
 )
 from scripts.synth.ids import bulk_txn_pk
-from scripts.synth.models import Scenario
+from scripts.synth.models import Scenario, SynthTransaction
 from scripts.synth.safety import assert_synthetic_db_path
 from scripts.synth.scenario import PROFILES
 
@@ -114,8 +119,16 @@ def _db_url(db_path: Path) -> str:
     return f"sqlite+aiosqlite:///{db_path}"
 
 
-async def create_synthetic_engine(db_path: str | Path):
-    """Create an async engine for the (already-validated) synthetic DB path."""
+async def create_synthetic_engine(db_path: str | Path) -> AsyncEngine:
+    """Create an async engine for the (already-validated) synthetic DB path.
+
+    Args:
+        db_path: The path of the synthetic database. The function refuses a path that is
+            not a synthetic target.
+
+    Returns:
+        The engine. The tables exist. The caller must dispose of the engine.
+    """
     path = assert_synthetic_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_async_engine(_db_url(path), echo=False)
@@ -126,7 +139,11 @@ async def create_synthetic_engine(db_path: str | Path):
 
 async def drop_synthetic_db(db_path: str | Path) -> None:
     """Delete the synthetic DB file (and SQLite sidecars). Path must pass the
-    synthetic guard. Caller must have already confirmed via ``safety``."""
+    synthetic guard. Caller must have already confirmed via ``safety``.
+
+    Args:
+        db_path: The path of the synthetic database.
+    """
     path = assert_synthetic_db_path(db_path)
     for suffix in ("", "-wal", "-shm", "-journal"):
         candidate = Path(str(path) + suffix)
@@ -159,6 +176,16 @@ async def load_scenario(
       stale rows and no PK collisions. The identity stamp is written *only* on
       full success, so a failed/partial load leaves a stale/missing stamp and
       the next run resets and rebuilds (recoverable).
+
+    Args:
+        scenario: The generated scenario.
+        db_path: The path of the synthetic database. The function refuses a path that is
+            not a synthetic target.
+        fidelity_txn_count: The number of transactions for the fidelity lane. None uses
+            the default of the profile.
+
+    Returns:
+        The number of rows inserted per table in this run.
     """
     path = assert_synthetic_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -699,7 +726,7 @@ async def _load_fidelity_transactions(
     stats["fidelity_sms_enriched"] = enriched_via_sms
 
 
-def _stamp_category(row, t) -> None:
+def _stamp_category(row, t: SynthTransaction) -> None:
     """Stamp the scenario's intended ``category`` + ``category_method`` onto a
     fidelity-lane row created by ``merge_transaction``.
 
@@ -897,7 +924,7 @@ def _message_id(stable_txn_id: str) -> str:
     return f"<{stable_txn_id}@synthetic.local>"
 
 
-def _received_at(t, as_of: datetime.date) -> datetime.datetime:
+def _received_at(t: SynthTransaction, as_of: datetime.date) -> datetime.datetime:
     """The email received_at for a transaction. Falls back to noon on ``as_of``
     when the row is undated (``transaction_date is None``) — an undated
     transaction is a legitimate row shape the cashflow report's Undated footnote
@@ -909,7 +936,7 @@ def _received_at(t, as_of: datetime.date) -> datetime.datetime:
     return datetime.datetime.combine(as_of, datetime.time(12, 0))
 
 
-def _txn_data(t) -> dict:
+def _txn_data(t: SynthTransaction) -> dict:
     return {
         "bank": t.bank,
         "email_type": t.email_type,
@@ -928,7 +955,7 @@ def _txn_data(t) -> dict:
     }
 
 
-def _proxy_txn(t):
+def _proxy_txn(t: SynthTransaction) -> Transaction:
     """A lightweight stand-in carrying the linker-relevant fields, so the
     linker mutates something cheap before we copy the resolved ids back."""
     from financial_dashboard.db.models import Transaction
@@ -952,7 +979,15 @@ async def count_rows(db_path: str | Path) -> dict[str, int]:
     coerced to zero: swallowing it would let manifest drift pass verification
     undetected. Only SQLite's ``no such table`` (error code 1 / message) is
     treated as "absent → 0"; everything else re-raises so a broken count is
-    loud."""
+    loud.
+
+    Args:
+        db_path: The path of the synthetic database.
+
+    Returns:
+        The row count per table, with the same keys as ``Scenario.counts``. The ``_raw``
+        key holds the count of each database table.
+    """
     path = assert_synthetic_db_path(db_path)
     engine = create_async_engine(_db_url(path), echo=False)
     raw_tables = (
