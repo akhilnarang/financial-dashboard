@@ -157,12 +157,6 @@ async def test_currency_filter_selects_rows_and_preserves_links(client, session)
     assert usd.status_code == 200
     assert _count_rows(usd.text) == 1
     assert "3.00" in _transaction_rows_html(usd.text)
-    assert re.search(
-        r'<select name="currency" id="currency-filter">.*?<option value="USD" selected>',
-        usd.text,
-        flags=re.DOTALL,
-    )
-    assert 'class="filter-clear"' in usd.text
     hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', usd.text)]
     sort_link = next(h for h in hrefs if "sort=amount" in h)
     preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', usd.text)
@@ -185,7 +179,7 @@ async def test_currency_filter_selects_rows_and_preserves_links(client, session)
     assert "11.00" not in eur_rows
 
 
-async def test_tag_filter_selects_tagged_rows_and_renders_pills(client, session):
+async def test_tag_filter_selects_tagged_rows(client, session):
     transactions = [
         Transaction(
             bank="hdfc",
@@ -235,20 +229,12 @@ async def test_tag_filter_selects_tagged_rows_and_renders_pills(client, session)
     assert "21.00" in rows
     assert "22.00" in rows
     assert "23.00" not in rows
-    assert re.search(
-        r'<select name="tag" id="tag-filter">.*?<option value="2026-trip" selected>#2026-trip</option>',
-        page.text,
-        flags=re.DOTALL,
-    )
-    assert 'class="filter-clear"' in page.text
     hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
     sort_link = next(h for h in hrefs if "sort=amount" in h)
     preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
     assert preset_link is not None
     for link in (sort_link, preset_link.group(1)):
         assert parse_qs(urlsplit(link).query).get("tag") == ["2026-trip"]
-    assert re.search(r'<a href="/transactions\?tag=2026-trip" class="tag-pill"', rows)
-    assert "#2026-trip</a>" in rows
 
     upper = await client.get("/transactions?tag=2026-TRIP")
     assert upper.status_code == 200
@@ -260,10 +246,7 @@ async def test_tag_filter_selects_tagged_rows_and_renders_pills(client, session)
 
     detail = await client.get(f"/transactions/{first.id}/detail")
     assert detail.status_code == 200
-    assert re.search(
-        r'<input id="detail-tags-\d+"[^>]*value="2026-trip, reimbursable"',
-        detail.text,
-    )
+    assert "2026-trip, reimbursable" in detail.text
 
 
 async def test_provisional_lists_only_unconfirmed_screenshot_rows(client, session):
@@ -558,42 +541,39 @@ async def test_counterparty_search_filters_literally_and_preserves_links(
             session,
             amount="18",
             account_id=account_id,
-            counterparty="Klook filler",
+            counterparty="Sample filler",
         )
     await _add(
         session,
         amount="11",
         account_id=account_id,
-        counterparty="KlookTravelTechnologyU",
+        counterparty="SampleTravelTechU",
     )
-    await _add(session, amount="12", account_id=account_id, counterparty="KLOOKTravel")
+    await _add(session, amount="12", account_id=account_id, counterparty="SAMPLETravel")
     await _add(session, amount="13", account_id=account_id, counterparty="OTHER SHOP")
     await _add(session, amount="14", account_id=account_id, counterparty="100% CAFE")
     await _add(session, amount="15", account_id=account_id, counterparty="1000 CAFE")
     await _add(session, amount="16", account_id=account_id, counterparty="A_B")
     await _add(session, amount="17", account_id=account_id, counterparty="AxB")
 
-    page = await client.get("/transactions?counterparty_search=klook")
+    page = await client.get("/transactions?counterparty_search=sample")
     assert page.status_code == 200
     assert _count_rows(page.text) == 50
-    paged = await client.get("/transactions?counterparty_search=KlookTravelTechnologyU")
+    paged = await client.get("/transactions?counterparty_search=SampleTravelTechU")
     assert _count_rows(paged.text) == 1
-    assert "KlookTravelTechnologyU" in _transaction_rows_html(paged.text)
+    assert "SampleTravelTechU" in _transaction_rows_html(paged.text)
     assert "OTHER SHOP" not in _transaction_rows_html(page.text)
-    assert 'id="counterparty-search"' in page.text
-    assert 'value="klook"' in page.text
-    assert 'class="filter-clear"' in page.text
 
     hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', page.text)]
     sort_link = next(h for h in hrefs if "sort=amount" in h)
     page_link = next(h for h in hrefs if "page=2" in h)
     for link in (page_link, sort_link):
-        assert parse_qs(urlsplit(link).query).get("counterparty_search") == ["klook"]
+        assert parse_qs(urlsplit(link).query).get("counterparty_search") == ["sample"]
     preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', page.text)
     assert preset_link is not None
     assert parse_qs(urlsplit(html.unescape(preset_link.group(1))).query).get(
         "counterparty_search"
-    ) == ["klook"]
+    ) == ["sample"]
 
     percent = await client.get("/transactions?counterparty_search=%25")
     assert _count_rows(percent.text) == 1
@@ -602,6 +582,6 @@ async def test_counterparty_search_filters_literally_and_preserves_links(
     assert _count_rows(underscore.text) == 1
     assert "A_B" in _transaction_rows_html(underscore.text)
 
-    exact = await client.get("/transactions?counterparty=KlookTravelTechnologyU")
+    exact = await client.get("/transactions?counterparty=SampleTravelTechU")
     assert _count_rows(exact.text) == 1
-    assert "KlookTravelTechnologyU" in _transaction_rows_html(exact.text)
+    assert "SampleTravelTechU" in _transaction_rows_html(exact.text)

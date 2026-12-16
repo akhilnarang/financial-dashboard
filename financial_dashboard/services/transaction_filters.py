@@ -178,9 +178,12 @@ class TransactionFilters(BaseModel):
         if self.uncategorized:
             clauses.append(UNCATEGORIZED)
         if self.category_null:
-            # Narrower than uncategorized: only the rows with no category.
+            # Narrower than uncategorized: only the rows with no category, so a
+            # report line that counts them links to exactly those rows.
             clauses.append(BLANK_CATEGORY)
         if self.internal:
+            # The account scope decides which slugs are internal: over the bank a
+            # card bill is money that leaves it.
             clauses.append(
                 Transaction.category.in_(tuple(internal_slugs_for_scope(self.scope)))
             )
@@ -200,6 +203,7 @@ class TransactionFilters(BaseModel):
         if self.undated:
             clauses.extend((Transaction.transaction_date.is_(None), NOT_VOIDED))
         if self.provisional:
+            # A bank match appends its source, so a bare "screenshot" is unconfirmed.
             clauses.extend((Transaction.source == "screenshot", NOT_VOIDED))
         if (account_scope := scope_predicate(self.scope)) is not None:
             clauses.append(account_scope)

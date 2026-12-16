@@ -97,32 +97,6 @@ CATEGORY_METHOD_LABELS: dict[str, str] = {
 }
 
 
-def _clean_str(value: str | None) -> str | None:
-    """Strip whitespace and map an empty value to None.
-
-    Args:
-        value: Raw query value.
-
-    Returns:
-        The stripped value, or ``None`` when it is empty.
-    """
-    stripped = value.strip() if value else ""
-    return stripped or None
-
-
-def _clean_upper(value: str | None) -> str | None:
-    """Strip whitespace and upper-case a query value.
-
-    Args:
-        value: Raw query value.
-
-    Returns:
-        The upper-cased value, or None when it is empty.
-    """
-    cleaned = _clean_str(value)
-    return cleaned.upper() if cleaned else None
-
-
 async def _list_currencies(
     session: AsyncSession, active_currency: str | None
 ) -> list[str]:
@@ -540,8 +514,8 @@ async def transaction_list(
         )
     date_from = normalized_date_from.query_value
     date_to = normalized_date_to.query_value
-    clean_counterparty_search = _clean_str(counterparty_search)
-    clean_currency = _clean_upper(currency)
+    clean_counterparty_search = (counterparty_search or "").strip() or None
+    clean_currency = (currency or "").strip().upper() or None
     clean_tag = clean_tag_query(tag)
 
     page_filters = TransactionFilters(
@@ -695,8 +669,6 @@ async def transaction_list(
     query = page_filters.query()
     base_qs = urlencode(query)
     date_presets = _date_preset_links(page_filters, sort, order)
-
-    # Page window: show pages around current.
 
     return templates.TemplateResponse(
         request,

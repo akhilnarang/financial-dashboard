@@ -283,11 +283,11 @@
         <div class="text-sm text-muted" style="margin-bottom: 0.45rem;">Filtered totals</div>
         <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
             <dt>Credits</dt>
-            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">+₹{{ "{:,.2f}".format(summary.credits) }}</dd>
+            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">+{{ summary.credits|inr_exact }}</dd>
             <dt>Debits</dt>
-            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">&minus;₹{{ "{:,.2f}".format(summary.debits) }}</dd>
+            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">&minus;{{ summary.debits|inr_exact }}</dd>
             <dt>Net</dt>
-            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{% if summary.net < 0 %}&minus;{% else %}+{% endif %}₹{{ "{:,.2f}".format(summary.net|abs) }}</dd>
+            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{% if summary.net < 0 %}&minus;{% else %}+{% endif %}{{ summary.net|abs|inr_exact }}</dd>
         </dl>
         {% if summary.foreign_count %}
         <p class="text-sm text-muted" data-total="foreign" style="margin: 0.45rem 0 0;">{{ summary.foreign_count }} foreign-currency {{ "row" if summary.foreign_count == 1 else "rows" }} not counted.</p>
@@ -295,7 +295,7 @@
     </article>
     <article class="card" id="selected-totals-card" hidden style="margin: 0; padding: 0.85rem 1rem;">
         <div class="selected-totals-head">
-            <span class="text-sm text-muted">Selected totals (<span data-selected-total="count">0</span>)</span>
+            <span class="text-sm text-muted">Selected on this page (<span data-selected-total="count">0</span>)</span>
             <button type="button" id="clear-selection-btn" class="selected-totals-clear">Clear</button>
         </div>
         <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
@@ -304,7 +304,7 @@
             <dt>Debits</dt>
             <dd class="amt amt-debit" data-selected-total="debits" style="margin: 0; text-align: right;">&minus;₹0.00</dd>
             <dt>Net</dt>
-            <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">₹0.00</dd>
+            <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">+₹0.00</dd>
         </dl>
         <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
         <div class="selected-bulk-tags">
