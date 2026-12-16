@@ -1,8 +1,8 @@
 """Application settings and Fernet key factory for financial-dashboard.
 
 Settings are loaded from environment variables or a .env file via
-pydantic-settings. All fields have defaults except EMAIL_SOURCE_MASTER_KEY,
-which should be set to a Fernet key generated with:
+pydantic-settings. All fields have defaults. EMAIL_SOURCE_MASTER_KEY defaults
+to empty, but you must set it to a Fernet key generated with:
 
     python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 

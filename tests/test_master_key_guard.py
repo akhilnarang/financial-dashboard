@@ -12,7 +12,7 @@ import pytest
 
 import financial_dashboard.services.settings as settings_mod
 from financial_dashboard.config import Settings
-from financial_dashboard.db import EmailSource, Setting
+from financial_dashboard.db import Account, EmailSource, Setting
 from financial_dashboard.services.settings import assert_master_key_or_no_secrets
 
 pytestmark = pytest.mark.anyio
@@ -71,3 +71,22 @@ async def test_key_set_or_allow_ephemeral_does_not_raise(session, monkeypatch):
 
     monkeypatch.setattr(settings_mod, "settings", _settings(allow_ephemeral=True))
     await assert_master_key_or_no_secrets(session)
+
+
+async def test_saved_statement_password_trips_the_guard(session, monkeypatch):
+    monkeypatch.setattr(settings_mod, "settings", _settings())
+    session.add(Account(bank="synthetic", label="Synthetic card", type="credit_card"))
+    await session.commit()
+    await assert_master_key_or_no_secrets(session)
+
+    session.add(
+        Account(
+            bank="synthetic",
+            label="Locked card",
+            type="credit_card",
+            statement_password="encrypted-password",
+        )
+    )
+    await session.commit()
+    with pytest.raises(SystemExit):
+        await assert_master_key_or_no_secrets(session)
