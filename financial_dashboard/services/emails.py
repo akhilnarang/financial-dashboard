@@ -3,13 +3,14 @@
 import datetime
 import logging
 from decimal import Decimal
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import IST, email_received_at_ist
 from financial_dashboard.db import (
+    FetchRule,
     Account,
     BankStatementUpload,
     Card,
@@ -35,7 +36,7 @@ from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
 from financial_dashboard.services.ledger_gate import non_ledger_kind
-from financial_dashboard.services.linker import link_transaction
+from financial_dashboard.services.linker import LinkContext, link_transaction
 from financial_dashboard.services.reminders import check_payment_received
 from financial_dashboard.services.settings import (
     get_setting_int,
@@ -51,13 +52,36 @@ from financial_dashboard.services.statements.cc import (
 )
 from financial_dashboard.services.telegram import (
     build_account_label,
+    NotifiedTransaction,
     send_bulk_summary,
     send_disambiguation_prompt,
     send_enrichment_notification,
     send_transaction_notification,
 )
 
+if TYPE_CHECKING:
+    from financial_dashboard.services.txn_merge import EnrichmentDiff
+
 logger = logging.getLogger(__name__)
+
+
+class ProcessedEmailParse(NamedTuple):
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    parsed_email: ParsedEmail | None
+
+
+class EmailDispatchResult(NamedTuple):
+    """Outcome of dispatching one raw email to the parse+route pipeline."""
+
+    error: str | None
+    txn_data: dict | None
+    password_hint: str | None
+    stmt_result: dict | None
+    recognized_non_transaction: bool
+    # Kept out of txn_data, which is unpacked into a Transaction row.
+    ledger_role: str = "primary"
 
 
 def _serialize_datetime(value: datetime.datetime | None) -> str | None:
@@ -145,13 +169,6 @@ def _disambiguate_am_pm(
         if best is None or gap < best[0]:
             best = (gap, cand_time)
     return best[1] if best is not None else parsed_time
-
-
-class ProcessedEmailParse(NamedTuple):
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    parsed_email: ParsedEmail | None
 
 
 def _process_email_full(bank: str, raw_bytes: bytes) -> ProcessedEmailParse:
@@ -301,18 +318,6 @@ _STATEMENT_KINDS = {
 }
 
 
-class EmailDispatchResult(NamedTuple):
-    """Outcome of dispatching one raw email to the parse+route pipeline."""
-
-    error: str | None
-    txn_data: dict | None
-    password_hint: str | None
-    stmt_result: dict | None
-    recognized_non_transaction: bool
-    # Kept out of txn_data, which is unpacked into a Transaction row.
-    ledger_role: str = "primary"
-
-
 async def _dispatch_email_summary(
     *,
     bank: str,
@@ -386,6 +391,18 @@ async def parse_email_by_kind(
     Transaction and statement successes populate their respective result field.
     Recognized no-ledger notices instead set ``recognized_non_transaction``;
     all other result-less outcomes retain an error so they remain retryable.
+
+    Args:
+        bank: The bank of the fetch rule.
+        email_kind: The email kind of the fetch rule. None lets the content decide.
+        raw_bytes: The raw email message.
+        subject: The subject line of the email.
+        source_id: The id of the email source, or None.
+        log_ref: A short reference to the email for log lines.
+
+    Returns:
+        The dispatch result. It holds transaction data, a statement result, a
+        recognized-notice flag, or an error.
     """
     # CAS emails short-circuit: the bank/CC HTML parser doesn't apply, and we
     # don't want statement-fallback routing to run on them.
@@ -538,16 +555,34 @@ async def parse_email_by_kind(
 
 async def handle_polled_email(
     *,
-    rule,
+    rule: FetchRule,
     provider: str,
     source_id: int,
     msg_id: str,
     remote_id: str,
     raw_bytes: bytes,
     should_notify: bool,
-    link_context,
+    link_context: LinkContext,
     stats: dict,
 ) -> None:
+    """Process one newly fetched email from end to end.
+
+    Parse the email, store its row, and create or enrich the transaction or
+    statement that it describes. Then send the notifications.
+
+    Args:
+        rule: The fetch rule that matched the email.
+        provider: The name of the email provider.
+        source_id: The id of the email source.
+        msg_id: The Message-ID of the email.
+        remote_id: The id of the email at the provider.
+        raw_bytes: The raw email message.
+        should_notify: True to send Telegram notifications for this email.
+        link_context: The preloaded accounts and cards used to link the
+            transaction.
+        stats: The poll counters. The function adds to ``parsed``, ``skipped``
+            or ``failed``.
+    """
     metadata = _extract_message_metadata(raw_bytes)
     received_at = _parse_email_date(raw_bytes)
 
@@ -594,9 +629,9 @@ async def handle_polled_email(
         except Exception as save_err:
             logger.warning("Could not save failed email to spool: %s", save_err)
 
-    pending_notifications: list[tuple[int, dict]] = []
-    pending_enrichment_notifications: list[tuple[int, object, dict]] = []
-    pending_payment_checks: list[tuple[int, int, object]] = []
+    pending_notifications: list[NotifiedTransaction] = []
+    pending_enrichment_notifications: list[tuple[int, EnrichmentDiff, dict]] = []
+    pending_payment_checks: list[tuple[int, int, Decimal]] = []
     pending_disambiguations: list[dict] = []
 
     async with async_session() as session:
@@ -677,7 +712,9 @@ async def handle_polled_email(
                                 if gate == "declined"
                                 else {"_ledger_role": dispatch_result.ledger_role}
                             )
-                            pending_notifications.append((0, {**txn_data, **flag}))
+                            pending_notifications.append(
+                                NotifiedTransaction(0, {**txn_data, **flag})
+                            )
                     elif txn_data and dispatch_result.ledger_role == _COMPLETION_ROLE:
                         if await complete_email_reference(session, email_row, txn_data):
                             stats["parsed"] += 1
@@ -816,7 +853,7 @@ async def handle_polled_email(
                                     else None
                                 )
                                 pending_notifications.append(
-                                    (
+                                    NotifiedTransaction(
                                         txn_row.id,
                                         {
                                             "bank": txn_row.bank,

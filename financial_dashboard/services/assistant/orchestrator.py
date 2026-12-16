@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Bot
 
 from telegram import Document
+from telegram.ext import ContextTypes
 
 from financial_dashboard.core.links import page_link
 from financial_dashboard.core.dates import IST
@@ -213,6 +214,11 @@ class ProcessingLeaseLost(Exception):
     """Another worker reclaimed this interaction while a turn was running."""
 
 
+class SavedProposal(NamedTuple):
+    decision_id: int
+    proposal: CategoryProposal
+
+
 def _format_exception_detail(exc: BaseException) -> str:
     """Format an exception with its full stack trace for audit storage.
 
@@ -376,6 +382,15 @@ def _without(call: ApplyTransactionChanges, field: str) -> ApplyTransactionChang
 async def current_transaction_state_hash(
     session: AsyncSession, transaction_id: int
 ) -> str | None:
+    """Hash the categorization input of a transaction.
+
+    Args:
+        session: The database session to read from.
+        transaction_id: The id of the transaction.
+
+    Returns:
+        The input hash, or None when the transaction does not exist.
+    """
     txn = await session.get(Transaction, transaction_id)
     if txn is None:
         return None
@@ -389,6 +404,18 @@ async def current_transaction_state_hash(
 async def current_confirmation_state_hash(
     session: AsyncSession, transaction_id: int
 ) -> str | None:
+    """Hash the fields of a transaction that a confirmation depends on.
+
+    The rows are read again from the database, so a change by another writer
+    gives a different hash.
+
+    Args:
+        session: The database session to read from.
+        transaction_id: The id of the transaction.
+
+    Returns:
+        The confirmation hash, or None when the transaction does not exist.
+    """
     txn = await session.get(Transaction, transaction_id, populate_existing=True)
     if txn is None:
         return None
@@ -457,7 +484,27 @@ async def run_turn(
     authorized_chat_id: int | None = None,
     renew_lease: Callable[[], Awaitable[bool]] | None = None,
 ) -> OrchestrationResult:
-    """Run at most four model steps and leave all writes uncommitted."""
+    """Run at most four model steps and leave all writes uncommitted.
+
+    Args:
+        session: The database session. The caller commits.
+        provider: The model provider.
+        user_message: The text of the current user turn.
+        transaction_id: The transaction that the turn is about, or None.
+        conversation_id: The conversation of the turn, or None.
+        interaction_id: The audit interaction of the turn, or None.
+        history: The earlier turns of the conversation.
+        categories: The category slugs to offer. Empty means the active slugs.
+        direction_policy: How to treat a category that does not fit the direction of the
+            transaction.
+        authorized_chat_id: The chat to lock before a write, or None.
+        renew_lease: A callback that extends the processing lease before each later
+            model step. The turn stops when it returns False.
+
+    Returns:
+        The final response with the mutation, the decision id and the model
+        records for the audit row.
+    """
     await load_user_buckets(session)
     expected_state_hash = (
         await current_confirmation_state_hash(session, transaction_id)
@@ -495,6 +542,17 @@ async def run_turn(
         decision_id: int | None = None,
         error_detail: str | None = None,
     ) -> OrchestrationResult:
+        """Build the result of the turn from the records so far.
+
+        Args:
+            response: The final response.
+            mutation_result: The change that the turn made, or None.
+            decision_id: The category review decision that the turn made, or None.
+            error_detail: The detail of a failure, or None.
+
+        Returns:
+            The orchestration result with the prompts, outputs and provider data.
+        """
         # Only the rows that the reply tells about get a card, and only when a
         # read of this turn returned them.
         shown = (
@@ -508,7 +566,11 @@ async def run_turn(
             decision_id,
             json.dumps(prompt_records, ensure_ascii=False),
             json.dumps(output_records, ensure_ascii=False, default=str),
-            getattr(response, "explanation", None),
+            (
+                response.explanation
+                if isinstance(response, CategoryProposal | ToolCalls)
+                else None
+            ),
             last_result.provider if last_result is not None else None,
             last_result.model if last_result is not None else None,
             last_result.prompt_version if last_result is not None else None,
@@ -639,7 +701,7 @@ async def run_turn(
                         code="transaction_changed",
                     )
                 )
-        if isinstance(response, (Answer, Clarification, CategoryProposal)):
+        if isinstance(response, Answer | Clarification | CategoryProposal):
             if isinstance(response, Clarification):
                 pending = response.pending_confirmation
                 if pending is not None:
@@ -1100,7 +1162,20 @@ async def claim_pending_confirmation(
     | TransactionChangesConfirmation
     | None
 ):
-    """Use compare-and-swap to claim an application-authored pending action for a direct reply."""
+    """Use compare-and-swap to claim an application-authored pending action for a direct
+    reply.
+
+    Args:
+        session: The database session.
+        conversation_id: The conversation that holds the pending action.
+        state_hash: The current hash of the target state. It must equal the stored hash.
+        replied_to_interaction_id: The interaction that the user replied to. It must be
+            the one that asked.
+
+    Returns:
+        The stored action, now claimed. None when there is no fresh pending
+        action that matches, or another turn claimed it first.
+    """
     conversation = await session.get(TelegramConversation, conversation_id)
     if (
         conversation is None
@@ -1202,6 +1277,16 @@ async def run_pending_confirmation(
     Returns:
         The transaction change, or the reply text of a receivable write or of
         several changes.
+
+    Args:
+        session: The database session. The caller commits.
+        conversation_id: The conversation that holds the pending action.
+        state_hash: The hash of the target state from the question.
+        user_message: The reply of the user. It must be a short confirmation.
+        replied_to_interaction_id: The interaction that the user replied to.
+        interaction_id: The audit interaction of this turn, or None.
+        authorized_chat_id: The chat to lock before the write, or None.
+        choice: The index of the candidate row that the user tapped, or None.
     """
     if not is_direct_affirmative(user_message):
         raise MutationRejected("confirmation must be a direct affirmative")
@@ -1302,15 +1387,10 @@ async def _fitting_slugs(
     ]
 
 
-class SavedProposal(NamedTuple):
-    decision_id: int
-    proposal: CategoryProposal
-
-
 async def _save_proposal(
     session: AsyncSession,
     response: CategoryProposal,
-    target: object,
+    target: AssistantTransaction | None,
     interaction_id: int | None,
 ) -> SavedProposal:
     """Save the valid candidates of a proposal, and drop the rest.
@@ -1318,7 +1398,6 @@ async def _save_proposal(
     The caller must render buttons from the returned proposal. Its candidate
     order is the order that the saved decision stores.
     """
-    target = cast(AssistantTransaction | None, target)
     if target is None:
         raise MutationRejected("category proposal target is not trusted")
     if response.transaction_id != target.id:
@@ -2281,7 +2360,7 @@ async def _conversation_for_message(
     chat_id: int,
     trigger: str,
     mapped,
-):
+) -> TelegramConversation:
     from financial_dashboard.services.assistant.conversations import (
         start_conversation,
         touch_conversation,
@@ -2344,6 +2423,11 @@ async def _process_text_interaction(
     from financial_dashboard.db import async_session
 
     async def renew_owned_lease() -> bool:
+        """Extend the processing lease of this turn in a separate session.
+
+        Returns:
+            True when this worker still owns the turn.
+        """
         from financial_dashboard.services.assistant.audit import (
             renew_processing_lease,
         )
@@ -2500,8 +2584,18 @@ async def _process_text_interaction(
         await dispatch_saved_delivery(delivery_id)
 
 
-async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
-    """Resume persisted text and attachment turns after an interrupted worker."""
+async def resume_claimed_interactions(
+    *, bot: Bot | None = None, limit: int = 50
+) -> int:
+    """Resume persisted text and attachment turns after an interrupted worker.
+
+    Args:
+        bot: The Telegram bot. Attachment turns need it and are skipped when it is None.
+        limit: The maximum number of turns to resume in one call.
+
+    Returns:
+        The number of turns resumed.
+    """
     from financial_dashboard.db import AuditInteraction, async_session
     from financial_dashboard.services.assistant.audit import (
         claim_processing,
@@ -2642,8 +2736,16 @@ async def resume_claimed_interactions(*, bot=None, limit: int = 50) -> int:
     return resumed
 
 
-async def handle_telegram_update(update, context, *, trigger: str) -> None:
-    """Narrow Telegram transport entrypoint with durable claim and replay."""
+async def handle_telegram_update(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
+    """Narrow Telegram transport entrypoint with durable claim and replay.
+
+    Args:
+        update: The Telegram update.
+        context: The handler context of the Telegram library.
+        trigger: The kind of entry point, such as a command, a reply or a button.
+    """
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
         claim_interaction,
@@ -2802,7 +2904,7 @@ async def handle_telegram_update(update, context, *, trigger: str) -> None:
 
 async def _process_attachment_interaction(
     *,
-    bot,
+    bot: Bot,
     interaction_id: int,
     worker_token: str,
     transaction_id: int | None,
@@ -3690,7 +3792,9 @@ async def _confirm_from_button(
     return result
 
 
-async def _handle_assistant_callback(update, context, *, trigger: str) -> None:
+async def _handle_assistant_callback(
+    update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> None:
     from financial_dashboard.db import async_session
     from financial_dashboard.services.assistant.audit import (
         claim_interaction,

@@ -20,6 +20,13 @@ from .transactions import router as transactions_router
 
 
 def get_router() -> APIRouter:
+    """Build the JSON API router.
+
+    The router holds every API sub-router under the ``/api`` prefix.
+
+    Returns:
+        The combined router. The application mounts it once.
+    """
     router = APIRouter(prefix="/api")
     router.include_router(accounts_router)
     router.include_router(cas_router)

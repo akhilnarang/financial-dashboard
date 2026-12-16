@@ -64,7 +64,20 @@ async def bank_statement_upload(
     password: str = Form(""),
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Parse and reconcile a bank statement PDF from the upload form.
+
+    Args:
+        request: The incoming request.
+        account_id: The ID of the bank account that the statement belongs to.
+        password: The password of the PDF. Empty means no password.
+        file: The statement PDF.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the page of the new statement. A redirect to the statements page
+        when the account is not a bank account.
+    """
     account = await session.get(Account, account_id)
     if not account or account.type != "bank_account":
         return RedirectResponse(url="/statements", status_code=303)
@@ -81,8 +94,17 @@ async def bank_statement_detail(
     upload_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
+    """Show one bank statement with its reconciliation result.
 
+    Args:
+        upload_id: The ID of the bank statement.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The statement page. A 404 fragment when the statement does not exist.
+    """
     upload = await session.get(BankStatementUpload, upload_id)
     if not upload:
         return HTMLResponse("<p>Bank statement not found.</p>", 404)
@@ -110,7 +132,22 @@ async def bank_statement_retry(
     password: str = Form(...),
     save_password: str = Form(""),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Parse a locked bank statement again with a password.
+
+    When the retry succeeds and the user asks to save the password, the route stores it
+    on the account. Then it retries the other statements of the account that wait for a
+    password.
+
+    Args:
+        upload_id: The ID of the bank statement.
+        password: The password of the PDF.
+        save_password: The text ``1`` saves the password on the account.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the page of the statement.
+    """
     if not (upload := await session.get(BankStatementUpload, upload_id)):
         return RedirectResponse(url="/statements", status_code=303)
     account_id = upload.account_id
@@ -181,7 +218,18 @@ async def bank_statement_decide_held_row(
 async def bank_statement_delete(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Delete one bank statement and its PDF.
+
+    The transactions of the statement stay. They lose their link to the statement.
+
+    Args:
+        upload_id: The ID of the bank statement.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the statements page.
+    """
     upload = await session.get(BankStatementUpload, upload_id)
     if not upload:
         return RedirectResponse(url="/statements", status_code=303)

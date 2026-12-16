@@ -22,6 +22,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import NamedTuple, Sequence
 
+from scripts.synth.models import SynthTransaction
+
 
 class _DbTxn(NamedTuple):
     """The minimal attribute surface ``reconcile_*`` reads off a DB row."""
@@ -37,6 +39,13 @@ class _DbTxn(NamedTuple):
     channel: str | None
     balance: Decimal | None
     raw_description: str | None
+
+
+class DateWindow(NamedTuple):
+    """The first and the last date of a statement period."""
+
+    lo: datetime.date
+    hi: datetime.date
 
 
 def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
@@ -64,7 +73,7 @@ def _db_standins(scenario_txns: Sequence, *, account_pk: int) -> list[_DbTxn]:
     return out
 
 
-def _cc_stmt_row(t, *, idx: int):
+def _cc_stmt_row(t: SynthTransaction, *, idx: int) -> SimpleNamespace:
     """A statement row mimicking the cc-parser's debit transaction object."""
     return SimpleNamespace(
         amount=f"{t.amount:,.2f}",
@@ -75,7 +84,7 @@ def _cc_stmt_row(t, *, idx: int):
     )
 
 
-def _bank_stmt_row(t):
+def _bank_stmt_row(t: SynthTransaction) -> SimpleNamespace:
     """A statement row mimicking the bank-parser's transaction object."""
     return SimpleNamespace(
         transaction_type=t.direction,
@@ -93,7 +102,7 @@ def reconcile_cc_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     period_end: datetime.date,
     include_missing: bool = True,
 ) -> dict | None:
@@ -105,6 +114,17 @@ def reconcile_cc_offline(
     list — the production path is exercised on both the matched and the
     unmatched branch. Returns ``None`` if the production import fails (the
     fidelity-boundary fallback).
+
+    Args:
+        scenario_txns: The transactions of the scenario.
+        account_pk: The primary key of the credit-card account.
+        window: The first and last transaction dates of the statement.
+        period_end: The last day of the statement period. The function does not read it.
+        include_missing: Ask for an unmatched statement row. The function does not read
+            it.
+
+    Returns:
+        The reconciliation result, or None.
     """
     try:
         from financial_dashboard.core.masks import normalize_mask
@@ -145,7 +165,7 @@ def reconcile_bank_offline(
     scenario_txns: Sequence,
     *,
     account_pk: int,
-    window: tuple[datetime.date, datetime.date],
+    window: DateWindow,
     closing_balance: str,
 ) -> dict | None:
     """Run the real :func:`reconcile_bank_statement` over scenario rows.
@@ -154,6 +174,16 @@ def reconcile_bank_offline(
     scenario's own rows exercises both passes plus the ref-mismatch refusal
     (a row carrying a ``SYN-MISMATCH`` reference still matches by date when the
     statement row omits the ref). Returns ``None`` on import/call failure.
+
+    Args:
+        scenario_txns: The transactions of the scenario.
+        account_pk: The primary key of the bank account.
+        window: The first and last transaction dates of the statement.
+        closing_balance: The balance of the statement. The function uses it as the
+            opening and the closing balance.
+
+    Returns:
+        The reconciliation result, or None.
     """
     try:
         from financial_dashboard.services.statements.bank import (

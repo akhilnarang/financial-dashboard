@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from pydantic.alias_generators import to_camel
 
 from financial_dashboard.core.crypto import decrypt_credentials
-from financial_dashboard.db import FetchRule
+from financial_dashboard.db import EmailSource, FetchRule
 from financial_dashboard.integrations.email.base import (
     INITIAL_BACKFILL_DAYS,
     JMAP_SESSION_URL,
@@ -199,6 +199,42 @@ class JmapSession:
         )
         with urlopen(req, timeout=NETWORK_TIMEOUT_SECONDS) as resp:
             return resp.read()
+
+
+class FastmailProvider:
+    async def fetch_source(
+        self,
+        source: EmailSource,
+        rules: list[FetchRule],
+        *,
+        fetch_limit: int,
+        existing_remote_ids: set[str],
+    ) -> FetchSourceResult:
+        """Fetch the new emails of one Fastmail source over JMAP.
+
+        The blocking HTTP work runs in a worker thread.
+
+        Args:
+            source: The email source. Its stored credentials open the mailbox.
+            rules: The fetch rules of the source.
+            fetch_limit: The maximum number of new emails to fetch per rule.
+            existing_remote_ids: The provider IDs of the emails that are already stored.
+                The provider does not fetch them again.
+
+        Returns:
+            The fetched emails per rule ID, a flag that tells if the fetch succeeded,
+            and the IDs of the rules whose search completed.
+        """
+        creds = decrypt_credentials(source.credentials)
+        return await asyncio.to_thread(
+            _fetch_fastmail_source_sync,
+            rules,
+            token=creds.get("token", ""),
+            fetch_limit=fetch_limit,
+            source_id=source.id,
+            existing_remote_ids=existing_remote_ids,
+            last_synced_at=source.last_synced_at,
+        )
 
 
 def _jmap_request[T: BaseModel](
@@ -527,24 +563,3 @@ def _fetch_fastmail_single_sync(token: str, remote_id: str) -> bytes | None:
     except Exception as e:
         logger.error("Failed to fetch Fastmail message %s: %s", remote_id, e)
         return None
-
-
-class FastmailProvider:
-    async def fetch_source(
-        self,
-        source,
-        rules,
-        *,
-        fetch_limit: int,
-        existing_remote_ids: set[str],
-    ) -> FetchSourceResult:
-        creds = decrypt_credentials(source.credentials)
-        return await asyncio.to_thread(
-            _fetch_fastmail_source_sync,
-            rules,
-            token=creds.get("token", ""),
-            fetch_limit=fetch_limit,
-            source_id=source.id,
-            existing_remote_ids=existing_remote_ids,
-            last_synced_at=source.last_synced_at,
-        )

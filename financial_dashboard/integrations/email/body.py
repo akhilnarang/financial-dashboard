@@ -5,11 +5,12 @@ import email as email_lib
 import logging
 import re
 import time
+from email.message import Message
 from pathlib import Path
 from typing import Literal, NamedTuple
 
 from financial_dashboard.core.crypto import decrypt_credentials
-from financial_dashboard.db import EmailSource, async_session
+from financial_dashboard.db import Email, EmailSource, async_session
 from financial_dashboard.integrations.email.base import (
     FAILED_SPOOL_DIR,
     FAILED_SPOOL_MAX_AGE_DAYS,
@@ -46,12 +47,19 @@ def _spool_path_for(provider: str, message_id: str) -> Path:
     return FAILED_SPOOL_DIR / f"{provider}_{safe_id}.eml"
 
 
-async def load_or_fetch_raw_email(email_row) -> RawEmailResult:
+async def load_or_fetch_raw_email(email_row: Email) -> RawEmailResult:
     """Load raw bytes and report only safe spool/provider provenance.
 
     The failed spool is a short-lived debugging cache, not a permanent archive;
     callers must therefore tolerate provider fallback whenever cleanup has
     removed the local copy.
+
+    Args:
+        email_row: The stored email.
+
+    Returns:
+        The raw bytes and where they came from. When the load fails, the bytes are None
+        and the error says why.
     """
     spool_path = _spool_path_for(email_row.provider, email_row.message_id)
     if spool_path.exists():
@@ -124,7 +132,7 @@ def _extract_body_by_type(raw_bytes: bytes, content_type: str) -> str | None:
     """
     msg = email_lib.message_from_bytes(raw_bytes)
 
-    def _decode(part) -> str | None:
+    def _decode(part: Message) -> str | None:
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes) or not payload:
             return None

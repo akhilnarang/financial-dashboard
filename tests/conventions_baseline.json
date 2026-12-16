@@ -1,0 +1,9 @@
+{
+ "ANN001": {
+  "financial_dashboard/services/assistant/orchestrator.py": 4,
+  "financial_dashboard/services/categorization/engine.py": 1,
+  "financial_dashboard/services/reminders.py": 1,
+  "financial_dashboard/services/txn_merge.py": 3,
+  "scripts/synth/loader.py": 3
+ }
+}

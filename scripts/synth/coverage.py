@@ -19,9 +19,10 @@ as_of)``.
 """
 
 from typing import NamedTuple
+from collections.abc import Callable
 
 from scripts.synth import constants as C
-from scripts.synth.models import Scenario
+from scripts.synth.models import Scenario, SynthTransaction
 
 
 #: A coverage group + its human description. Branch ids are namespaced
@@ -148,7 +149,15 @@ REQUIRED_BRANCH_IDS: frozenset[str] = ALL_BRANCH_IDS
 
 
 def branch_groups(coverage: frozenset[str]) -> dict[str, tuple[str, ...]]:
-    """Group a present-id set by concern, sorted for byte-stable output."""
+    """Group a present-id set by concern, sorted for byte-stable output.
+
+    Args:
+        coverage: The IDs of the scenario branches that are present.
+
+    Returns:
+        The IDs per group name. The group is the part of the ID before the first dot. A
+        group with no ID is left out.
+    """
     out: dict[str, list[str]] = {g: [] for g in BRANCHES_BY_GROUP}
     for bid in sorted(coverage):
         group = bid.split(".", 1)[0]
@@ -163,6 +172,12 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
     detection rules intentionally key off *distinguishing features* of the rows
     (category, direction, currency, mask, balance presence, lot shape, ...) so
     a dropped edge shows up as a missing id rather than a silent gap.
+
+    Args:
+        scenario: The generated scenario.
+
+    Returns:
+        The IDs of the branches that the scenario exercises.
     """
     present: set[str] = set()
     cc_account_pks = {a.pk for a in scenario.accounts if a.type == C.CREDIT_CARD}
@@ -174,7 +189,15 @@ def compute_coverage(scenario: Scenario) -> frozenset[str]:
     categories = {t.category for t in txns}
     currencies = {t.currency for t in txns}
 
-    def has(predicate) -> bool:
+    def has(predicate: Callable[[SynthTransaction], bool]) -> bool:
+        """Tell if at least one transaction of the scenario passes a test.
+
+        Args:
+            predicate: The test for one transaction.
+
+        Returns:
+            True when a transaction passes.
+        """
         return any(predicate(t) for t in txns)
 
     # --- merge / link -------------------------------------------------------

@@ -80,16 +80,42 @@ SEED_CATEGORIES: list[str] = [
 
 
 def canonicalize_slug(raw: str) -> str:
+    """Convert free text to the slug form.
+
+    Args:
+        raw: The text, such as a category name that a user typed.
+
+    Returns:
+        The text in lower case, with each run of other characters replaced by
+        one underscore and no underscore at the ends.
+    """
     s = raw.strip().lower()
     s = re.sub(r"[^a-z0-9]+", "_", s)
     return s.strip("_")
 
 
 def is_valid_slug(slug: str) -> bool:
+    """Tell if a value has the form of a category slug.
+
+    Args:
+        slug: The value to check.
+
+    Returns:
+        True when the value matches the slug pattern. The slug does not have to
+        exist.
+    """
     return bool(SLUG_RE.match(slug))
 
 
 async def get_active_slugs(session: AsyncSession) -> list[str]:
+    """List the categories that can be assigned.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        The slugs of the active categories in alphabetical order.
+    """
     stmt = (
         select(Category.slug).where(Category.active.is_(True)).order_by(Category.slug)
     )
@@ -195,6 +221,14 @@ async def create_category(
 
 
 def get_vocab_version() -> int:
+    """Read the version of the category vocabulary from the settings cache.
+
+    The version rises when a category is added. A model result made with an
+    older version can be tried again.
+
+    Returns:
+        The cached version. 1 when none is stored.
+    """
     return get_setting_int("category_vocab_version", 1)
 
 
@@ -203,6 +237,15 @@ async def bump_vocab_version(session: AsyncSession) -> int:
 
     The database is authoritative.  In particular, do not update the process
     cache until the caller commits, otherwise a rollback leaks a version.
+
+    Args:
+        session: The database session. The caller commits.
+
+    Returns:
+        The new version as stored in the database.
+
+    Raises:
+        RuntimeError: The stored version is not a number.
     """
     await session.execute(
         text(
@@ -225,7 +268,14 @@ async def bump_vocab_version(session: AsyncSession) -> int:
 
 
 async def refresh_vocab_cache(session: AsyncSession) -> int:
-    """Refresh the in-memory version and user buckets after a successful commit."""
+    """Refresh the in-memory version and user buckets after a successful commit.
+
+    Args:
+        session: The database session to read from.
+
+    Returns:
+        The version now in the cache.
+    """
     await load_user_buckets(session)
     value = await session.scalar(
         text("SELECT value FROM settings WHERE key = 'category_vocab_version'")
@@ -238,7 +288,15 @@ async def refresh_vocab_cache(session: AsyncSession) -> int:
 async def ensure_category(session: AsyncSession, slug: str) -> bool:
     """Insert a category if absent. Returns True if newly created (and bumps the
     vocab version). Uses a SELECT existence check (reliable) rather than relying
-    on rowcount after an upsert."""
+    on rowcount after an upsert.
+
+    Args:
+        session: The database session. The caller commits.
+        slug: The slug of the category.
+
+    Returns:
+        True when the category was created. False when it already existed.
+    """
     existing = (
         await session.execute(select(Category.id).where(Category.slug == slug))
     ).first()

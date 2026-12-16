@@ -31,7 +31,7 @@ import json
 from typing import Iterable, Protocol
 
 from scripts.synth import constants as C
-from scripts.synth.models import Scenario
+from scripts.synth.models import Scenario, SynthTransaction
 
 #: Setting key under which the loader stores the last successfully-loaded
 #: scenario identity. Read on the next load to decide whether a reset is needed.
@@ -39,7 +39,11 @@ IDENTITY_SETTING_KEY = "synthetic.identity"
 GENERATOR_VERSION_SETTING_KEY = "synthetic.generator_version"
 
 
-def _fold_transaction(h: hashlib._Hash, t) -> None:  # noqa: SLF001
+class _HasStableId(Protocol):
+    stable_id: str
+
+
+def _fold_transaction(h: hashlib._Hash, t: SynthTransaction) -> None:  # noqa: SLF001
     h.update(b"T|")
     h.update(t.stable_id.encode())
     h.update(b"|")
@@ -60,10 +64,6 @@ def _fold_transaction(h: hashlib._Hash, t) -> None:  # noqa: SLF001
     h.update((t.review_status or "").encode())
 
 
-class _HasStableId(Protocol):
-    stable_id: str
-
-
 def _fold_stable_ids(
     h: hashlib._Hash, kind: str, items: Iterable[_HasStableId]
 ) -> None:  # noqa: SLF001
@@ -80,6 +80,12 @@ def scenario_fingerprint(scenario: Scenario) -> str:
     + category + currency + date + category_method + review_status), and the
     structural entities' stable ids. Two scenarios with the same fingerprint
     are byte-identical, so the loader can safely skip the reset for them.
+
+    Args:
+        scenario: The generated scenario.
+
+    Returns:
+        The fingerprint as 64 hex characters.
     """
     h = hashlib.sha256()
     h.update(C.GENERATOR_VERSION.encode())
@@ -111,21 +117,43 @@ def scenario_fingerprint(scenario: Scenario) -> str:
 
 def load_identity(scenario: Scenario) -> str:
     """The identity string the loader stamps and compares: generator version
-    plus the content fingerprint. Distinct scenarios never share it."""
+    plus the content fingerprint. Distinct scenarios never share it.
+
+    Args:
+        scenario: The generated scenario.
+
+    Returns:
+        The version and the fingerprint with a colon between them.
+    """
     return f"{C.GENERATOR_VERSION}:{scenario_fingerprint(scenario)}"
 
 
 def identity_matches(stored: str | None, scenario: Scenario) -> bool:
     """True iff ``stored`` is the current scenario's identity (same version +
     same content fingerprint). A missing stamp is always a mismatch so a
-    pre-stamp (old or partially-loaded) DB is reset."""
+    pre-stamp (old or partially-loaded) DB is reset.
+
+    Args:
+        stored: The identity that the database holds, or None.
+        scenario: The generated scenario.
+
+    Returns:
+        True when the loader can keep the data in the database.
+    """
     if not stored:
         return False
     return stored == load_identity(scenario)
 
 
 def fingerprint_brief(scenario: Scenario) -> str:
-    """A short (16-char) fingerprint for manifest/invariant visibility."""
+    """A short (16-char) fingerprint for manifest/invariant visibility.
+
+    Args:
+        scenario: The generated scenario.
+
+    Returns:
+        The first 16 characters of the fingerprint.
+    """
     return scenario_fingerprint(scenario)[:16]
 
 

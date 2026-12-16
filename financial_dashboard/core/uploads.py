@@ -15,7 +15,15 @@ PDF_UPLOAD_MAX_BYTES = 10 * 1024 * 1024  # Real statement and CAS PDFs are under
 
 
 def safe_upload_filename(filename: str | None) -> str:
-    """Strip any path components and restrict to a safe character set."""
+    """Strip any path components and restrict to a safe character set.
+
+    Args:
+        filename: The name that the client sent, or None.
+
+    Returns:
+        A name of at most 120 characters with no path part. ``statement.pdf`` when
+        nothing safe remains.
+    """
     base = Path(filename or "statement.pdf").name or "statement.pdf"
     cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._") or "statement.pdf"
     return cleaned[:120]
@@ -74,6 +82,12 @@ async def read_bounded_pdf(file: UploadFile) -> bytes:
     """Read an uploaded PDF. Reject it with a 413 when it exceeds 10 MB.
 
     The read stops one byte past the limit, so an oversized file never loads whole.
+
+    Args:
+        file: The uploaded file.
+
+    Returns:
+        The bytes of the file.
     """
     payload = await file.read(PDF_UPLOAD_MAX_BYTES + 1)
     if len(payload) > PDF_UPLOAD_MAX_BYTES:

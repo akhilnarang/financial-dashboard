@@ -36,11 +36,6 @@ from financial_dashboard.services.transaction_reads import transaction_read
 _COLUMNS = tuple(attr.key for attr in inspect(Transaction).column_attrs)
 
 
-def _snapshot(row: Transaction) -> dict[str, object]:
-    """Return every column value of the row."""
-    return {name: getattr(row, name) for name in _COLUMNS}
-
-
 class _StatementCheck(NamedTuple):
     """What today's parse of one statement proves."""
 
@@ -53,6 +48,11 @@ class _Checks(NamedTuple):
 
     statements: dict[StatementRef, _StatementCheck]
     rows: dict[int, dict[str, object]]
+
+
+def _snapshot(row: Transaction) -> dict[str, object]:
+    """Return every column value of the row."""
+    return {name: getattr(row, name) for name in _COLUMNS}
 
 
 async def _unheld_by(
@@ -184,9 +184,11 @@ async def _delete_row(
     session: AsyncSession, row: Transaction, reason: str
 ) -> TransactionDeleteReport:
     """Clean the row's references, record it in the audit log, and delete it."""
+    await session.refresh(row, ["tags"])
     before = transaction_read(row)
     columns = _snapshot(row)
     cleaned = await move_references(session, row.id, None)
+    session.expire(row, ["tags"])
     session.add(
         AuditAction(
             action_type="delete_transaction",

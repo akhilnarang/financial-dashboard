@@ -31,6 +31,13 @@ class RawIdentifiers(NamedTuple):
     phones: set[str]
 
 
+class FoundIdentifier(NamedTuple):
+    """One identifier of a person, in its stored form."""
+
+    kind: PersonIdentifierKind
+    value: str
+
+
 def normalize_person(name: str) -> str:
     """Return the identifier key of a person: lowercase, single spaces.
 
@@ -101,7 +108,7 @@ def raw_identifiers(raw: str | None) -> RawIdentifiers:
 async def _store_identifiers(
     session: AsyncSession,
     person: str,
-    found: list[tuple[PersonIdentifierKind, str]],
+    found: list[FoundIdentifier],
 ) -> None:
     """Insert stored-form identifiers for a person, and skip the ones that exist.
 
@@ -135,9 +142,13 @@ async def learn_identifiers(
         txn: The payment row.
     """
     raw = raw_identifiers(txn.raw_description)
-    found = [(PersonIdentifierKind.vpa, vpa) for vpa in raw.vpas if len(raw.vpas) == 1]
+    found = [
+        FoundIdentifier(PersonIdentifierKind.vpa, vpa)
+        for vpa in raw.vpas
+        if len(raw.vpas) == 1
+    ]
     found += [
-        (PersonIdentifierKind.phone, phone)
+        FoundIdentifier(PersonIdentifierKind.phone, phone)
         for phone in raw.phones
         if len(raw.phones) == 1
     ]
@@ -145,7 +156,7 @@ async def learn_identifiers(
         PersonIdentifierKind.counterparty, txn.counterparty or ""
     )
     if squashed is not None and not is_generic_counterparty(txn.counterparty):
-        found.append((PersonIdentifierKind.counterparty, squashed))
+        found.append(FoundIdentifier(PersonIdentifierKind.counterparty, squashed))
     await _store_identifiers(session, person, found)
 
 
@@ -183,7 +194,9 @@ async def rename_identifiers(
         )
     ).all()
     await _store_identifiers(
-        session, new, [(PersonIdentifierKind(row.kind), row.value) for row in rows]
+        session,
+        new,
+        [FoundIdentifier(PersonIdentifierKind(row.kind), row.value) for row in rows],
     )
     if old not in others:
         await session.execute(
@@ -228,7 +241,9 @@ async def store_identifier(
             detail=f"Not a valid {payload.kind}: use 4+ letters for a counterparty, "
             "name@handle for a VPA, or a 10-digit mobile number"
         )
-    await _store_identifiers(session, payload.person, [(payload.kind, value)])
+    await _store_identifiers(
+        session, payload.person, [FoundIdentifier(payload.kind, value)]
+    )
     stored = await session.scalars(
         select(PersonIdentifier).where(
             PersonIdentifier.person == normalize_person(payload.person),

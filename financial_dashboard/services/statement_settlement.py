@@ -77,7 +77,14 @@ class SettlementError(Exception):
 
 
 def held_rows(recon: Reconciliation) -> list[HeldRow]:
-    """Returns the recorded statement rows that still wait for an answer."""
+    """Returns the recorded statement rows that still wait for an answer.
+
+    Args:
+        recon: The stored reconciliation of a statement.
+
+    Returns:
+        The missing rows that are ambiguous and have a recorded transaction.
+    """
     return [
         entry
         for entry in recon.get("missing", [])
@@ -151,6 +158,22 @@ async def answer(
 
     Deletes the statement's recorded copy of the row. Returns ``stale`` when the row
     changed or has an answer already.
+
+    Args:
+        session: The database session. The function begins and commits its own
+            transaction.
+        upload_id: The id of the credit card statement.
+        stmt_idx: The index of the held row in the statement.
+        digest: The digest of the row from the prompt. It must still match the row.
+        transaction_id: The stored transaction that the person chose.
+
+    Returns:
+        The outcome and the id of the transaction that now holds the row. The
+        id is None for a stale answer.
+
+    Raises:
+        SettlementError: The statement is gone, the transaction was not
+            offered, or another row already uses it.
     """
     async with session.begin():
         upload = await lock_statement_upload(session, StatementUpload, upload_id)

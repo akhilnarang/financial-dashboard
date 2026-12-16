@@ -21,7 +21,16 @@ async def test_source(
     source_id: Annotated[DatabaseId, Path()],
     session: AsyncSessionDep,
 ) -> SourceTestResponse:
-    """Test one configured provider without returning stored credentials."""
+    """Test one configured provider without returning stored credentials.
+
+    Args:
+        source_id: The ID of the email source.
+        session: The database session of the request.
+
+    Returns:
+        The result of the connection test. The route answers 404 when the source does
+        not exist.
+    """
     try:
         return await test_source_connectivity(session, source_id)
     except SourceNotFoundError as exc:

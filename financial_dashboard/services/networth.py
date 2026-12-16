@@ -129,6 +129,20 @@ def _label(snapshot: BalanceSnapshot) -> str:
 async def current_networth(
     session: AsyncSession, *, today: datetime.date | None = None
 ) -> NetWorthSummary:
+    """Compute the net worth as of a date.
+
+    Take the latest snapshot of each source on or before the date, and add the
+    assets and subtract the liabilities. Snapshots of inactive accounts and
+    inactive manual items do not count.
+
+    Args:
+        session: The database session to read from.
+        today: The date to compute for. None means the system date.
+
+    Returns:
+        The totals of assets and liabilities, the net worth, and the lines
+        that make them up.
+    """
     as_of = today or datetime.date.today()
     snapshots = (
         (
@@ -257,6 +271,14 @@ async def monthly_trend(
     drops the earliest points without the caller opting in. ``DEFAULT_TREND_MONTHS``
     exists only for clients that want a trailing window; the server returns the
     whole history and leaves windowing to the caller.
+
+    Args:
+        session: The database session to read from.
+        today: The date to use as today. None means the system date.
+
+    Returns:
+        One point per calendar month with the net worth at the month end,
+        oldest first.
     """
     as_of_today = today or datetime.date.today()
 

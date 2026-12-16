@@ -61,6 +61,7 @@ async def test_filtered_transaction_totals_cover_all_pages(client, session):
                 email_type="synthetic_alert",
                 direction="credit",
                 amount=Decimal("5.00"),
+                counterparty="Synthetic Travel Shop",
                 currency="INR",
                 transaction_date=datetime.date(2030, 4, 11),
             ),
@@ -125,6 +126,20 @@ async def test_filtered_transaction_totals_cover_all_pages(client, session):
     assert "Showing 1&ndash;50 of 55" in response.text
     assert "Voided" in response.text
     assert "999.00" not in summary
+
+    searched = await client.get(
+        "/transactions",
+        params={
+            "account_id": account.id,
+            "date_from": "2030-04-01",
+            "date_to": "2030-04-30",
+            "counterparty_search": "TRAVEL",
+        },
+    )
+    searched_summary = _totals_card(searched.text)
+    assert _summary_total(searched_summary, "credits") == "+₹5.00"
+    assert _summary_total(searched_summary, "debits") == "−₹0.00"
+    assert "1 result" in searched.text
 
 
 async def test_overflowing_query_day_redirects_to_month_end(client):

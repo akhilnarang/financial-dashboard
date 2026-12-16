@@ -8,8 +8,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from bank_statement_parser.models import ParsedBankStatement
+from bank_statement_parser.models import BankTransaction, ParsedBankStatement
 from cc_parser.parsers.models import ParsedStatement
+from cc_parser.parsers.models import Transaction as CcTransaction
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import status
@@ -72,6 +73,14 @@ class _LoadedStatement:
     password: str | None
 
 
+class StatementIdentity(NamedTuple):
+    """What tells one statement row from another."""
+
+    direction: str
+    amount: Decimal
+    date: datetime.date
+
+
 class StatementCandidateIndex(NamedTuple):
     """Normalized identities and uncertainty found in statement rows.
 
@@ -81,9 +90,42 @@ class StatementCandidateIndex(NamedTuple):
         uncertain_all_directions: Whether a row lacked even a usable direction.
     """
 
-    identities: set[tuple[str, Decimal, datetime.date]]
+    identities: set[StatementIdentity]
     uncertain_directions: set[str]
     uncertain_all_directions: bool
+
+
+class StatementRef(NamedTuple):
+    """The stored statement that imported a row."""
+
+    kind: Literal["cc", "bank"]
+    id: int
+
+
+class StoredReconciliation(NamedTuple):
+    """The bounded preview and every extra row id, untruncated.
+
+    Attributes:
+        preview: The bounded API response.
+        extra_ids: Every row in the statement period that no line can claim.
+        candidate_ids: Every row that a line matched or named as a candidate,
+            or ``None`` when a line has more candidates than it lists.
+        matched_ids: Every row that a line matched.
+    """
+
+    preview: statement_schemas.StatementReconciliationPreviewResponse
+    extra_ids: list[int]
+    candidate_ids: set[int] | None
+    matched_ids: set[int]
+
+
+class ParsedStoredStatement(NamedTuple):
+    """Today's parse of one stored statement."""
+
+    kind: Literal["cc", "bank"]
+    statement_id: int
+    account_id: int
+    parsed: ParsedBankStatement | ParsedStatement
 
 
 def _bounded(value: object | None, limit: int = _TEXT_LIMIT) -> str | None:
@@ -168,7 +210,7 @@ async def _load_statement(
     return loaded
 
 
-async def _parse(loaded: _LoadedStatement) -> Any:
+async def _parse(loaded: _LoadedStatement) -> ParsedStatement | ParsedBankStatement:
     """Run the selected synchronous statement parser outside the event loop.
 
     Args:
@@ -202,15 +244,13 @@ async def _parse(loaded: _LoadedStatement) -> Any:
 
 
 def _row(
-    kind: Literal["cc", "bank"],
     index: int,
     section: Literal["transactions", "payments_refunds"],
-    transaction: Any,
+    transaction: CcTransaction | BankTransaction,
 ) -> statement_schemas.StatementParsedRow:
     """Map one parser transaction row to bounded operational output.
 
     Args:
-        kind: Parser model family represented by ``transaction``.
         index: Zero-based row position in the flattened preview.
         section: Source collection containing the row.
         transaction: Credit-card or bank parser transaction model.
@@ -219,15 +259,15 @@ def _row(
         Bounded, display-safe row data with only fields supported by the selected
         parser family populated.
     """
-    if kind == "cc":
-        card_mask = display_mask(transaction.card_number)
-        person = _bounded(transaction.person, 256)
-        reference_number = channel = balance = None
-    else:
+    if isinstance(transaction, BankTransaction):
         card_mask = person = None
         reference_number = _bounded(transaction.reference_number, 256)
         channel = _bounded(transaction.channel, 64)
         balance = _bounded(transaction.balance, 64)
+    else:
+        card_mask = display_mask(transaction.card_number)
+        person = _bounded(transaction.person, 256)
+        reference_number = channel = balance = None
 
     return statement_schemas.StatementParsedRow(
         index=index,
@@ -246,7 +286,7 @@ def _row(
 
 def _parse_response(
     loaded: _LoadedStatement,
-    parsed: Any,
+    parsed: ParsedStatement | ParsedBankStatement,
 ) -> statement_schemas.StatementParsePreviewResponse:
     """Build a capped parse response for either statement pipeline.
 
@@ -258,8 +298,21 @@ def _parse_response(
         Statement metadata and at most ``_ROW_LIMIT`` bounded parser rows,
         including the total row count and truncation indicator.
     """
-    parser_rows: list[tuple[Literal["transactions", "payments_refunds"], object]] = []
-    if loaded.kind == "cc":
+    parser_rows: list[
+        tuple[
+            Literal["transactions", "payments_refunds"],
+            CcTransaction | BankTransaction,
+        ]
+    ] = []
+    if isinstance(parsed, ParsedBankStatement):
+        parser_rows.extend(("transactions", row) for row in parsed.transactions or [])
+        account_mask = display_mask(parsed.account_number)
+        card_mask = None
+        period_start = _bounded(parsed.statement_period_start, 32)
+        period_end = _bounded(parsed.statement_period_end, 32)
+        opening_balance = _bounded(parsed.opening_balance, 64)
+        closing_balance = _bounded(parsed.closing_balance, 64)
+    else:
         for transaction in parsed.transactions or []:
             parser_rows.append(("transactions", transaction))
         for transaction in parsed.payments_refunds or []:
@@ -268,17 +321,9 @@ def _parse_response(
         card_mask = display_mask(parsed.card_number)
         period_start = period_end = None
         opening_balance = closing_balance = None
-    else:
-        parser_rows.extend(("transactions", row) for row in parsed.transactions or [])
-        account_mask = display_mask(parsed.account_number)
-        card_mask = None
-        period_start = _bounded(parsed.statement_period_start, 32)
-        period_end = _bounded(parsed.statement_period_end, 32)
-        opening_balance = _bounded(parsed.opening_balance, 64)
-        closing_balance = _bounded(parsed.closing_balance, 64)
 
     rows = [
-        _row(loaded.kind, index, section, transaction)
+        _row(index, section, transaction)
         for index, (section, transaction) in enumerate(parser_rows[:_ROW_LIMIT])
     ]
     return statement_schemas.StatementParsePreviewResponse(
@@ -391,7 +436,7 @@ def statement_candidate_index(
         A ``StatementCandidateIndex`` containing parsed identities and the
         directions for which incomplete evidence requires conservative handling.
     """
-    identities: set[tuple[str, Decimal, datetime.date]] = set()
+    identities: set[StatementIdentity] = set()
     uncertain_directions: set[str] = set()
     uncertain_all_directions = False
     for entry in entries:
@@ -405,7 +450,7 @@ def statement_candidate_index(
         except InvalidOperation, TypeError, ValueError:
             uncertain_directions.add(direction)
             continue
-        identities.add((direction, amount, txn_date))
+        identities.add(StatementIdentity(direction, amount, txn_date))
     return StatementCandidateIndex(
         identities=identities,
         uncertain_directions=uncertain_directions,
@@ -415,7 +460,7 @@ def statement_candidate_index(
 
 def could_be_statement_candidate(
     transaction: Transaction,
-    identities: set[tuple[str, Decimal, datetime.date]],
+    identities: set[StatementIdentity],
     uncertain_directions: set[str],
     uncertain_all_directions: bool,
 ) -> bool:
@@ -440,7 +485,7 @@ def could_be_statement_candidate(
     ):
         return True
     return any(
-        (
+        StatementIdentity(
             transaction.direction,
             transaction.amount,
             transaction.transaction_date + datetime.timedelta(days=offset),
@@ -451,13 +496,6 @@ def could_be_statement_candidate(
 
 
 STATEMENT_UPLOADS = {"bank": BankStatementUpload, "cc": StatementUpload}
-
-
-class StatementRef(NamedTuple):
-    """The stored statement that imported a row."""
-
-    kind: Literal["cc", "bank"]
-    id: int
 
 
 def statement_of(row: Transaction) -> StatementRef | None:
@@ -505,23 +543,6 @@ async def parse_shortfall(
     return None
 
 
-class StoredReconciliation(NamedTuple):
-    """The bounded preview and every extra row id, untruncated.
-
-    Attributes:
-        preview: The bounded API response.
-        extra_ids: Every row in the statement period that no line can claim.
-        candidate_ids: Every row that a line matched or named as a candidate,
-            or ``None`` when a line has more candidates than it lists.
-        matched_ids: Every row that a line matched.
-    """
-
-    preview: statement_schemas.StatementReconciliationPreviewResponse
-    extra_ids: list[int]
-    candidate_ids: set[int] | None
-    matched_ids: set[int]
-
-
 async def preview_statement_reconciliation(
     session: AsyncSession,
     kind: Literal["cc", "bank"],
@@ -542,15 +563,6 @@ async def preview_statement_reconciliation(
     """
     stored = await reconcile_stored_statement(session, kind, statement_id)
     return stored.preview if stored else None
-
-
-class ParsedStoredStatement(NamedTuple):
-    """Today's parse of one stored statement."""
-
-    kind: Literal["cc", "bank"]
-    statement_id: int
-    account_id: int
-    parsed: ParsedBankStatement | ParsedStatement
 
 
 async def parse_stored_statement(
@@ -631,7 +643,9 @@ async def reconcile_parsed_statement(
     """
     kind, statement_id, account_id, parsed = stored
     date_range = (
-        cc_stmt_date_range(parsed) if kind == "cc" else bank_stmt_date_range(parsed)
+        bank_stmt_date_range(parsed)
+        if isinstance(parsed, ParsedBankStatement)
+        else cc_stmt_date_range(parsed)
     )
     if date_range is None:
         raise StatementPreviewError(

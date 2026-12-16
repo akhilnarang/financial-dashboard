@@ -21,7 +21,19 @@ async def upload_cas(
     force_replace: bool = Form(False),
     file: UploadFile = File(...),
 ) -> CasUploadRead:
-    """Parse and ingest one bounded CAS PDF upload."""
+    """Parse and ingest one bounded CAS PDF upload.
+
+    Args:
+        session: The database session of the request.
+        password: The password of the PDF. Leave it empty for an unprotected file.
+        force_replace: Replace an earlier statement for the same portfolio and date,
+            even when the earlier statement holds more data.
+        file: The CAS PDF.
+
+    Returns:
+        The stored upload record. The route answers 400 when the PDF cannot be parsed or
+        ingested.
+    """
     payload = await read_bounded_pdf(file)
 
     safe_name = safe_upload_filename(file.filename)

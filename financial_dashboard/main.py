@@ -1,6 +1,7 @@
 """Application factory for financial-dashboard."""
 
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
@@ -30,7 +31,19 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    """Run the startup and shutdown steps of the application.
+
+    Startup prepares the database, refuses to continue when encrypted data exists
+    without a master key, starts the background services and starts the email poll loop.
+    Shutdown stops them and closes the engine.
+
+    Args:
+        app: The application. Its state receives the fetch service.
+
+    Yields:
+        Nothing. The application serves requests while the context is open.
+    """
     logger.info("Initializing database...")
     await init_db()
     attachment_root()
@@ -59,6 +72,11 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    """Build the application with its auth middleware, static files and routers.
+
+    Returns:
+        The application, ready to serve.
+    """
     app = FastAPI(title="Ledger", lifespan=lifespan)
     app.add_middleware(AuthMiddleware, session_factory=deps.async_session)
     app.mount(

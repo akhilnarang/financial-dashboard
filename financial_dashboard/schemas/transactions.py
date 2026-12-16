@@ -95,6 +95,7 @@ class TransactionRead(BaseModel):
     exclude_from_cashflow: bool = False
     voided: bool = False
     review_status: str | None
+    tags: list[str] = Field(default_factory=list)
     created_at: datetime.datetime | None
     enriched_at: datetime.datetime | None
 
@@ -170,6 +171,34 @@ class TransactionBatchResponse(BaseModel):
     missing_ids: Annotated[list[int], Field(max_length=100)]
 
 
+class TransactionTagsUpdate(BaseModel):
+    """Tags to set on one transaction."""
+
+    tags: list[str] = Field(default_factory=list, max_length=50)
+
+
+class TransactionTagsResponse(BaseModel):
+    """The stored tags after an update."""
+
+    ok: bool = True
+    tags: list[str]
+
+
+class TransactionBulkTagRequest(BaseModel):
+    """One tag to add to or remove from many transactions."""
+
+    ids: DatabaseIdBatch
+    tag: str = Field(min_length=1, max_length=64)
+
+
+class TransactionBulkTagResponse(BaseModel):
+    """How many transactions the bulk tag change updated."""
+
+    ok: bool = True
+    tag: str
+    updated_count: int
+
+
 MergeOverride = Literal["references", "dates", "currency"]
 
 
@@ -189,7 +218,11 @@ class TransactionMergePair(BaseModel):
 
     @model_validator(mode="after")
     def require_override_reason(self) -> Self:
-        """Refuse an override that gives no reason."""
+        """Refuse an override that gives no reason.
+
+        Returns:
+            The validated pair.
+        """
         if self.override and not self.reason:
             raise ValueError("an override needs a reason")
         return self
@@ -280,7 +313,11 @@ class TransactionApplyChange(BaseModel):
 
     @model_validator(mode="after")
     def require_a_field(self) -> Self:
-        """Refuse a change that sets no field, or sets a non-note field to null."""
+        """Refuse a change that sets no field, or sets a non-note field to null.
+
+        Returns:
+            The validated change.
+        """
         fields = self.model_fields_set - {"id"}
         if not fields:
             raise ValueError("a change must set at least one field")
@@ -299,7 +336,11 @@ class TransactionApplyRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_unique_ids(self) -> Self:
-        """Refuse a request that names one row twice."""
+        """Refuse a request that names one row twice.
+
+        Returns:
+            The validated request.
+        """
         ids = [change.id for change in self.changes]
         if len(ids) != len(set(ids)):
             raise ValueError("ids must be unique")

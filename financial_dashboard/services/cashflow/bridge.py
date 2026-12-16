@@ -69,6 +69,40 @@ class Anchor(NamedTuple):
     kind: str
 
 
+class Period(NamedTuple):
+    """One statement: the day before it starts, its last day, and both balances."""
+
+    start: datetime.date
+    end: datetime.date
+    opening: Decimal
+    closing: Decimal
+
+
+class Balance(NamedTuple):
+    """A balance, and the balances each covering statement implies, newest first."""
+
+    balance: BridgeBalance
+    implied: list[Decimal]
+
+
+class BankFlows(NamedTuple):
+    """The bank-scope rows, read once."""
+
+    daily: dict[int, dict[datetime.date, Decimal]]
+    net_flow: dict[int, Decimal]
+    extra: dict[str, Decimal]
+    day_end: dict[tuple[int, datetime.date], Decimal]
+    row_flow: dict[int, tuple[datetime.date, Decimal]]
+    upload_rows: dict[int | None, list[int]]
+
+
+class Known(NamedTuple):
+    """Each account's statements and point balances."""
+
+    periods: dict[int, list[Period]]
+    anchors: dict[int, list[Anchor]]
+
+
 def _statement_anchor(
     raw_day: str | None, raw_value: str | None, shift: datetime.timedelta
 ) -> Anchor | None:
@@ -87,22 +121,6 @@ def _flow_between(
 ) -> Decimal:
     """Signed flow of the days in ``(after, upto]``."""
     return sum((flow for day, flow in daily.items() if after < day <= upto), Decimal(0))
-
-
-class Period(NamedTuple):
-    """One statement: the day before it starts, its last day, and both balances."""
-
-    start: datetime.date
-    end: datetime.date
-    opening: Decimal
-    closing: Decimal
-
-
-class Balance(NamedTuple):
-    """A balance, and the balances each covering statement implies, newest first."""
-
-    balance: BridgeBalance
-    implied: list[Decimal]
 
 
 def _from_period(
@@ -158,17 +176,6 @@ def balance_at(
         BridgeBalance(amount=amount, source=source, as_of=best.day),
         [c.value for c in covering],
     )
-
-
-class BankFlows(NamedTuple):
-    """The bank-scope rows, read once."""
-
-    daily: dict[int, dict[datetime.date, Decimal]]
-    net_flow: dict[int, Decimal]
-    extra: dict[str, Decimal]
-    day_end: dict[tuple[int, datetime.date], Decimal]
-    row_flow: dict[int, tuple[datetime.date, Decimal]]
-    upload_rows: dict[int | None, list[int]]
 
 
 async def _bank_flows(
@@ -240,13 +247,6 @@ def _late_flow(
     )
     dated = (flows.row_flow[i] for i in members if i in flows.row_flow)
     return sum((flow for day, flow in dated if day > end), Decimal(0))
-
-
-class Known(NamedTuple):
-    """Each account's statements and point balances."""
-
-    periods: dict[int, list[Period]]
-    anchors: dict[int, list[Anchor]]
 
 
 async def _known(

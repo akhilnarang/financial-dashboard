@@ -25,6 +25,8 @@ import datetime
 import random
 from calendar import monthrange
 from decimal import Decimal
+from typing import NamedTuple
+from collections.abc import Callable
 
 from scripts.synth import constants as C
 from scripts.synth.coverage import compute_coverage
@@ -89,7 +91,11 @@ class Profile:
 
     @property
     def expected_transaction_floor(self) -> int:
-        """A conservative lower bound used by profile-size tests."""
+        """A conservative lower bound used by profile-size tests.
+
+        Returns:
+            The number of months times the monthly volume.
+        """
         return self.months * self.monthly_volume
 
 
@@ -182,12 +188,38 @@ _MERCHANTS = (
 )
 
 
+class BuiltTransactions(NamedTuple):
+    """The transactions of a scenario and what derives from them."""
+
+    txns: list[SynthTransaction]
+    emails: list[SynthEmail]
+    sms: list[SynthSms]
+    balances: dict[int, Decimal]
+    cc_outstanding: dict[int, Decimal]
+
+
+class SynthHolding(NamedTuple):
+    """One holding of a synthetic depository statement."""
+
+    name: str
+    value: Decimal
+
+
 def build_scenario(
     seed: int = C.DEFAULT_SEED,
     as_of: datetime.date | None = None,
     profile: str = C.DEFAULT_PROFILE,
 ) -> Scenario:
-    """Build the canonical deterministic scenario for the given inputs."""
+    """Build the canonical deterministic scenario for the given inputs.
+
+    Args:
+        seed: The seed of the random generator.
+        as_of: The reference date. No transaction is later. None uses the default date.
+        profile: The name of the size profile. An unknown name raises ``ValueError``.
+
+    Returns:
+        The scenario with its coverage. The same inputs always give the same scenario.
+    """
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; choose from {sorted(PROFILES)}")
     prof = PROFILES[profile]
@@ -468,8 +500,8 @@ def _build_cas_uploads(
         depository: str,
         pan: str,
         period_end: datetime.date,
-        holdings,
-        transactions=None,
+        holdings: tuple[SynthHolding, ...],
+        transactions: list[dict] | None = None,
         *,
         portfolio_ok: bool = True,
         portfolio_delta: str = "0.00",
@@ -589,10 +621,10 @@ def _build_cas_uploads(
     ]
 
     nsdl_holdings = (
-        ("Synthetic Equity A", Decimal("125000.00")),
-        ("Synthetic Equity B", Decimal("75000.00")),
+        SynthHolding("Synthetic Equity A", Decimal("125000.00")),
+        SynthHolding("Synthetic Equity B", Decimal("75000.00")),
     )
-    cdsl_holdings = (("Synthetic ETF C", Decimal("50000.00")),)
+    cdsl_holdings = (SynthHolding("Synthetic ETF C", Decimal("50000.00")),)
     period_a = as_of - datetime.timedelta(days=75)
     period_b = as_of - datetime.timedelta(days=15)
 
@@ -635,7 +667,7 @@ def _build_cas_uploads(
     # the deterministic investment-lot count stays at one while the net-worth
     # surface sees an unreconciled portfolio.
     period_c = as_of - datetime.timedelta(days=45)
-    cdsl_holdings_c = (("Synthetic Equity D", Decimal("40000.00")),)
+    cdsl_holdings_c = (SynthHolding("Synthetic Equity D", Decimal("40000.00")),)
     unrecon_mf = [
         {
             "scope": "mf",
@@ -720,7 +752,11 @@ def _build_statement_uploads(
     services over scenario-derived rows (see :mod:`scripts.synth.reconcile`),
     not hand-invented counts.
     """
-    from scripts.synth.reconcile import reconcile_bank_offline, reconcile_cc_offline
+    from scripts.synth.reconcile import (
+        DateWindow,
+        reconcile_bank_offline,
+        reconcile_cc_offline,
+    )
 
     cc_acct = next(a for a in accounts if a.label == "HDFC Millennia CC")
     cc_acct_2 = next(a for a in accounts if a.label == "ICICI Sapphiro CC")
@@ -730,7 +766,7 @@ def _build_statement_uploads(
     period_end_date = as_of - datetime.timedelta(days=20)
     period_end = period_end_date.strftime("%d/%m/%Y")
     period_lo = period_end_date - datetime.timedelta(days=30)
-    window = (period_lo, period_end_date)
+    window = DateWindow(period_lo, period_end_date)
 
     # CC outstanding clamped to a non-negative minimum (the primary card is unpaid).
     cc_due_raw = cc_outstanding.get(cc_acct.pk, Decimal("0.00"))
@@ -1161,13 +1197,7 @@ def _build_transactions(
     as_of: datetime.date,
     accounts: list[SynthAccount],
     cards: list[SynthCard],
-) -> tuple[
-    list[SynthTransaction],
-    list[SynthEmail],
-    list[SynthSms],
-    dict[int, Decimal],
-    dict[int, Decimal],
-]:
+) -> BuiltTransactions:
     """Build the full transaction set plus the emails/SMS that sourced them.
 
     Returns the transactions, emails, SMS, the final per-account running
@@ -1198,6 +1228,16 @@ def _build_transactions(
     sms_pk = 100
 
     def add_email(bank: str, received_at: datetime.datetime, subject: str) -> int:
+        """Add the source email of one transaction to the scenario.
+
+        Args:
+            bank: The bank of the transaction. The sender address derives from it.
+            received_at: The time the email arrived.
+            subject: The subject line.
+
+        Returns:
+            The primary key of the new email.
+        """
         nonlocal email_pk
         sid = stable_id("email", str(email_pk))
         e = SynthEmail(
@@ -1217,6 +1257,16 @@ def _build_transactions(
         return e.pk
 
     def add_sms(bank: str, received_at: datetime.datetime, body: str) -> int:
+        """Add one SMS to the scenario.
+
+        Args:
+            bank: The bank that sent the SMS.
+            received_at: The time the SMS arrived.
+            body: The text of the SMS.
+
+        Returns:
+            The primary key of the new SMS.
+        """
         nonlocal sms_pk
         sid = stable_id("sms", str(sms_pk))
         s = SynthSms(
@@ -1233,11 +1283,33 @@ def _build_transactions(
         return s.pk
 
     def apply_balance(acct_pk: int, direction: str, amount: Decimal) -> Decimal:
+        """Apply one transaction to the running balance of a bank account.
+
+        A credit raises the balance. A debit lowers it.
+
+        Args:
+            acct_pk: The primary key of the account.
+            direction: Debit or credit.
+            amount: The amount of the transaction.
+
+        Returns:
+            The balance after the transaction.
+        """
         delta = amount if direction == C.DIRECTION_CREDIT else -amount
         balances[acct_pk] = quantize(balances.get(acct_pk, Decimal("0")) + delta)
         return balances[acct_pk]
 
     def apply_cc(acct_pk: int, direction: str, amount: Decimal) -> None:
+        """Apply one transaction to the outstanding amount of a credit card.
+
+        A debit is a purchase and raises the amount owed. A credit is a payment and
+        lowers it.
+
+        Args:
+            acct_pk: The primary key of the card account.
+            direction: Debit or credit.
+            amount: The amount of the transaction.
+        """
         # A purchase (debit) raises what the card holder owes; a payment
         # (credit) pays it down. Tracked so the CC statement total is truthful.
         delta = amount if direction == C.DIRECTION_DEBIT else -amount
@@ -1274,6 +1346,41 @@ def _build_transactions(
         category_model: str | None = None,
         review_reason: str | None = None,
     ) -> None:
+        """Add one transaction and its source email to the scenario.
+
+        The stable ID of the transaction derives from its position, bank, amount, date
+        and reference number.
+
+        Args:
+            bank: The bank of the transaction.
+            email_type: The parser type of the alert.
+            direction: Debit or credit.
+            amount: The amount.
+            txn_date: The transaction date. None makes an undated row. Its email then
+                gets the reference date.
+            counterparty: The other party, or None.
+            category: The category slug, or None.
+            source: The ingestion source of the row.
+            account_pk: The primary key of the linked account, or None for an unlinked
+                row.
+            card_pk: The primary key of the linked card, or None.
+            card_mask: The masked card number in the alert, or None.
+            account_mask: The masked account number in the alert, or None.
+            reference_number: The reference number, or None.
+            channel: The payment channel, or None.
+            balance: The account balance after the transaction, or None.
+            currency: The currency code.
+            raw_description: The narration text, or None.
+            dedup_group: A label that ties the rows of one duplicate test together.
+            txn_time: The time of day. None uses 09:00 for the email.
+            review_status: The review status, or None.
+            statement_upload_id: The ID of the linked credit-card statement, or None.
+            bank_statement_upload_id: The ID of the linked bank statement, or None.
+            category_method: How the category was set. None means the loader default.
+            category_confidence: The confidence of the category, or None.
+            category_model: The model that set the category, or None.
+            review_reason: Why the row needs review, or None.
+        """
         # An undated row keeps ``transaction_date is None`` but its source email
         # still needs a timestamp — fall back to noon on ``as_of``.
         email_dt = (
@@ -1750,7 +1857,7 @@ def _build_transactions(
     # --- Full category-vocabulary coverage (one row per otherwise-missing slug)
     _add_category_coverage(rng, as_of, savings, primary_cc, txns, push, apply_balance)
 
-    return txns, emails, sms, balances, cc_outstanding
+    return BuiltTransactions(txns, emails, sms, balances, cc_outstanding)
 
 
 def _txn(
@@ -1821,9 +1928,9 @@ def _add_edge_cases(
     cards: list[SynthCard],
     savings: list[SynthAccount],
     primary_cc: SynthAccount,
-    push,
-    apply_balance,
-    apply_cc,
+    push: Callable[..., None],
+    apply_balance: Callable[[int, str, Decimal], Decimal],
+    apply_cc: Callable[[int, str, Decimal], None],
 ) -> None:
     # Non-INR transactions in USD, EUR and GBP. The USD row on as_of-250 is
     # dated after the backdated INR row (as_of-400), so it does not become the
@@ -2526,8 +2633,8 @@ def _add_category_coverage(
     savings: list[SynthAccount],
     primary_cc: SynthAccount,
     txns: list[SynthTransaction],
-    push,
-    apply_balance,
+    push: Callable[..., None],
+    apply_balance: Callable[[int, str, Decimal], Decimal],
 ) -> None:
     """Emit one representative transaction for every seed category the monthly
     volume + edge cases did not already produce.

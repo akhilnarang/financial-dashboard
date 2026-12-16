@@ -2,10 +2,18 @@
 
 import datetime
 from decimal import Decimal
+from typing import NamedTuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    func,
+    inspect as sa_inspect,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, joinedload, raiseload
+from sqlalchemy.orm import defer, joinedload, raiseload, selectinload
 
 from financial_dashboard.core.masks import display_mask
 from financial_dashboard.db import (
@@ -15,6 +23,7 @@ from financial_dashboard.db import (
     SmsMessage,
     StatementUpload,
     Transaction,
+    TransactionTag,
 )
 from financial_dashboard.schemas import transactions as transaction_schemas
 from financial_dashboard.services.cashflow.report import EXCLUDED, INCLUDED
@@ -22,9 +31,116 @@ from financial_dashboard.services.cc_disambiguation import (
     should_auto_reconcile_statement,
 )
 from financial_dashboard.services.read_helpers import bound_text, order_batch
+from financial_dashboard.services.transaction_tags import clean_tag_query
 
 _DETAIL_TEXT_LIMIT = 50_000
 _LIST_TEXT_LIMIT = 1_000
+
+
+class SourceLinks(NamedTuple):
+    """The sources that a transaction came from."""
+
+    email: transaction_schemas.TransactionSourceLink | None
+    sms: transaction_schemas.TransactionSourceLink | None
+    statement: transaction_schemas.TransactionStatementLink | None
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard characters in a search value.
+
+    Args:
+        value: The text to escape.
+
+    Returns:
+        The text with backslash, percent, and underscore escaped.
+    """
+    for char in ("\\", "%", "_"):
+        value = value.replace(char, "\\" + char)
+    return value
+
+
+def normalized_currency(
+    column: SQLColumnExpression[str | None] = Transaction.currency,
+) -> ColumnElement[str]:
+    """Return the normalized currency expression for a transaction.
+
+    Args:
+        column: Currency column, such as ``Transaction.currency`` or a subquery
+            column.
+
+    Returns:
+        The upper-cased, trimmed currency, with a blank or missing value mapped
+        to ``INR``.
+    """
+    return func.coalesce(func.nullif(func.upper(func.trim(column)), ""), "INR")
+
+
+def _currency_clause(currency: str | None) -> ColumnElement[bool] | None:
+    """Return the clause that selects rows for a currency filter.
+
+    Args:
+        currency: A currency code, or None for no currency filter.
+
+    Returns:
+        One clause, or None when the filter is blank.
+    """
+    if currency is None or not (normalized := currency.strip().upper()):
+        return None
+    return normalized_currency() == normalized
+
+
+def _tag_clause(tag: str | None) -> ColumnElement[bool] | None:
+    """Return the clause that selects rows with a tag.
+
+    Args:
+        tag: A tag, or None for no tag filter.
+
+    Returns:
+        One clause, or None when the tag is blank.
+    """
+    if (cleaned := clean_tag_query(tag)) is None:
+        return None
+    return Transaction.tags.any(TransactionTag.tag == cleaned)
+
+
+def _text_search_clauses(
+    search: str | None,
+    counterparty_search: str | None,
+) -> list[ColumnElement[bool]]:
+    """Build the case-insensitive text search clauses.
+
+    Args:
+        search: Text to find in the row's text fields.
+        counterparty_search: Text to find in the counterparty.
+
+    Returns:
+        The search clauses, or an empty list for blank values.
+    """
+    clauses: list[ColumnElement[bool]] = []
+    if counterparty_search is not None and counterparty_search.strip():
+        term = _escape_like(counterparty_search.strip().lower())
+        clauses.append(
+            func.lower(Transaction.counterparty).like(f"%{term}%", escape="\\")
+        )
+    if search is not None and search.strip():
+        term = _escape_like(search.strip().lower())
+        clauses.append(
+            or_(
+                *(
+                    func.lower(column).like(f"%{term}%", escape="\\")
+                    for column in (
+                        Transaction.bank,
+                        Transaction.counterparty,
+                        Transaction.reference_number,
+                        Transaction.channel,
+                        Transaction.category,
+                        Transaction.note,
+                        Transaction.raw_description,
+                    )
+                )
+            )
+        )
+    return clauses
 
 
 def build_transaction_filter_clauses(
@@ -40,6 +156,7 @@ def build_transaction_filter_clauses(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
     direction: str | None = None,
+    currency: str | None = None,
     amount: Decimal | None = None,
     bank: str | None = None,
     email_type: str | None = None,
@@ -49,13 +166,47 @@ def build_transaction_filter_clauses(
     review_status: str | None = None,
     reference_number: str | None = None,
     reference: str | None = None,
+    tag: str | None = None,
     search: str | None = None,
+    counterparty_search: str | None = None,
     excluded: bool | None = None,
 ) -> list:
     """Build the shared, allowlisted transaction filter population.
 
     Both the public API reader and the assistant reader use this function so
     exact filters and cashflow exclusion semantics cannot drift.
+
+    Args:
+        transaction_id: Keep only the transaction with this id.
+        transaction_ids: Keep only transactions with one of these ids.
+        account_id: Keep only transactions of this account.
+        card_id: Keep only transactions of this card.
+        email_id: Keep only transactions that this email delivered.
+        sms_message_id: Keep only transactions that this SMS delivered.
+        statement_upload_id: Keep only transactions imported from this credit card
+            statement.
+        bank_statement_upload_id: Keep only transactions imported from this bank
+            statement.
+        date_from: Keep only transactions dated on or after this date.
+        date_to: Keep only transactions dated on or before this date.
+        direction: Keep only debits or only credits.
+        amount: Keep only transactions with exactly this amount.
+        bank: Keep only transactions of this bank. The match ignores case.
+        email_type: Keep only transactions with this parser type.
+        source: Keep only transactions with this source.
+        category: Keep only transactions with this category.
+        categories: Keep only transactions with one of these categories.
+        review_status: Keep only transactions with this review status.
+        reference_number: Keep only transactions with exactly this reference.
+        reference: Another name for ``reference_number``. It is used when that one is
+            None.
+        search: Text to find in the bank, counterparty, reference, channel, category,
+            note or narration. The match ignores case.
+        excluded: True keeps only rows excluded from the cashflow. False keeps only
+            included rows. None keeps both.
+
+    Returns:
+        The SQL filter expressions. All must hold.
     """
     clauses = []
     equality_filters = (
@@ -94,26 +245,11 @@ def build_transaction_filter_clauses(
         )
     if bank is not None:
         clauses.append(func.lower(Transaction.bank) == bank.strip().lower())
-    if search is not None and search.strip():
-        term = search.strip().lower()
-        for char in ("\\", "%", "_"):
-            term = term.replace(char, "\\" + char)
-        clauses.append(
-            or_(
-                *(
-                    func.lower(column).like(f"%{term}%", escape="\\")
-                    for column in (
-                        Transaction.bank,
-                        Transaction.counterparty,
-                        Transaction.reference_number,
-                        Transaction.channel,
-                        Transaction.category,
-                        Transaction.note,
-                        Transaction.raw_description,
-                    )
-                )
-            )
-        )
+    clauses.extend(_text_search_clauses(search, counterparty_search))
+    if (currency_clause := _currency_clause(currency)) is not None:
+        clauses.append(currency_clause)
+    if (tag_clause := _tag_clause(tag)) is not None:
+        clauses.append(tag_clause)
     if excluded is True:
         clauses.append(EXCLUDED)
     elif excluded is False:
@@ -158,6 +294,9 @@ def transaction_read(row: Transaction) -> transaction_schemas.TransactionRead:
         exclude_from_cashflow=row.exclude_from_cashflow,
         voided=row.voided,
         review_status=row.review_status,
+        tags=[]
+        if "tags" in sa_inspect(row).unloaded
+        else [tag.tag for tag in row.tags],
         created_at=row.created_at,
         enriched_at=row.enriched_at,
     )
@@ -198,6 +337,7 @@ def _filters(
     date_from: datetime.date | None,
     date_to: datetime.date | None,
     direction: str | None,
+    currency: str | None,
     amount: Decimal | None,
     bank: str | None,
     email_type: str | None,
@@ -205,7 +345,9 @@ def _filters(
     categories: list[str] | None,
     review_status: str | None,
     reference_number: str | None,
+    tag: str | None,
     search: str | None,
+    counterparty_search: str | None,
     excluded: bool | None,
 ) -> list:
     """Build clauses for optional transaction filters."""
@@ -220,6 +362,7 @@ def _filters(
         date_from=date_from,
         date_to=date_to,
         direction=direction,
+        currency=currency,
         amount=amount,
         bank=bank,
         email_type=email_type,
@@ -227,7 +370,9 @@ def _filters(
         categories=categories,
         review_status=review_status,
         reference_number=reference_number,
+        tag=tag,
         search=search,
+        counterparty_search=counterparty_search,
         excluded=excluded,
     )
 
@@ -247,6 +392,7 @@ async def list_transactions(
     date_from: datetime.date | None,
     date_to: datetime.date | None,
     direction: str | None,
+    currency: str | None = None,
     amount: Decimal | None,
     bank: str | None,
     email_type: str | None,
@@ -254,10 +400,43 @@ async def list_transactions(
     categories: list[str] | None,
     review_status: str | None,
     reference_number: str | None,
+    tag: str | None = None,
     search: str | None = None,
+    counterparty_search: str | None = None,
     excluded: bool | None = None,
 ) -> transaction_schemas.TransactionListResponse:
-    """Return one stable transaction page matching optional filters."""
+    """Return one stable transaction page matching optional filters.
+
+    Args:
+        session: The database session to read from.
+        limit: The maximum number of transactions in the page.
+        offset: The number of matching transactions to skip.
+        transaction_id: Keep only the transaction with this id.
+        account_id: Keep only transactions of this account.
+        card_id: Keep only transactions of this card.
+        email_id: Keep only transactions that this email delivered.
+        sms_message_id: Keep only transactions that this SMS delivered.
+        statement_upload_id: Keep only transactions imported from this credit card
+            statement.
+        bank_statement_upload_id: Keep only transactions imported from this bank
+            statement.
+        date_from: Keep only transactions dated on or after this date.
+        date_to: Keep only transactions dated on or before this date.
+        direction: Keep only debits or only credits.
+        amount: Keep only transactions with exactly this amount.
+        bank: Keep only transactions of this bank. The match ignores case.
+        email_type: Keep only transactions with this parser type.
+        source: Keep only transactions with this source.
+        categories: Keep only transactions with one of these categories.
+        review_status: Keep only transactions with this review status.
+        reference_number: Keep only transactions with exactly this reference.
+        search: Text to find in the main text fields. The match ignores case.
+        excluded: True keeps only rows excluded from the cashflow. False keeps only
+            included rows. None keeps both.
+
+    Returns:
+        The page of transaction summaries with the total count of matches.
+    """
     clauses = _filters(
         transaction_id=transaction_id,
         account_id=account_id,
@@ -269,6 +448,7 @@ async def list_transactions(
         date_from=date_from,
         date_to=date_to,
         direction=direction,
+        currency=currency,
         amount=amount,
         bank=bank,
         email_type=email_type,
@@ -276,7 +456,9 @@ async def list_transactions(
         categories=categories,
         review_status=review_status,
         reference_number=reference_number,
+        tag=tag,
         search=search,
+        counterparty_search=counterparty_search,
         excluded=excluded,
     )
     with session.no_autoflush:
@@ -292,6 +474,7 @@ async def list_transactions(
                     .options(
                         raiseload(Transaction.account),
                         raiseload(Transaction.card),
+                        selectinload(Transaction.tags),
                         defer(Transaction.review_reason),
                     )
                     .where(*clauses)
@@ -319,11 +502,7 @@ async def list_transactions(
 async def _source_links(
     session: AsyncSession,
     row: Transaction,
-) -> tuple[
-    transaction_schemas.TransactionSourceLink | None,
-    transaction_schemas.TransactionSourceLink | None,
-    transaction_schemas.TransactionStatementLink | None,
-]:
+) -> SourceLinks:
     """Project source provenance without loading raw source payloads."""
     email_link: transaction_schemas.TransactionSourceLink | None = None
     if row.email_id is not None:
@@ -393,20 +572,30 @@ async def _source_links(
                 account_id=statement.account_id,
             )
 
-    return email_link, sms_link, statement_link
+    return SourceLinks(email_link, sms_link, statement_link)
 
 
 async def get_transaction_detail(
     session: AsyncSession,
     transaction_id: int,
 ) -> transaction_schemas.TransactionDetailResponse | None:
-    """Return one transaction with bounded detail and provenance links."""
+    """Return one transaction with bounded detail and provenance links.
+
+    Args:
+        session: The database session to read from.
+        transaction_id: The id of the transaction.
+
+    Returns:
+        The transaction with its categorization data, its account and card,
+        and links to its sources. None when the transaction does not exist.
+    """
     with session.no_autoflush:
         row = await session.scalar(
             select(Transaction)
             .options(
                 joinedload(Transaction.account).raiseload(Account.cards),
                 joinedload(Transaction.card),
+                selectinload(Transaction.tags),
             )
             .where(Transaction.id == transaction_id)
             .execution_options(autoflush=False)
@@ -462,7 +651,15 @@ async def get_transactions_by_ids(
     session: AsyncSession,
     ids: list[int],
 ) -> transaction_schemas.TransactionBatchResponse:
-    """Return summaries in requested ID order and report missing IDs."""
+    """Return summaries in requested ID order and report missing IDs.
+
+    Args:
+        session: The database session to read from.
+        ids: The transaction ids, in the order the caller wants.
+
+    Returns:
+        The summaries of the transactions that exist, and the ids that do not.
+    """
     with session.no_autoflush:
         rows = (
             (
@@ -471,6 +668,7 @@ async def get_transactions_by_ids(
                     .options(
                         raiseload(Transaction.account),
                         raiseload(Transaction.card),
+                        selectinload(Transaction.tags),
                         defer(Transaction.raw_description),
                         defer(Transaction.note),
                         defer(Transaction.review_reason),

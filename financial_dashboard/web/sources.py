@@ -3,7 +3,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, Form, Request as FastAPIRequest
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,16 @@ router = APIRouter()
 async def source_list(
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> HTMLResponse:
+    """Show the email sources.
+
+    Args:
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The sources page.
+    """
     result = await session.execute(select(EmailSource).order_by(EmailSource.id))
     sources = result.scalars().all()
 
@@ -53,7 +62,23 @@ async def create_source(
     account_identifier: str = Form(""),
     credential_value: str = Form(...),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Create an email source from the form.
+
+    The route stores the credentials encrypted. It creates nothing for an unknown
+    provider.
+
+    Args:
+        request: The incoming request.
+        provider: The mail provider: ``gmail`` or ``fastmail``.
+        label: The display name of the source.
+        account_identifier: The mailbox address. Gmail uses it as the login name.
+        credential_value: The app password for Gmail, or the API token for Fastmail.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the sources page.
+    """
     # Build creds dict based on provider
     if provider == "gmail":
         creds = {
@@ -84,7 +109,17 @@ async def edit_source_form(
     source_id: int,
     request: FastAPIRequest,
     session: AsyncSession = Depends(get_session),
-):
+) -> Response:
+    """Show the edit form of one email source.
+
+    Args:
+        source_id: The ID of the source.
+        request: The incoming request.
+        session: The database session of the request.
+
+    Returns:
+        The edit page. A redirect to the sources page when the source does not exist.
+    """
     source = await session.get(EmailSource, source_id)
     if not source:
         return RedirectResponse(url="/sources", status_code=303)
@@ -109,7 +144,24 @@ async def update_source(
     credential_value: str = Form(""),
     active: bool = Form(False),
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Save the edit form of one email source.
+
+    An empty credential field keeps the stored credentials.
+
+    Args:
+        source_id: The ID of the source.
+        request: The incoming request.
+        provider: The mail provider: ``gmail`` or ``fastmail``.
+        label: The display name of the source.
+        account_identifier: The mailbox address. Gmail uses it as the login name.
+        credential_value: The new app password or API token.
+        active: Tells if the poll reads the source.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the sources page.
+    """
     source = await session.get(EmailSource, source_id)
     if not source:
         return RedirectResponse(url="/sources", status_code=303)
@@ -141,7 +193,18 @@ async def update_source(
 async def delete_source(
     source_id: int,
     session: AsyncSession = Depends(get_session),
-):
+) -> RedirectResponse:
+    """Delete one email source.
+
+    The fetch rules of the source stay. They lose their link to the source.
+
+    Args:
+        source_id: The ID of the source.
+        session: The database session of the request.
+
+    Returns:
+        A redirect to the sources page.
+    """
     source = await session.get(EmailSource, source_id)
     if source:
         await session.execute(

@@ -1,10 +1,12 @@
 """Database package with compatibility exports."""
 
 from sqlalchemy import event
+from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session as _Session
 from sqlalchemy.orm import UOWTransaction
 from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from financial_dashboard.config import settings
 from financial_dashboard.db.enums import (
@@ -51,6 +53,7 @@ from financial_dashboard.db.models import (
     TelegramMessageContext,
     TelegramOutboundDelivery,
     Transaction,
+    TransactionTag,
     WebSession,
 )
 
@@ -58,7 +61,9 @@ engine = create_async_engine(settings.db_url, echo=False)
 
 
 @event.listens_for(engine.sync_engine, "connect")
-def _set_sqlite_pragmas(dbapi_connection, connection_record) -> None:
+def _set_sqlite_pragmas(
+    dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry
+) -> None:
     """Apply WAL journaling + a busy timeout on each raw SQLite connection.
 
     WAL lets readers and a writer proceed concurrently; busy_timeout makes a
@@ -102,6 +107,9 @@ def _refresh_active_statements(
 
 
 async def init_db() -> None:
+    """Create and migrate the schema on the application engine, then load the cached
+    settings and rules.
+    """
     await _init_db(engine)
 
 
@@ -146,6 +154,7 @@ __all__ = [
     "TelegramMessageContext",
     "TelegramOutboundDelivery",
     "Transaction",
+    "TransactionTag",
     "WebSession",
     "async_session",
     "engine",

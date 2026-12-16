@@ -13,11 +13,17 @@ import time
 import warnings
 from collections.abc import Iterable
 from decimal import Decimal
-from typing import Literal, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict
 
 from datetime import timedelta
 
-from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+)
 from telegram.error import NetworkError, RetryAfter, TelegramError
 from telegram.warnings import PTBDeprecationWarning
 from telegram.ext import (
@@ -31,12 +37,15 @@ from telegram.ext import (
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
-from financial_dashboard.db import Transaction, async_session
+from financial_dashboard.db import Account, Card, Transaction, async_session
 from financial_dashboard.services.settings import (
     get_telegram_chat_id,
     is_telegram_assistant_enabled,
     should_notify_transactions,
 )
+
+if TYPE_CHECKING:
+    from financial_dashboard.services.txn_merge import EnrichmentDiff
 
 
 class SettlementCallback(NamedTuple):
@@ -107,8 +116,30 @@ _SMS_DUPLICATE_HEADER = re.compile(
 )
 
 
+class NotifiedTransaction(NamedTuple):
+    """One imported transaction and the fields that its notification shows."""
+
+    txn_id: int
+    info: dict
+
+
+class SmsDuplicateCallback(NamedTuple):
+    """The choice that a duplicate-SMS button carries."""
+
+    action: Literal["merge", "create_new"]
+    sms_id: int
+    transaction_id: int | None
+
+
 def is_sms_duplicate_prompt(text: str) -> bool:
-    """Identify the exact deferred-SMS prompt in Bot API or rendered form."""
+    """Identify the exact deferred-SMS prompt in Bot API or rendered form.
+
+    Args:
+        text: The text of a Telegram message.
+
+    Returns:
+        True when the first line is the header of a duplicate-SMS prompt.
+    """
     first_line = text.splitlines()[0] if text else ""
     return bool(_SMS_DUPLICATE_HEADER.fullmatch(first_line))
 
@@ -121,11 +152,15 @@ def _telegram_file_base_url(base_url: str) -> str:
     return f"{normalized}/file/bot"
 
 
-async def init_telegram(token: str, base_url: str | None = None):
+async def init_telegram(token: str, base_url: str | None = None) -> None:
     """Initialize the Telegram bot application.
 
     ``base_url`` overrides the Bot API server (e.g. a self-hosted local Bot
     API server). When None, PTB defaults to https://api.telegram.org/bot.
+
+    Args:
+        token: The token of the bot.
+        base_url: The base URL of the Bot API server, or None for the default.
     """
     global tg_app
     builder = Application.builder().token(token)
@@ -201,7 +236,7 @@ async def init_telegram(token: str, base_url: str | None = None):
     logger.info("Telegram bot started")
 
 
-async def shutdown_telegram():
+async def shutdown_telegram() -> None:
     """Shutdown the Telegram bot."""
     global tg_app
     if tg_app:
@@ -219,12 +254,20 @@ async def shutdown_telegram():
         logger.info("Telegram bot stopped")
 
 
-def build_account_label(account, card) -> str:
+def build_account_label(account: Account | None, card: Card | None) -> str:
     """Render the "Account: …" label used in Telegram notifications.
 
     Pure function — callers pass already-loaded Account / Card ORM rows (both
     relationships are ``lazy="joined"``) so the notification path doesn't open
     a DB session per send.
+
+    Args:
+        account: The account of the transaction, or None.
+        card: The card of the transaction, or None.
+
+    Returns:
+        The account label, then the card label when there is a card. Empty when
+        both are None.
     """
     if card:
         card_label = card.label or card.card_mask
@@ -237,14 +280,14 @@ def build_account_label(account, card) -> str:
 
 
 async def _send_with_retry(
-    app,
+    app: Application,
     *,
-    chat_id,
-    text,
-    parse_mode="HTML",
-    reply_markup=None,
-    attempts=3,
-):
+    chat_id: int,
+    text: str,
+    parse_mode: str | None = "HTML",
+    reply_markup: InlineKeyboardMarkup | None = None,
+    attempts: int = 3,
+) -> Message:
     """Send a message with retries on transient network errors.
 
     - Sends start at most once per second, in the order callers ask.
@@ -290,9 +333,18 @@ async def _send_with_retry(
             await asyncio.sleep(backoff)
 
 
-def format_money(amount, currency: str | None) -> str:
+def format_money(amount: Decimal | float, currency: str | None) -> str:
     """Render an amount with its currency: "\u20b91,234.00" for INR, "USD 12.34"
-    for any other currency. A foreign amount must never wear the rupee sign."""
+    for any other currency. A foreign amount must never wear the rupee sign.
+
+    Args:
+        amount: The amount to show.
+        currency: The ISO currency code. None means INR.
+
+    Returns:
+        The amount with two decimals and thousands separators, after the
+        rupee sign or the currency code.
+    """
     amount_str = f"{amount:,.2f}"
     code = (currency or "INR").strip().upper()
     if code == "INR":
@@ -307,7 +359,15 @@ async def send_transaction_notification(
     *,
     source: Literal["sms", "email"] | None = None,
 ) -> None:
-    """Send a transaction notification. Includes #txn_id for reply matching."""
+    """Send a transaction notification. Includes #txn_id for reply matching.
+
+    Args:
+        txn_id: The id of the transaction. 0 means the alert has no ledger row.
+        txn_info: The fields to show, such as bank, direction, amount and counterparty.
+        chat_id: The chat to send to.
+        source: The channel that delivered the alert, shown as a badge. None shows no
+            badge.
+    """
     app = tg_app
     if not app:
         return
@@ -404,9 +464,18 @@ async def send_bulk_summary(
     *,
     account_label: str | None = None,
     source: str | None = None,
-    txns: list[tuple[int, dict]] | None = None,
+    txns: list[NotifiedTransaction] | None = None,
 ) -> None:
-    """Send a single summary when too many transactions arrive at once."""
+    """Send a single summary when too many transactions arrive at once.
+
+    Args:
+        count: The number of imported transactions.
+        chat_id: The chat to send to.
+        account_label: The label of the account, or None.
+        source: The import source, such as a statement or an email. None shows no
+            source.
+        txns: The imported transactions to list by direction, or None.
+    """
     app = tg_app
     if not app:
         return
@@ -535,7 +604,16 @@ def _reply_markup_from_json(raw: str | None) -> InlineKeyboardMarkup | None:
 
 
 async def dispatch_saved_delivery(delivery_id: int) -> bool:
-    """Send one already committed outbox row without repeating its owner work."""
+    """Send one already committed outbox row without repeating its owner work.
+
+    Args:
+        delivery_id: The id of the outbound delivery row.
+
+    Returns:
+        True when the delivery is delivered, by this call or by an earlier one.
+        False when the bot is off, the delivery cannot be claimed, or the send
+        fails.
+    """
     app = tg_app
     if app is None or not is_telegram_assistant_enabled():
         return False
@@ -664,7 +742,14 @@ async def dispatch_saved_delivery(delivery_id: int) -> bool:
 
 
 async def dispatch_pending_deliveries(*, limit: int = 50) -> int:
-    """Replay pending outbox rows through the same idempotent dispatcher."""
+    """Replay pending outbox rows through the same idempotent dispatcher.
+
+    Args:
+        limit: The maximum number of deliveries to try in one call.
+
+    Returns:
+        The number of deliveries that are now delivered.
+    """
     from sqlalchemy import select
 
     from financial_dashboard.db import TelegramOutboundDelivery
@@ -690,7 +775,7 @@ async def dispatch_pending_deliveries(*, limit: int = 50) -> int:
     return sent
 
 
-async def _handle_callback(update: Update, context) -> None:
+async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route callback queries to appropriate handlers."""
     query = update.callback_query
     if not query or not query.data:
@@ -733,7 +818,9 @@ async def _handle_callback(update: Update, context) -> None:
     await query.answer("Unknown action")
 
 
-async def _call_assistant(update: Update, context, *, trigger: str) -> bool:
+async def _call_assistant(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, *, trigger: str
+) -> bool:
     """Invoke the assistant through its narrow Telegram-facing entrypoint."""
     if not is_telegram_assistant_enabled():
         return False
@@ -748,7 +835,7 @@ async def _call_assistant(update: Update, context, *, trigger: str) -> bool:
     return True
 
 
-async def _handle_ask(update: Update, context) -> None:
+async def _handle_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg or msg.chat_id != get_telegram_chat_id():
         return
@@ -758,7 +845,9 @@ async def _handle_ask(update: Update, context) -> None:
     await _call_assistant(update, context, trigger="ask")
 
 
-async def _handle_attachment_reply(update: Update, context) -> None:
+async def _handle_attachment_reply(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
     msg = update.message
     if not msg or msg.chat_id != get_telegram_chat_id():
         return
@@ -772,7 +861,9 @@ async def _handle_attachment_reply(update: Update, context) -> None:
     await _call_assistant(update, context, trigger="attachment")
 
 
-async def _handle_screenshot(update: Update, context) -> None:
+async def _handle_screenshot(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
     """Read a UPI screenshot that the authorized chat sends on its own."""
     msg = update.message
     if not msg or msg.chat_id != get_telegram_chat_id():
@@ -783,7 +874,7 @@ async def _handle_screenshot(update: Update, context) -> None:
     await _call_assistant(update, context, trigger="screenshot")
 
 
-async def _handle_reply(update: Update, context) -> None:
+async def _handle_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle reply messages — save as transaction note. Only authorized chat."""
     msg = update.message
     if not msg or not msg.text:
@@ -849,7 +940,9 @@ async def _handle_reply(update: Update, context) -> None:
             await msg.reply_text(f"Transaction #{txn_id} not found")
 
 
-def _format_diff_value(key: str, value) -> str:
+def _format_diff_value(
+    key: str, value: object
+) -> str:  # convention: allow object-annotation (turns any diff value into text)
     """Render a diff value compactly. Time values keep HH:MM:SS so a
     diff like 12:55:35→12:55:20 doesn't render as 12:55→12:55 (which
     looks like a no-op). Everything else is HTML-escaped."""
@@ -860,7 +953,7 @@ def _format_diff_value(key: str, value) -> str:
 
 async def send_enrichment_notification(
     txn_id: int,
-    diff,  # EnrichmentDiff (typed loosely to avoid circular import)
+    diff: EnrichmentDiff,
     chat_id: int,
     *,
     source: Literal["sms", "email"],
@@ -876,6 +969,13 @@ async def send_enrichment_notification(
         🔄 HDFC #1234 -₹500.00 Zomato — filled transaction_time
 
     Otherwise it falls back to the txn-id-only form.
+
+    Args:
+        txn_id: The id of the enriched transaction.
+        diff: The fields that the second source filled or changed.
+        chat_id: The chat to send to.
+        source: The channel of the second source.
+        txn_info: The fields of the transaction for the one-line form, or None.
     """
     app = tg_app
     if not app:
@@ -943,7 +1043,7 @@ async def send_enrichment_notification(
 
 def _parse_sms_duplicate_callback(
     data: str,
-) -> tuple[Literal["merge", "create_new"], int, int | None] | None:
+) -> SmsDuplicateCallback | None:
     if len(data.encode()) > 64:
         return None
     parts = data.split(":")
@@ -962,11 +1062,17 @@ def _parse_sms_duplicate_callback(
     if any(value <= 0 for value in ids):
         return None
     transaction_id = ids[1] if action == "merge" else None
-    return action, ids[0], transaction_id
+    return SmsDuplicateCallback(action, ids[0], transaction_id)
 
 
 async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) -> None:
-    """Send the deferred SMS duplicate decision keyboard."""
+    """Send the deferred SMS duplicate decision keyboard.
+
+    Args:
+        payload: The SMS id, its transaction fields, and the ids of the candidate
+            transactions.
+        chat_id: The chat to send to.
+    """
     app = tg_app
     if not app:
         return
@@ -1033,7 +1139,9 @@ async def _answer_after_commit(query: CallbackQuery) -> None:
         logger.info("Late callback answer failed: %s", exc)
 
 
-async def _handle_sms_duplicate_callback(update: Update, context) -> None:
+async def _handle_sms_duplicate_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
     """Resolve an authorized deferred SMS duplicate callback."""
     query = update.callback_query
     if not query or not query.data:
@@ -1170,6 +1278,10 @@ async def send_settlement_prompt(payload: SettlementPrompt, chat_id: int) -> Non
     """Sends a Telegram prompt asking the user to resolve a held statement row.
 
     Includes row details and inline buttons for each candidate stored transaction.
+
+    Args:
+        payload: The held statement row and its candidate transactions.
+        chat_id: The chat to send to.
     """
     if not tg_app:
         return
@@ -1282,6 +1394,10 @@ async def send_disambiguation_prompt(payload: dict, chat_id: int) -> None:
 
     payload shape (built by sms_pipeline._build_disambiguation):
       {txn_id, candidate_account_ids, candidate_labels, amount, bank}
+
+    Args:
+        payload: The transaction and the candidate accounts.
+        chat_id: The chat to send to.
     """
     app = tg_app
     if not app:
@@ -1315,7 +1431,9 @@ async def send_disambiguation_prompt(payload: dict, chat_id: int) -> None:
     )
 
 
-async def _handle_cc_pay_pick_callback(update: Update, context) -> None:
+async def _handle_cc_pay_pick_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
     """User picked which CC account a maskless payment-received SMS hit.
 
     The pick must come from the configured chat. The row must still be an

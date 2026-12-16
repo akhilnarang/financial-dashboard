@@ -53,7 +53,23 @@ async def sms_list(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
 ) -> sms_schemas.SmsListResponse:
-    """List a bounded page of SMS metadata without raw message bodies."""
+    """List a bounded page of SMS metadata without raw message bodies.
+
+    Args:
+        session: The database session of the request.
+        limit: The maximum number of rows in the page.
+        offset: The number of rows to skip before the page starts.
+        sms_id: Keep only the SMS with this ID.
+        bank: Keep only the SMS of this bank.
+        status: Keep only the SMS with this processing status.
+        transaction_id: Keep only the SMS that is linked to this transaction.
+        parser_type: Keep only the SMS whose transaction has this parser type.
+        date_from: The first day of the received-date range.
+        date_to: The last day of the received-date range.
+
+    Returns:
+        One page of SMS summaries.
+    """
     date_bounds = inclusive_datetime_bounds(date_from, date_to)
 
     return await list_sms(
@@ -75,7 +91,15 @@ async def sms_batch(
     payload: sms_schemas.SmsBatchRequest,
     session: AsyncSessionDep,
 ) -> sms_schemas.SmsBatchResponse:
-    """Return SMS summaries for an ordered, explicit set of IDs."""
+    """Return SMS summaries for an ordered, explicit set of IDs.
+
+    Args:
+        payload: The IDs of the SMS to load.
+        session: The database session of the request.
+
+    Returns:
+        The summaries of the requested SMS.
+    """
     return await get_sms_by_ids(session, payload.ids)
 
 
@@ -85,7 +109,16 @@ async def sms_detail(
     response: Response,
     session: AsyncSessionDep,
 ) -> sms_schemas.SmsDetailResponse:
-    """Return one SMS with a bounded raw body and linked transactions."""
+    """Return one SMS with a bounded raw body and linked transactions.
+
+    Args:
+        sms_id: The ID of the SMS.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The SMS. The route answers 404 when the SMS does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     if sms := await get_sms_detail(session, sms_id):
         return sms
@@ -99,7 +132,16 @@ async def sms_parse_preview(
     response: Response,
     session: AsyncSessionDep,
 ) -> sms_schemas.SmsParsePreviewResponse:
-    """Parse one stored SMS and project merge behavior without side effects."""
+    """Parse one stored SMS and project merge behavior without side effects.
+
+    Args:
+        sms_id: The ID of the SMS.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The result of the parse. The route answers 404 when the SMS does not exist.
+    """
     response.headers["Cache-Control"] = "no-store"
     if preview := await preview_sms_parse(session, sms_id):
         return preview
@@ -113,7 +155,17 @@ async def sms_reparse(
     session: AsyncSessionDep,
     force_new: Annotated[bool, Query()] = False,
 ) -> sms_schemas.ReparseSmsResponse:
-    """Run the canonical SMS reparse behavior through the JSON API."""
+    """Run the canonical SMS reparse behavior through the JSON API.
+
+    Args:
+        sms_id: The ID of the SMS.
+        session: The database session of the request.
+        force_new: Create a new transaction even when the SMS looks like a duplicate of
+            an existing one.
+
+    Returns:
+        The outcome of the reparse.
+    """
     return await reparse_sms_service(sms_id, force_new, session)
 
 
@@ -130,7 +182,16 @@ async def post_sms(
     payload: SmsIngestRequest,
     session: AsyncSessionDep,
 ) -> Response:
-    """Store, parse, and reconcile one forwarded SMS before notifying."""
+    """Store, parse, and reconcile one forwarded SMS before notifying.
+
+    Args:
+        payload: The forwarded SMS.
+        session: The database session of the request.
+
+    Returns:
+        An empty 201 response for a new SMS. An empty 204 response for an SMS that is
+        already stored.
+    """
     primary: dict | None = None
     enrichment: tuple[int, object, dict] | None = None
     outcome = None

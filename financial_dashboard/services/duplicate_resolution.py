@@ -143,14 +143,16 @@ def _response_diff(diff: EnrichmentDiff) -> DuplicateEnrichmentDiff:
     )
 
 
-def _jsonable(value):
+def _jsonable(
+    value: object,
+) -> object:  # convention: allow object-annotation (converts any payload value)
     if isinstance(value, Decimal):
         return format(value, "f")
     if isinstance(value, datetime.datetime | datetime.date | datetime.time):
         return value.isoformat()
     if isinstance(value, dict):
         return {key: _jsonable(item) for key, item in sorted(value.items())}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [_jsonable(item) for item in value]
     return value
 
@@ -307,7 +309,21 @@ async def resolve_email_duplicate(
     email_id: int,
     request: DuplicateResolutionRequest,
 ) -> DuplicateResolutionResponse:
-    """Preview or atomically apply an explicit email-to-transaction merge."""
+    """Preview or atomically apply an explicit email-to-transaction merge.
+
+    Args:
+        session: The database session. The function controls its transactions.
+        email_id: The id of the email that duplicates a transaction.
+        request: The target transaction and the choice of preview or apply.
+
+    Returns:
+        The evaluation of the merge. In apply mode, also the result of the
+        merge.
+
+    Raises:
+        DuplicateResolutionError: The rows are not eligible, the raw email is
+            not available, or the merge loses a race.
+    """
     # Reject stale or structurally ineligible requests before a missing spool can
     # trigger live provider I/O. Detach the fully loaded Email before rollback so
     # the loader cannot cause an async lazy refresh while using its scalar fields.

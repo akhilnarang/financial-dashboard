@@ -37,6 +37,76 @@ SAME_SITE_VALUES = frozenset({"same-origin", "none"})
 LOGIN_PATH = "/auth/login"
 
 
+class AuthMiddleware:
+    """Refuse every request that has no valid token or web session.
+
+    The checks open their own short database session. The route's session
+    must not start a transaction before the route runs, because
+    ``POST /api/sms`` begins its own.
+
+    Rules by path:
+
+    - ``/api/mcp``: a bearer token only.
+    - other ``/api/`` paths: a bearer token or a web session.
+    - every other path: a web session. A page request without one goes to the
+      sign-in page.
+
+    A request that a web session authenticates must also be same-origin when
+    its method can change state. The sign-in pages need that check too.
+    """
+
+    def __init__(
+        self, app: ASGIApp, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Wrap an ASGI app.
+
+        Args:
+            app: The app to protect.
+            session_factory: Opens the short session for each check.
+        """
+        self.app = app
+        self.session_factory = session_factory
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the checks, then the app or the refusal."""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        if (refusal := await self._refusal(request)) is not None:
+            await refusal(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    async def _refusal(self, request: Request) -> Response | None:
+        """Return the response that refuses this request, or None to allow it."""
+        path = request.url.path
+        unsafe = request.method not in SAFE_METHODS
+        if path.startswith(PUBLIC_PREFIXES):
+            if unsafe and not is_same_origin(request):
+                return JSONResponse({"detail": "Cross-site request"}, status_code=403)
+            return None
+        is_api = path.startswith(API_PREFIX)
+        async with self.session_factory() as session:
+            if is_api and (token := _bearer_token(request)) is not None:
+                return (
+                    None if await api_token_is_valid(session, token) else _api_refusal()
+                )
+            if path == MCP_PATH or not await web_session_is_valid(
+                session, request.cookies.get(SESSION_COOKIE)
+            ):
+                if is_api or unsafe:
+                    return _api_refusal()
+                target = quote(
+                    request.url.path
+                    + (f"?{request.url.query}" if request.url.query else "")
+                )
+                return RedirectResponse(f"{LOGIN_PATH}?next={target}", status_code=303)
+        if unsafe and not is_same_origin(request):
+            return JSONResponse({"detail": "Cross-site request"}, status_code=403)
+        return None
+
+
 def hash_secret(secret: str) -> str:
     """Return the SHA-256 hex digest of a token, session id or code.
 
@@ -50,7 +120,11 @@ def hash_secret(secret: str) -> str:
 
 
 def new_api_token() -> str:
-    """Return a new random API token with the ``fd_`` prefix."""
+    """Return a new random API token with the ``fd_`` prefix.
+
+    Returns:
+        The token text. Store only its hash.
+    """
     return TOKEN_PREFIX + secrets.token_urlsafe(32)
 
 
@@ -195,73 +269,3 @@ def _api_refusal() -> Response:
         status_code=401,
         headers={"WWW-Authenticate": "Bearer"},
     )
-
-
-class AuthMiddleware:
-    """Refuse every request that has no valid token or web session.
-
-    The checks open their own short database session. The route's session
-    must not start a transaction before the route runs, because
-    ``POST /api/sms`` begins its own.
-
-    Rules by path:
-
-    - ``/api/mcp``: a bearer token only.
-    - other ``/api/`` paths: a bearer token or a web session.
-    - every other path: a web session. A page request without one goes to the
-      sign-in page.
-
-    A request that a web session authenticates must also be same-origin when
-    its method can change state. The sign-in pages need that check too.
-    """
-
-    def __init__(
-        self, app: ASGIApp, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """Wrap an ASGI app.
-
-        Args:
-            app: The app to protect.
-            session_factory: Opens the short session for each check.
-        """
-        self.app = app
-        self.session_factory = session_factory
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Run the checks, then the app or the refusal."""
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        request = Request(scope)
-        if (refusal := await self._refusal(request)) is not None:
-            await refusal(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
-
-    async def _refusal(self, request: Request) -> Response | None:
-        """Return the response that refuses this request, or None to allow it."""
-        path = request.url.path
-        unsafe = request.method not in SAFE_METHODS
-        if path.startswith(PUBLIC_PREFIXES):
-            if unsafe and not is_same_origin(request):
-                return JSONResponse({"detail": "Cross-site request"}, status_code=403)
-            return None
-        is_api = path.startswith(API_PREFIX)
-        async with self.session_factory() as session:
-            if is_api and (token := _bearer_token(request)) is not None:
-                return (
-                    None if await api_token_is_valid(session, token) else _api_refusal()
-                )
-            if path == MCP_PATH or not await web_session_is_valid(
-                session, request.cookies.get(SESSION_COOKIE)
-            ):
-                if is_api or unsafe:
-                    return _api_refusal()
-                target = quote(
-                    request.url.path
-                    + (f"?{request.url.query}" if request.url.query else "")
-                )
-                return RedirectResponse(f"{LOGIN_PATH}?next={target}", status_code=303)
-        if unsafe and not is_same_origin(request):
-            return JSONResponse({"detail": "Cross-site request"}, status_code=403)
-        return None

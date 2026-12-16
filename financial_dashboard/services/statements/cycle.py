@@ -20,12 +20,29 @@ class CycleRow(NamedTuple):
 
 
 def parse_cc_amount(amount_str: str) -> Decimal:
-    """Convert cc-parser amount string '25,000.00' to Decimal."""
+    """Convert cc-parser amount string '25,000.00' to Decimal.
+
+    Args:
+        amount_str: The amount text, which can have thousands separators.
+
+    Returns:
+        The amount.
+
+    Raises:
+        decimal.InvalidOperation: The text is not a number.
+    """
     return Decimal(amount_str.replace(",", ""))
 
 
 def parse_cc_date(date_str: str) -> date:
-    """Convert cc-parser date 'DD/MM/YYYY' to date object."""
+    """Convert cc-parser date 'DD/MM/YYYY' to date object.
+
+    Args:
+        date_str: The date text.
+
+    Returns:
+        The date.
+    """
     return parse_statement_date(date_str)
 
 
