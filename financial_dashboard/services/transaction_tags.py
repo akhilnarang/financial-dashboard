@@ -3,10 +3,9 @@
 import re
 from typing import NamedTuple, cast
 
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, delete, literal, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.base import instance_state
 
 from financial_dashboard.db import Transaction, TransactionTag
@@ -72,39 +71,30 @@ def normalize_tag(raw: str) -> str:
     return normalized
 
 
-async def set_transaction_tags(
-    session: AsyncSession, txn_id: int, raw_tags: list[str]
-) -> TagResult:
-    """Replace the tags on one transaction.
+async def _add_tag(session: AsyncSession, txn_ids: set[int], tag: str) -> int:
+    """Add ``tag`` to each of ``txn_ids`` that exists and does not carry it.
+
+    One statement reads the transactions and writes the tag rows. Thus a
+    transaction that a concurrent merge or delete removed gets no tag row, and
+    a tag that a concurrent save wrote is not written twice.
 
     Args:
         session: The open database session.
-        txn_id: The transaction id.
-        raw_tags: Tags to store. Blank strings are ignored.
+        txn_ids: The transaction ids.
+        tag: The normalized tag.
 
     Returns:
-        The result with the sorted tags, or a missing result when no transaction
-        has this id.
+        The number of inserted tag rows.
     """
-    desired = {
-        normalize_tag(raw) for raw in raw_tags if raw is not None and raw.strip()
-    }
-    transaction = await session.scalar(
-        select(Transaction)
-        .options(selectinload(Transaction.tags))
-        .where(Transaction.id == txn_id)
+    result = await session.execute(
+        sqlite_insert(TransactionTag)
+        .from_select(
+            ["transaction_id", "tag"],
+            select(Transaction.id, literal(tag)).where(Transaction.id.in_(txn_ids)),
+        )
+        .on_conflict_do_nothing(index_elements=["transaction_id", "tag"])
     )
-    if transaction is None:
-        return TagResult(found=False, tags=[])
-    current = {tag.tag: tag for tag in transaction.tags}
-    for name, tag in current.items():
-        if name not in desired:
-            transaction.tags.remove(tag)
-    transaction.tags.extend(
-        TransactionTag(tag=name) for name in sorted(desired - current.keys())
-    )
-    await session.commit()
-    return TagResult(found=True, tags=sorted(desired))
+    return cast(CursorResult, result).rowcount
 
 
 def _expire_loaded_tags(session: AsyncSession, txn_ids: set[int]) -> None:
@@ -124,6 +114,40 @@ def _expire_loaded_tags(session: AsyncSession, txn_ids: set[int]) -> None:
             session.expire(obj, ["tags"])
 
 
+async def set_transaction_tags(
+    session: AsyncSession, txn_id: int, raw_tags: list[str]
+) -> TagResult:
+    """Replace the tags on one transaction.
+
+    A repeated or concurrent save of the same list changes nothing.
+
+    Args:
+        session: The open database session.
+        txn_id: The transaction id.
+        raw_tags: Tags to store. Blank strings are ignored.
+
+    Returns:
+        The result with the sorted tags, or a missing result when no transaction
+        has this id.
+    """
+    desired = sorted({normalize_tag(raw) for raw in raw_tags if raw.strip()})
+    for tag in desired:
+        await _add_tag(session, {txn_id}, tag)
+    found = (
+        await session.scalar(select(Transaction.id).where(Transaction.id == txn_id))
+    ) is not None
+    if found:
+        await session.execute(
+            delete(TransactionTag).where(
+                TransactionTag.transaction_id == txn_id,
+                TransactionTag.tag.not_in(desired),
+            )
+        )
+    await session.commit()
+    _expire_loaded_tags(session, {txn_id})
+    return TagResult(found=found, tags=desired if found else [])
+
+
 async def bulk_add_tag(
     session: AsyncSession, txn_ids: list[int], raw_tag: str
 ) -> BulkTagResult:
@@ -131,7 +155,7 @@ async def bulk_add_tag(
 
     Args:
         session: The open database session.
-        txn_ids: The transaction ids. Duplicates are ignored.
+        txn_ids: The transaction ids. Duplicates and unknown ids are ignored.
         raw_tag: The tag to add.
 
     Returns:
@@ -139,31 +163,9 @@ async def bulk_add_tag(
     """
     tag = normalize_tag(raw_tag)
     wanted = set(txn_ids)
-    if not wanted:
-        return BulkTagResult(tag=tag, updated_count=0)
-    existing_transactions = set(
-        (
-            await session.scalars(
-                select(Transaction.id).where(Transaction.id.in_(wanted))
-            )
-        ).all()
-    )
-    inserted = 0
-    if existing_transactions:
-        result = await session.execute(
-            sqlite_insert(TransactionTag)
-            .values(
-                [
-                    {"transaction_id": txn_id, "tag": tag}
-                    for txn_id in sorted(existing_transactions)
-                ]
-            )
-            .on_conflict_do_nothing(index_elements=["transaction_id", "tag"])
-        )
-        if isinstance(result, CursorResult):
-            inserted = result.rowcount or 0
+    inserted = await _add_tag(session, wanted, tag)
     await session.commit()
-    _expire_loaded_tags(session, existing_transactions)
+    _expire_loaded_tags(session, wanted)
     return BulkTagResult(tag=tag, updated_count=inserted)
 
 
@@ -182,19 +184,14 @@ async def bulk_remove_tag(
     """
     tag = normalize_tag(raw_tag)
     wanted = set(txn_ids)
-    deleted = 0
-    if wanted:
-        result = await session.execute(
-            delete(TransactionTag).where(
-                TransactionTag.transaction_id.in_(wanted),
-                TransactionTag.tag == tag,
-            )
+    result = await session.execute(
+        delete(TransactionTag).where(
+            TransactionTag.transaction_id.in_(wanted), TransactionTag.tag == tag
         )
-        if isinstance(result, CursorResult):
-            deleted = result.rowcount or 0
+    )
     await session.commit()
     _expire_loaded_tags(session, wanted)
-    return BulkTagResult(tag=tag, updated_count=deleted)
+    return BulkTagResult(tag=tag, updated_count=cast(CursorResult, result).rowcount)
 
 
 async def move_tags(session: AsyncSession, old_id: int, new_id: int) -> dict[str, int]:

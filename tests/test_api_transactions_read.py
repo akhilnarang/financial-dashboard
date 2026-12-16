@@ -2,7 +2,7 @@ import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import null, select
+from sqlalchemy import insert, null, select
 
 from financial_dashboard.db import (
     Account,
@@ -294,7 +294,7 @@ async def test_transaction_tags_crud_bulk_and_filter(client, session):
 
     added = await client.post(
         "/api/transactions/tags/bulk-add",
-        json={"ids": [first_id, second_id], "tag": "2026-trip"},
+        json={"ids": [first_id, second_id, 999999], "tag": "2026-trip"},
     )
     assert added.status_code == 200, added.text
     assert added.json()["updated_count"] == 1
@@ -325,6 +325,20 @@ async def test_transaction_tags_crud_bulk_and_filter(client, session):
     assert remaining.status_code == 200, remaining.text
     assert [item["id"] for item in remaining.json()["items"]] == [second_id]
     assert third_id not in {item["id"] for item in remaining.json()["items"]}
+
+    # Another save wrote tags after this session read the tags of the row.
+    await session.refresh(second, ["tags"])
+    await session.execute(
+        insert(TransactionTag),
+        [{"transaction_id": second_id, "tag": tag} for tag in ("late", "old")],
+    )
+    await session.commit()
+    raced = await client.post(
+        f"/api/transactions/{second_id}/tags", json={"tags": ["late", "extra"]}
+    )
+    assert raced.status_code == 200, raced.text
+    stored = await client.get(f"/api/transactions/{second_id}")
+    assert stored.json()["tags"] == ["extra", "late"]
 
     # A merge moves tags that the session holds loaded. A delete removes tags
     # that the session does not hold.
