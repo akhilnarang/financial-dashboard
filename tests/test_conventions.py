@@ -258,7 +258,11 @@ def test_convention_breaks_match_the_baseline() -> None:
         if current.get(rule, {}).get(path, 0) < allowed
     ]
 
-    assert not grown, "New convention breaks. Fix them:\n" + "\n".join(grown)
+    assert not grown, (
+        "New convention breaks. Fix them. If you moved or renamed a file, move "
+        "its counts to the new path in tests/conventions_baseline.json:\n"
+        + "\n".join(grown)
+    )
     assert not fallen, (
         "Fewer breaks than the baseline. Run "
         "`uv run python -m tests.test_conventions` to lower it:\n" + "\n".join(fallen)
