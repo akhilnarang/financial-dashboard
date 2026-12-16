@@ -100,6 +100,7 @@ class TransactionFilters(BaseModel):
         source: The exact row source.
         review_status: The category review status.
         reference: A payment reference.
+        tag: The tag that a row carries.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -128,6 +129,7 @@ class TransactionFilters(BaseModel):
     source: str | None = None
     review_status: str | None = None
     reference: str | None = None
+    tag: str | None = None
 
     def clauses(self) -> list[ColumnElement[bool]]:
         """Return the SQL clauses that select the filtered rows.
@@ -147,6 +149,7 @@ class TransactionFilters(BaseModel):
                 source=self.source,
                 review_status=self.review_status,
                 reference=self.reference,
+                tag=self.tag,
                 search=self.q,
                 counterparty_search=self.counterparty_search,
                 excluded=self.excluded,
@@ -261,6 +264,7 @@ class TransactionFilters(BaseModel):
             ("source", self.source),
             ("review_status", self.review_status),
             ("reference", self.reference),
+            ("tag", self.tag),
         ]
         return [
             (key, value)

@@ -118,6 +118,48 @@
         font-weight: 600;
         cursor: pointer;
     }
+    .selected-bulk-tags {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 0.6rem;
+    }
+    .selected-bulk-tags input[type="text"] {
+        flex: 1 1 10rem;
+        min-width: 0;
+        padding: 0.25rem 0.5rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        background: var(--surface-muted);
+        color: inherit;
+        font-size: 0.78rem;
+    }
+    .selected-bulk-tags button {
+        padding: 0.25rem 0.6rem;
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        color: inherit;
+        background: var(--surface-muted);
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .tag-pill {
+        display: inline-block;
+        padding: 0.05rem 0.45rem;
+        border: 1px solid var(--border-light);
+        border-radius: 999px;
+        background: var(--surface-muted);
+        color: inherit;
+        text-decoration: none;
+        font-size: 0.72rem;
+        line-height: 1.5;
+    }
+    .tag-pill:hover {
+        border-color: var(--clr-credit);
+        color: var(--clr-credit);
+    }
     @media (max-width: 700px) {
         .transactions-filter {
             grid-template-columns: 1fr;
@@ -191,6 +233,15 @@
         Counterparty
         <input type="text" name="counterparty_search" id="counterparty-search" value="{{ filters.counterparty_search or '' }}" placeholder="Search counterparty..." autocomplete="off">
     </label>
+    <label data-field>
+        Tag
+        <select name="tag" id="tag-filter">
+            <option value="">All Tags</option>
+            {% for tag_name in all_tags %}
+            <option value="{{ tag_name }}" {% if filters.tag == tag_name %}selected{% endif %}>#{{ tag_name }}</option>
+            {% endfor %}
+        </select>
+    </label>
     <label data-field data-checkbox style="flex-direction: row; align-items: center; gap: 0.4rem; min-width: auto;">
         <input type="checkbox" name="uncategorized" value="1" id="uncategorized-toggle" {% if filters.uncategorized == "1" %}checked{% endif %}>
         Uncategorized only
@@ -209,7 +260,7 @@
         <input type="hidden" name="date_to" id="date-to-iso" value="{{ filters.date_to or '' }}">
         <input type="text" id="date-to-display" value="{{ date_to_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
-    {% if filters.bank or filters.direction or filters.currency or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional %}
+    {% if filters.bank or filters.direction or filters.currency or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional or filters.tag %}
     <a
         href="/transactions"
         aria-label="Clear filters"
@@ -256,6 +307,13 @@
             <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">+₹0.00</dd>
         </dl>
         <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
+        <div class="selected-bulk-tags">
+            <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="64" autocomplete="off">
+            <datalist id="known-tags-list">{% for tag_name in all_tags %}<option value="{{ tag_name }}"></option>{% endfor %}</datalist>
+            <button type="button" id="bulk-tag-add-btn">Add tag</button>
+            <button type="button" id="bulk-tag-remove-btn" class="secondary">Remove</button>
+        </div>
+        <small id="bulk-tag-error" class="amt-debit" hidden></small>
     </article>
 </section>
 
@@ -305,7 +363,11 @@
                         <span class="badge">{{ category_labels.get(txn.category, txn.category.replace('_', ' ')|title) }}</span>
                         {% endif %}
                     </td>
-                    <td class="text-sm">{{ txn.note or "" }}{% if txn.attachment_path %}<span class="badge" title="Receipt attached" style="margin-left: 0.3rem;">Receipt</span>{% endif %}</td>
+                    <td class="text-sm">{{ txn.note or "" }}{% if txn.attachment_path %}<span class="badge" title="Receipt attached" style="margin-left: 0.3rem;">Receipt</span>{% endif %}
+                        {% for t in txn.tags %}
+                        <a href="/transactions?tag={{ t.tag | urlencode }}" class="tag-pill" onclick="event.stopPropagation();">#{{ t.tag }}</a>
+                        {% endfor %}
+                    </td>
                     <td class="text-sm text-muted">{% if txn.card %}<a href="/accounts/{{ txn.card.account_id }}/edit" onclick="event.stopPropagation();">{% if txn.account %}{{ txn.account.label }} - {% endif %}{{ txn.card.label or txn.card.card_mask }}{% if txn.card.label and not txn.card.is_primary %} (addon){% endif %}</a>{% elif txn.account %}<a href="/accounts/{{ txn.account.id }}/edit" onclick="event.stopPropagation();">{{ txn.account.label }}</a>{% else %}{{ txn.card_mask or txn.account_mask or "&mdash;"|safe }}{% endif %}{% if txn.card_holder %} · <a href="/transactions?card_holder={{ txn.card_holder|urlencode }}" onclick="event.stopPropagation();">{{ txn.card_holder }}</a>{% endif %}</td>
                     <td class="text-sm text-muted" style="font-family: var(--font-mono);">{{ txn.reference_number or "&mdash;"|safe }}</td>
                 </tr>
@@ -621,6 +683,75 @@
             }
             lastCheckedIndex = null;
             updateSelectedTotals();
+        });
+    }
+
+    const bulkTagInput = document.getElementById("bulk-tag-input");
+    const bulkTagAddButton = document.getElementById("bulk-tag-add-btn");
+    const bulkTagRemoveButton = document.getElementById("bulk-tag-remove-btn");
+    const bulkTagError = document.getElementById("bulk-tag-error");
+
+    async function submitBulkTag(action) {
+        const selectedIds = txnCheckboxes
+            .filter((checkbox) => checkbox.checked)
+            .map((checkbox) => Number(checkbox.dataset.txnId));
+        const rawTag = (bulkTagInput ? bulkTagInput.value.trim() : "");
+        if (!rawTag) {
+            if (bulkTagError) {
+                bulkTagError.textContent = "Enter a tag";
+                bulkTagError.hidden = false;
+            }
+            return;
+        }
+        if (selectedIds.length === 0) return;
+        bulkTagAddButton.disabled = true;
+        bulkTagRemoveButton.disabled = true;
+        if (bulkTagError) {
+            bulkTagError.hidden = true;
+            bulkTagError.textContent = "";
+        }
+        try {
+            const response = await fetch(`/api/transactions/tags/bulk-${action}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ids: selectedIds, tag: rawTag }),
+            });
+            if (response.ok) {
+                window.location.reload();
+                return;
+            }
+            let detail = "Could not update tag";
+            try {
+                const payload = await response.json();
+                if (payload && typeof payload.detail === "string") {
+                    detail = payload.detail;
+                }
+            } catch (error) {
+                detail = "Could not update tag";
+            }
+            if (bulkTagError) {
+                bulkTagError.textContent = detail;
+                bulkTagError.hidden = false;
+            }
+        } catch (error) {
+            if (bulkTagError) {
+                bulkTagError.textContent = "Could not update tag";
+                bulkTagError.hidden = false;
+            }
+        } finally {
+            bulkTagAddButton.disabled = false;
+            bulkTagRemoveButton.disabled = false;
+        }
+    }
+
+    if (bulkTagInput && bulkTagAddButton && bulkTagRemoveButton) {
+        bulkTagAddButton.addEventListener("click", () => submitBulkTag("add"));
+        bulkTagRemoveButton.addEventListener("click", () => submitBulkTag("remove"));
+        bulkTagInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submitBulkTag("add");
+            }
         });
     }
 

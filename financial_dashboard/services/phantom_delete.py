@@ -184,9 +184,11 @@ async def _delete_row(
     session: AsyncSession, row: Transaction, reason: str
 ) -> TransactionDeleteReport:
     """Clean the row's references, record it in the audit log, and delete it."""
+    await session.refresh(row, ["tags"])
     before = transaction_read(row)
     columns = _snapshot(row)
     cleaned = await move_references(session, row.id, None)
+    session.expire(row, ["tags"])
     session.add(
         AuditAction(
             action_type="delete_transaction",

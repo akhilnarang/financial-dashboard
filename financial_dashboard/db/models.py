@@ -552,6 +552,12 @@ class Transaction(Base):
         DateTime, default=utc_now
     )
 
+    tags: Mapped[list["TransactionTag"]] = relationship(
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TransactionTag.tag",
+    )
+
     __table_args__ = (
         Index("ix_transactions_transaction_date", "transaction_date"),
         Index("ix_transactions_bank", "bank"),
@@ -575,6 +581,23 @@ class Transaction(Base):
             unique=True,
             sqlite_where=text("reference_number IS NOT NULL"),
         ),
+    )
+
+
+class TransactionTag(Base):
+    __tablename__ = "transaction_tags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    transaction_id: Mapped[int] = mapped_column(
+        ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tag: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now
+    )
+
+    __table_args__ = (
+        UniqueConstraint("transaction_id", "tag", name="uq_transaction_tags_txn_tag"),
     )
 
 

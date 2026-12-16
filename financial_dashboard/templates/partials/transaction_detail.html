@@ -142,6 +142,12 @@
 </div>
 
 <div style="margin-top: 1rem;">
+    <label for="detail-tags-{{ txn.id }}" style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.3rem;">Tags</label>
+    <input id="detail-tags-{{ txn.id }}" class="note-area" type="text" placeholder="e.g. 2026-trip, reimbursable" value="{{ txn.tags | map(attribute='tag') | join(', ') }}">
+    <div id="tags-status" class="note-status"></div>
+</div>
+
+<div style="margin-top: 1rem;">
     <label style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.3rem;">Note</label>
     <textarea id="txn-note" class="note-area" rows="3" placeholder="Add a note...">{{ txn.note or '' }}</textarea>
     <div id="note-status" class="note-status"></div>
@@ -207,6 +213,75 @@
 
     wireField('txn-note', 'note-status', 'note', 'note', 'note');
     wireField('txn-category', 'category-status', 'category', 'category', 'category');
+
+    // Tags are a comma-separated list. Send the list as JSON.
+    function wireTags() {
+        const input = document.getElementById(`detail-tags-${txnId}`);
+        const status = document.getElementById('tags-status');
+        if (!input || !status) return;
+
+        let saveTimeout = null;
+        let dirty = false;
+        let lastNormalized = null;
+        // Run one save at a time, so an old request cannot overwrite a newer list.
+        // Each save sends the list as it was when the save was queued.
+        let saving = Promise.resolve();
+        let queued = 0;
+        let confirmed = 0;
+        function queueSave() {
+            const seq = ++queued;
+            const value = input.value;
+            dirty = false;
+            saving = saving.then(() => save(value, seq));
+        }
+
+        async function save(value, seq) {
+            status.textContent = 'Saving...';
+            try {
+                const resp = await fetch(`/api/transactions/${txnId}/tags`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        tags: value.split(',').map((s) => s.trim()).filter(Boolean),
+                    }),
+                });
+                const data = await resp.json().catch(() => null);
+                if (resp.ok) {
+                    // Do not replace an edit that is newer than this save.
+                    if (seq === queued && data && Array.isArray(data.tags)) {
+                        lastNormalized = data.tags.join(', ');
+                        confirmed = seq;
+                        if (!dirty && document.activeElement !== input) {
+                            input.value = lastNormalized;
+                        }
+                    }
+                    status.textContent = 'Saved';
+                } else {
+                    status.textContent = (data && typeof data.detail === 'string') ? data.detail : 'Error saving tags';
+                }
+            } catch (e) {
+                status.textContent = 'Error saving tags';
+            }
+            setTimeout(() => { status.textContent = ''; }, 2000);
+        }
+
+        input.addEventListener('input', () => {
+            dirty = true;
+            clearTimeout(saveTimeout);
+            saveTimeout = setTimeout(() => { saveTimeout = null; queueSave(); }, 600);
+        });
+
+        input.addEventListener('blur', () => {
+            if (saveTimeout) {
+                clearTimeout(saveTimeout);
+                saveTimeout = null;
+                queueSave();
+            } else if (!dirty && confirmed === queued && lastNormalized !== null) {
+                input.value = lastNormalized;
+            }
+        });
+    }
+    wireTags();
 
     // A flag is a checkbox, not a text field. Post the state on change.
     // A retry lands the same value. It does not toggle.
