@@ -11,9 +11,11 @@ from financial_dashboard.db.models import (
     InvestmentLot,
     SnapshotHolding,
 )
+import financial_dashboard.integrations.parsers as parsers_module
 from financial_dashboard.services.cas_ingestion import (
     CasIngestError,
     ingest_cas_payload,
+    ingest_cas_pdf,
 )
 
 pytestmark = pytest.mark.anyio
@@ -219,6 +221,62 @@ async def test_cdsl_refuses_to_replace_existing_nsdl_without_override(
     assert len(uploads) == 1
     assert uploads[0].depository_source == "nsdl"
     assert uploads[0].grand_total == Decimal("200000.00")
+
+
+async def test_cas_pan_comes_from_the_statement_or_the_encrypted_pdf_password(
+    session, cas_statement_payload, monkeypatch, tmp_path
+):
+    pan = cas_statement_payload["meta"]["pan"]
+    masked = json.loads(json.dumps(cas_statement_payload))
+    masked["meta"].update(source="nsdl", pan="ABXXXXXX4F")
+    masked["summary"]["grand_total"] = "250000.00"
+    other = json.loads(json.dumps(cas_statement_payload))
+    other["meta"].update(pan="FGHIJ5678K")
+
+    encrypted = {"value": False}
+    parsed = {"payload": masked}
+
+    class _Parsed:
+        def model_dump(self, mode):
+            return json.loads(json.dumps(parsed["payload"]))
+
+    monkeypatch.setattr(
+        parsers_module, "parse_cas_pdf", lambda path, password: _Parsed()
+    )
+    monkeypatch.setattr(
+        parsers_module, "cas_pdf_is_encrypted", lambda path: encrypted["value"]
+    )
+    pdf = tmp_path / "cas.pdf"
+
+    # A statement with no full PAN and an open PDF has no proof of its PAN.
+    with pytest.raises(CasIngestError):
+        await ingest_cas_pdf(session, pdf, password=pan)
+    with pytest.raises(CasIngestError):
+        await ingest_cas_payload(session, masked)
+
+    await ingest_cas_payload(session, cas_statement_payload)
+    await session.flush()
+
+    encrypted["value"] = True
+    await ingest_cas_pdf(session, pdf, password=f" {pan.lower()} ")
+    parsed["payload"] = other
+    await ingest_cas_pdf(session, pdf, password=pan)
+    await session.flush()
+
+    uploads = (await session.execute(select(CasUpload))).scalars().all()
+    assert sorted((u.portfolio_key, u.depository_source) for u in uploads) == [
+        (pan.upper(), "nsdl"),
+        ("FGHIJ5678K", "cdsl"),
+    ]
+    snapshots = (
+        await session.execute(
+            select(BalanceSnapshot.portfolio_key, BalanceSnapshot.value)
+        )
+    ).all()
+    assert sorted((key, Decimal(value)) for key, value in snapshots) == [
+        (pan.upper(), Decimal("250000.00")),
+        ("FGHIJ5678K", Decimal("200000.00")),
+    ]
 
 
 async def test_force_replace_overrides_nsdl_canonical_guard_and_recreates_lots(

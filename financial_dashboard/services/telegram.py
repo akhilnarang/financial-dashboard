@@ -45,6 +45,9 @@ from financial_dashboard.services.settings import (
 )
 
 if TYPE_CHECKING:
+    from financial_dashboard.services.duplicate_resolution import (
+        EmailDuplicateTapResult,
+    )
     from financial_dashboard.services.txn_merge import EnrichmentDiff
 
 
@@ -109,11 +112,19 @@ tg_app: Application | None = None
 
 _send_pacer = _SendPacer(interval_s=1.0)
 
-_SMS_DUPLICATE_HEADER = re.compile(
+_DUPLICATE_PROMPT_HEADER = re.compile(
     r"^\s*⚠️\s+(?:<b>)?[^<\n]+?(?:</b>)?\s+"
-    r"(?:DEBIT|CREDIT)\s+SMS\s+#\d+\s*$",
+    r"(?:DEBIT|CREDIT)\s+(?:SMS|EMAIL)\s+#\d+\s*$",
     re.IGNORECASE,
 )
+_DUPLICATE_CALLBACK_CHANNELS: dict[str, Literal["sms", "email"]] = {
+    "smsdup": "sms",
+    "emaildup": "email",
+}
+_DUPLICATE_CALLBACK_PREFIXES = {
+    channel: prefix for prefix, channel in _DUPLICATE_CALLBACK_CHANNELS.items()
+}
+_CALLBACK_ANSWER_LIMIT = 200
 
 
 class NotifiedTransaction(NamedTuple):
@@ -123,25 +134,26 @@ class NotifiedTransaction(NamedTuple):
     info: dict
 
 
-class SmsDuplicateCallback(NamedTuple):
-    """The choice that a duplicate-SMS button carries."""
+class DuplicateCallback(NamedTuple):
+    """The choice that a duplicate-SMS or duplicate-email button carries."""
 
+    channel: Literal["sms", "email"]
     action: Literal["merge", "create_new"]
-    sms_id: int
+    source_id: int
     transaction_id: int | None
 
 
-def is_sms_duplicate_prompt(text: str) -> bool:
-    """Identify the exact deferred-SMS prompt in Bot API or rendered form.
+def is_duplicate_prompt(text: str) -> bool:
+    """Identify the exact deferred SMS or email prompt in Bot API or rendered form.
 
     Args:
         text: The text of a Telegram message.
 
     Returns:
-        True when the first line is the header of a duplicate-SMS prompt.
+        True when the first line is the header of a duplicate prompt.
     """
     first_line = text.splitlines()[0] if text else ""
-    return bool(_SMS_DUPLICATE_HEADER.fullmatch(first_line))
+    return bool(_DUPLICATE_PROMPT_HEADER.fullmatch(first_line))
 
 
 def _telegram_file_base_url(base_url: str) -> str:
@@ -803,8 +815,8 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
         await handle_mark_paid_callback(update, context)
         return
-    if query.data.startswith("smsdup:v1:"):
-        await _handle_sms_duplicate_callback(update, context)
+    if query.data.startswith(("smsdup:v1:", "emaildup:v1:")):
+        await _handle_duplicate_callback(update)
         return
     if query.data.startswith("rcv:v1:"):
         await _handle_receivable_match_callback(query)
@@ -898,9 +910,9 @@ async def _handle_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # Parse transaction ID from the first line of the notification (e.g., "#1234")
     original_text = msg.reply_to_message.text
     first_line = original_text.splitlines()[0] if original_text else ""
-    # SMS duplicate notifications use ``SMS #<sms-id>`` and never identify a
-    # transaction.  Keep the compatibility parser deliberately narrow.
-    if is_sms_duplicate_prompt(original_text):
+    # Duplicate prompts use ``SMS #<sms-id>`` or ``EMAIL #<email-id>`` and never
+    # identify a transaction. Keep the compatibility parser deliberately narrow.
+    if is_duplicate_prompt(original_text):
         return
     match = re.search(r"#(\d+)\s*$", first_line)
     if not match:
@@ -1041,43 +1053,55 @@ async def send_enrichment_notification(
         )
 
 
-def _parse_sms_duplicate_callback(
-    data: str,
-) -> SmsDuplicateCallback | None:
+def _parse_duplicate_callback(data: str) -> DuplicateCallback | None:
+    """Read the channel, the action and the ids from duplicate-button data.
+
+    Args:
+        data: The callback data of the button. The form is
+            ``<prefix>:v1:m:<source-id>:<txn-id>`` or
+            ``<prefix>:v1:n:<source-id>``. The prefix is ``smsdup`` or
+            ``emaildup``.
+
+    Returns:
+        The parsed choice, or None when the data is not valid.
+    """
     if len(data.encode()) > 64:
         return None
     parts = data.split(":")
-    if len(parts) == 5 and parts[:3] == ["smsdup", "v1", "m"]:
+    channel = _DUPLICATE_CALLBACK_CHANNELS.get(parts[0])
+    if channel is None or parts[1:2] != ["v1"]:
+        return None
+    if len(parts) == 5 and parts[2] == "m":
         action: Literal["merge", "create_new"] = "merge"
-        raw_ids = parts[3:]
-    elif len(parts) == 4 and parts[:3] == ["smsdup", "v1", "n"]:
+    elif len(parts) == 4 and parts[2] == "n":
         action = "create_new"
-        raw_ids = parts[3:]
     else:
         return None
     try:
-        ids = [int(value) for value in raw_ids]
+        ids = [int(value) for value in parts[3:]]
     except ValueError:
         return None
     if any(value <= 0 for value in ids):
         return None
     transaction_id = ids[1] if action == "merge" else None
-    return SmsDuplicateCallback(action, ids[0], transaction_id)
+    return DuplicateCallback(channel, action, ids[0], transaction_id)
 
 
-async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) -> None:
-    """Send the deferred SMS duplicate decision keyboard.
+async def send_duplicate_disambiguation_prompt(payload: dict, chat_id: int) -> None:
+    """Send the decision keyboard for a deferred SMS or email duplicate.
 
     Args:
-        payload: The SMS id, its transaction fields, and the ids of the candidate
-            transactions.
+        payload: The ``sms_id`` or the ``email_id``, the transaction fields,
+            the deferral reason and the ids of the candidate transactions.
         chat_id: The chat to send to.
     """
     app = tg_app
     if not app:
         return
 
-    sms_id = int(payload["sms_id"])
+    channel: Literal["sms", "email"] = "email" if "email_id" in payload else "sms"
+    prefix = _DUPLICATE_CALLBACK_PREFIXES[channel]
+    source_id = int(payload[f"{channel}_id"])
     candidate_ids = [
         int(value) for value in payload["resolution_candidate_ids"] if int(value) > 0
     ]
@@ -1089,7 +1113,7 @@ async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) 
     counterparty = html.escape(str(payload.get("counterparty") or ""))
     transaction_date = html.escape(str(payload.get("transaction_date") or ""))
     lines = [
-        f"⚠️ <b>{bank}</b> {direction} SMS #{sms_id}",
+        f"⚠️ <b>{bank}</b> {direction} {channel.upper()} #{source_id}",
         money + (f" · {counterparty}" if counterparty else ""),
     ]
     if transaction_date:
@@ -1099,7 +1123,7 @@ async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) 
         [
             InlineKeyboardButton(
                 f"Merge into #{transaction_id}",
-                callback_data=f"smsdup:v1:m:{sms_id}:{transaction_id}",
+                callback_data=f"{prefix}:v1:m:{source_id}:{transaction_id}",
             )
         ]
         for transaction_id in candidate_ids
@@ -1112,7 +1136,11 @@ async def send_sms_duplicate_disambiguation_prompt(payload: dict, chat_id: int) 
     )
     if not ref_conflict:
         buttons.append(
-            [InlineKeyboardButton("Create new", callback_data=f"smsdup:v1:n:{sms_id}")]
+            [
+                InlineKeyboardButton(
+                    "Create new", callback_data=f"{prefix}:v1:n:{source_id}"
+                )
+            ]
         )
     if buttons:
         lines.append("Possible duplicate. Choose an action below.")
@@ -1139,10 +1167,12 @@ async def _answer_after_commit(query: CallbackQuery) -> None:
         logger.info("Late callback answer failed: %s", exc)
 
 
-async def _handle_sms_duplicate_callback(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Resolve an authorized deferred SMS duplicate callback."""
+async def _handle_duplicate_callback(update: Update) -> None:
+    """Resolve an authorized deferred SMS or email duplicate callback.
+
+    Args:
+        update: The Telegram update that carries the tap.
+    """
     query = update.callback_query
     if not query or not query.data:
         return
@@ -1153,11 +1183,26 @@ async def _handle_sms_duplicate_callback(
         await query.answer("Unauthorized")
         return
 
-    parsed = _parse_sms_duplicate_callback(query.data)
+    parsed = _parse_duplicate_callback(query.data)
     if parsed is None:
         await query.answer("Invalid callback")
         return
-    action, sms_id, transaction_id = parsed
+    if parsed.channel == "email":
+        await _resolve_email_duplicate_tap(query, parsed)
+    else:
+        await _resolve_sms_duplicate_tap(query, parsed)
+
+
+async def _resolve_sms_duplicate_tap(
+    query: CallbackQuery, parsed: DuplicateCallback
+) -> None:
+    """Apply a duplicate-SMS choice and report the result in the chat.
+
+    Args:
+        query: The callback query of the tap.
+        parsed: The choice that the button carries.
+    """
+    _channel, action, sms_id, transaction_id = parsed
 
     from financial_dashboard.services.sms_duplicate_resolution import (
         SmsDuplicateResolutionError,
@@ -1216,6 +1261,88 @@ async def _handle_sms_duplicate_callback(
             )
         except Exception as exc:
             logger.warning("SMS duplicate account picker failed: %s", exc)
+
+
+async def _resolve_email_duplicate_tap(
+    query: CallbackQuery, parsed: DuplicateCallback
+) -> None:
+    """Apply a duplicate-email choice and report the result in the chat.
+
+    The chat reply comes right after the commit. The follow-up messages and
+    checks come after it.
+
+    Args:
+        query: The callback query of the tap.
+        parsed: The choice that the button carries.
+    """
+    _channel, action, email_id, transaction_id = parsed
+
+    from financial_dashboard.services.duplicate_resolution import (
+        DuplicateResolutionError,
+        resolve_email_duplicate_tap,
+    )
+
+    try:
+        async with async_session() as session:
+            result = await resolve_email_duplicate_tap(
+                session, email_id, action, transaction_id
+            )
+    except DuplicateResolutionError as exc:
+        await query.answer(str(exc)[:_CALLBACK_ANSWER_LIMIT])
+        return
+    except OperationalError:
+        # A rival tap holds the email write lock past the busy timeout.
+        await query.answer("Busy, try again")
+        return
+
+    await _answer_after_commit(query)
+    if result.status == "already_resolved":
+        text = f"Already resolved as #{result.transaction_id}"
+    elif result.status == "merged":
+        text = f"Email #{email_id} merged into #{result.transaction_id}"
+    else:
+        text = f"Email #{email_id} created transaction #{result.transaction_id}"
+    try:
+        await query.edit_message_text(text)
+    except Exception as exc:
+        logger.warning("Email duplicate callback edit failed: %s", exc)
+    await _send_email_tap_follow_ups(result)
+
+
+async def _send_email_tap_follow_ups(result: EmailDuplicateTapResult) -> None:
+    """Send the messages and run the checks that a resolved email tap queued.
+
+    Each step only logs a failure.
+
+    Args:
+        result: The committed result of the tap.
+    """
+    chat_id = get_telegram_chat_id()
+    try:
+        if result.notification is not None:
+            await send_transaction_notification(
+                result.transaction_id, result.notification, chat_id, source="email"
+            )
+        if result.enrichment is not None:
+            txn_id, diff, txn_info = result.enrichment
+            await send_enrichment_notification(
+                txn_id, diff, chat_id, source="email", txn_info=txn_info
+            )
+    except Exception as exc:
+        logger.warning("Email duplicate notification failed: %s", exc)
+
+    if result.pending_payment_check is not None:
+        from financial_dashboard.services.reminders import check_payment_received
+
+        try:
+            await check_payment_received(*result.pending_payment_check)
+        except Exception as exc:
+            logger.warning("Email duplicate payment check failed: %s", exc)
+    if result.pending_disambiguation is not None:
+        try:
+            await send_disambiguation_prompt(result.pending_disambiguation, chat_id)
+        except Exception as exc:
+            logger.warning("Email duplicate account picker failed: %s", exc)
 
 
 async def _handle_receivable_match_callback(query: CallbackQuery) -> None:

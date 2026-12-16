@@ -22,11 +22,11 @@ from financial_dashboard.services import telegram
 from financial_dashboard.services.telegram import (
     _handle_callback,
     _SendPacer,
-    _parse_sms_duplicate_callback,
+    _parse_duplicate_callback,
     _send_with_retry,
     send_bulk_summary,
     send_disambiguation_prompt,
-    send_sms_duplicate_disambiguation_prompt,
+    send_duplicate_disambiguation_prompt,
     send_transaction_notification,
 )
 from financial_dashboard.services.txn_merge import EnrichmentDiff
@@ -338,7 +338,7 @@ async def test_cc_pay_pick_double_tap_links_one_card(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_sms_duplicate_prompt_offers_only_safe_actions():
+async def test_duplicate_prompt_offers_only_safe_actions():
     fake_app = MagicMock()
     fake_app.bot.send_message = AsyncMock()
     payload = {
@@ -353,7 +353,7 @@ async def test_sms_duplicate_prompt_offers_only_safe_actions():
     }
 
     with patch("financial_dashboard.services.telegram.tg_app", new=fake_app):
-        await send_sms_duplicate_disambiguation_prompt(payload, chat_id=12345)
+        await send_duplicate_disambiguation_prompt(payload, chat_id=12345)
         kwargs = fake_app.bot.send_message.await_args.kwargs
         callbacks = [
             button.callback_data
@@ -365,7 +365,7 @@ async def test_sms_duplicate_prompt_offers_only_safe_actions():
         assert "<synthetic shop>" not in kwargs["text"]
 
         # A reference mismatch never offers "Create new".
-        await send_sms_duplicate_disambiguation_prompt(
+        await send_duplicate_disambiguation_prompt(
             {
                 **payload,
                 "reason": "reference_balance_mismatch",
@@ -375,17 +375,35 @@ async def test_sms_duplicate_prompt_offers_only_safe_actions():
         )
         assert fake_app.bot.send_message.await_args.kwargs.get("reply_markup") is None
 
+        # An email payload gets its own header and callback prefix.
+        email_payload = {k: v for k, v in payload.items() if k != "sms_id"}
+        await send_duplicate_disambiguation_prompt(
+            {**email_payload, "email_id": 18}, chat_id=12345
+        )
+        kwargs = fake_app.bot.send_message.await_args.kwargs
+        callbacks = [
+            button.callback_data
+            for row in kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        assert callbacks == ["emaildup:v1:m:18:29", "emaildup:v1:n:18"]
+        assert kwargs["text"].splitlines()[0].endswith("DEBIT EMAIL #18")
 
-def test_sms_duplicate_callback_parser_contract():
-    assert _parse_sms_duplicate_callback("smsdup:v1:m:17:29") == ("merge", 17, 29)
-    assert _parse_sms_duplicate_callback("smsdup:v1:n:17") == ("create_new", 17, None)
+
+def test_duplicate_callback_parser_contract():
+    parse = _parse_duplicate_callback
+    assert parse("smsdup:v1:m:17:29") == ("sms", "merge", 17, 29)
+    assert parse("smsdup:v1:n:17") == ("sms", "create_new", 17, None)
+    assert parse("emaildup:v1:m:17:29") == ("email", "merge", 17, 29)
+    assert parse("emaildup:v1:n:17") == ("email", "create_new", 17, None)
     for data in (
+        "otherdup:v1:n:17",
         "smsdup:v1:m:0:2",
         "smsdup:v1:n:1:2",
         "smsdup:v1:n:not-an-int",
         "smsdup:v1:n:" + "1" * 65,
     ):
-        assert _parse_sms_duplicate_callback(data) is None
+        assert _parse_duplicate_callback(data) is None
 
 
 @pytest.mark.anyio

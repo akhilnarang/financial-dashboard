@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from financial_dashboard.schemas.common import DatabaseId, DatabaseIdBatch
 from financial_dashboard.services.categorization.slugs import UserCategoryBucket
+from financial_dashboard.services.transaction_tags import MAX_TAGS_PER_TRANSACTION
 
 
 class TransactionNoteUpdate(BaseModel):
@@ -174,7 +175,7 @@ class TransactionBatchResponse(BaseModel):
 class TransactionTagsUpdate(BaseModel):
     """Tags to set on one transaction."""
 
-    tags: list[str] = Field(default_factory=list, max_length=50)
+    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS_PER_TRANSACTION)
 
 
 class TransactionTagsResponse(BaseModel):

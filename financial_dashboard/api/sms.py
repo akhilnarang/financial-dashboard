@@ -253,11 +253,11 @@ async def post_sms(
 
     if outcome is not None and outcome.pending_duplicate_disambiguation is not None:
         from financial_dashboard.services.telegram import (
-            send_sms_duplicate_disambiguation_prompt,
+            send_duplicate_disambiguation_prompt,
         )
 
         try:
-            await send_sms_duplicate_disambiguation_prompt(
+            await send_duplicate_disambiguation_prompt(
                 outcome.pending_duplicate_disambiguation, get_telegram_chat_id()
             )
         except Exception as exc:
