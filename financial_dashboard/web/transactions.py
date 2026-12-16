@@ -36,10 +36,6 @@ from financial_dashboard.services.transaction_filters import (
     transaction_totals,
 )
 from financial_dashboard.services.transaction_reads import normalized_currency
-from financial_dashboard.services.transaction_tags import (
-    clean_tag_query,
-    list_all_tags,
-)
 from financial_dashboard.web.transaction_display import category_label
 
 logging.basicConfig(
@@ -444,9 +440,6 @@ async def transaction_list(
     reference: Annotated[
         str | None, Query(description="Payment reference, such as a UTR")
     ] = None,
-    tag: Annotated[
-        str | None, Query(description="Filter by tag, such as 2026-trip")
-    ] = None,
     sort: Annotated[str, Query(description="Sort column")] = "date",
     order: Annotated[str, Query(description="Sort order: asc or desc")] = "desc",
     page: Annotated[int, Query(ge=1, description="Page number (1-indexed)")] = 1,
@@ -483,7 +476,6 @@ async def transaction_list(
         source: Optional exact row source.
         review_status: Optional exact category review status.
         reference: Optional payment reference.
-        tag: Optional tag filter. A leading ``#`` is optional.
         sort: Requested sort key; invalid values fall back to transaction date.
         order: Sort direction; invalid values fall back to descending.
         page: One-indexed result page.
@@ -516,7 +508,6 @@ async def transaction_list(
     date_to = normalized_date_to.query_value
     clean_counterparty_search = (counterparty_search or "").strip() or None
     clean_currency = (currency or "").strip().upper() or None
-    clean_tag = clean_tag_query(tag)
 
     page_filters = TransactionFilters(
         bank=bank or None,
@@ -543,13 +534,8 @@ async def transaction_list(
         source=source or None,
         review_status=review_status or None,
         reference=reference or None,
-        tag=clean_tag,
     )
-    stmt = (
-        select(Transaction)
-        .options(selectinload(Transaction.tags))
-        .where(*page_filters.clauses())
-    )
+    stmt = select(Transaction).where(*page_filters.clauses())
     totals = await transaction_totals(session, stmt)
     total_count = totals.count
 
@@ -572,9 +558,6 @@ async def transaction_list(
     bank_result = await session.execute(select(Transaction.bank).distinct())
     banks = sorted([row[0] for row in bank_result.all()])
     currencies = await _list_currencies(session, clean_currency)
-    all_tags = await list_all_tags(session)
-    if clean_tag is not None and clean_tag not in all_tags:
-        all_tags = sorted({*all_tags, clean_tag})
 
     accounts = (
         (
@@ -645,7 +628,6 @@ async def transaction_list(
         "counterparty_search": clean_counterparty_search,
         "date_from": date_from,
         "date_to": date_to,
-        "tag": clean_tag,
     }
     drill_filters = {
         "category": category,
@@ -678,7 +660,6 @@ async def transaction_list(
             "transactions": transactions,
             "banks": banks,
             "currencies": currencies,
-            "all_tags": all_tags,
             "accounts": accounts,
             "accounts_json": json.dumps(accounts_by_bank),
             "cards_json": json.dumps(cards_by_account),
@@ -719,7 +700,6 @@ async def _load_transaction(
         .outerjoin(Email, Transaction.email_id == Email.id)
         .outerjoin(Account, Transaction.account_id == Account.id)
         .outerjoin(SmsMessage, Transaction.sms_message_id == SmsMessage.id)
-        .options(selectinload(Transaction.tags))
         .where(Transaction.id == txn_id)
     )
     row = result.first()

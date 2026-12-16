@@ -12,7 +12,6 @@ from typing import NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from financial_dashboard.core.dates import month_key
 from financial_dashboard.db.models import Account, BankStatementUpload, Transaction
@@ -340,9 +339,7 @@ async def statement_gap(
         return None
     txns = (
         await session.scalars(
-            select(Transaction)
-            .options(selectinload(Transaction.tags))
-            .where(
+            select(Transaction).where(
                 Transaction.account_id == statement.account_id,
                 Transaction.transaction_date.between(period.start, period.end),
                 Transaction.voided.is_not(True),
@@ -379,9 +376,7 @@ async def reconcile(
     ).all()
     txns = (
         await session.scalars(
-            select(Transaction)
-            .options(selectinload(Transaction.tags))
-            .where(
+            select(Transaction).where(
                 Transaction.account_id.in_(labels),
                 Transaction.transaction_date.between(
                     date_from - PAIR_WINDOW, date_to + PAIR_WINDOW

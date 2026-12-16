@@ -28,12 +28,8 @@ from financial_dashboard.schemas.transactions import (
     TransactionMergeResponse,
     TransactionNoteResponse,
     TransactionNoteUpdate,
-    TransactionBulkTagRequest,
-    TransactionBulkTagResponse,
     TransactionRelinkResponse,
     TransactionRelinkUpdate,
-    TransactionTagsResponse,
-    TransactionTagsUpdate,
     TransactionVoidResponse,
     TransactionVoidUpdate,
 )
@@ -52,11 +48,6 @@ from financial_dashboard.services.transaction_reads import (
     get_transaction_detail,
     get_transactions_by_ids,
     list_transactions,
-)
-from financial_dashboard.services.transaction_tags import (
-    bulk_add_tag,
-    bulk_remove_tag,
-    set_transaction_tags,
 )
 from financial_dashboard.services.transactions import (
     RelinkError,
@@ -107,7 +98,6 @@ async def transactions_list(
     exclude_from_cashflow: bool | None = None,
     review_status: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
     reference_number: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
-    tag: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ) -> transaction_schemas.TransactionListResponse:
     """List a bounded page of transactions matching optional filters.
 
@@ -166,7 +156,6 @@ async def transactions_list(
         categories=category,
         review_status=review_status,
         reference_number=reference_number,
-        tag=tag,
         search=q,
         counterparty_search=counterparty_search,
         excluded=exclude_from_cashflow,
@@ -236,54 +225,6 @@ async def transactions_delete_batch(
         )
     except BatchRefused as exc:
         raise ConflictException(detail={"refused": exc.refusals}) from exc
-
-
-@router.post("/transactions/tags/bulk-add")
-async def transactions_bulk_add_tag(
-    payload: TransactionBulkTagRequest,
-    session: AsyncSessionDep,
-) -> TransactionBulkTagResponse:
-    """Add one tag to an explicit set of transactions.
-
-    Args:
-        payload: The transaction IDs and the tag.
-        session: The database session of the request.
-
-    Returns:
-        The tag and the count of changed transactions. The route answers 400 for
-        an invalid tag.
-    """
-    try:
-        result = await bulk_add_tag(session, payload.ids, payload.tag)
-    except ValueError as exc:
-        raise BadRequestException(detail=str(exc)) from exc
-    return TransactionBulkTagResponse(
-        ok=True, tag=result.tag, updated_count=result.updated_count
-    )
-
-
-@router.post("/transactions/tags/bulk-remove")
-async def transactions_bulk_remove_tag(
-    payload: TransactionBulkTagRequest,
-    session: AsyncSessionDep,
-) -> TransactionBulkTagResponse:
-    """Remove one tag from an explicit set of transactions.
-
-    Args:
-        payload: The transaction IDs and the tag.
-        session: The database session of the request.
-
-    Returns:
-        The tag and the count of changed transactions. The route answers 400 for
-        an invalid tag.
-    """
-    try:
-        result = await bulk_remove_tag(session, payload.ids, payload.tag)
-    except ValueError as exc:
-        raise BadRequestException(detail=str(exc)) from exc
-    return TransactionBulkTagResponse(
-        ok=True, tag=result.tag, updated_count=result.updated_count
-    )
 
 
 @router.post("/transactions/apply")
@@ -413,32 +354,6 @@ async def transaction_attachment(
         filename=filename,
         content_disposition_type=disposition,
     )
-
-
-@router.post("/transactions/{txn_id}/tags")
-async def update_tags(
-    txn_id: Annotated[DatabaseId, Path()],
-    payload: TransactionTagsUpdate,
-    session: AsyncSessionDep,
-) -> TransactionTagsResponse:
-    """Replace the tags on one transaction.
-
-    Args:
-        txn_id: The ID of the transaction.
-        payload: The full new list of tags.
-        session: The database session of the request.
-
-    Returns:
-        The stored tags. The route answers 400 for an invalid tag and 404 when the
-        transaction does not exist.
-    """
-    try:
-        result = await set_transaction_tags(session, txn_id, payload.tags)
-    except ValueError as exc:
-        raise BadRequestException(detail=str(exc)) from exc
-    if not result.found:
-        raise NotFoundException(detail="Transaction not found")
-    return TransactionTagsResponse(ok=True, tags=result.tags)
 
 
 @router.post("/transactions/{txn_id}/note")
