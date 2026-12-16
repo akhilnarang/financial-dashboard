@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "bank-sms-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/bank-sms-parser#a0e9b76fdbcd6cd71c7fe59c0eb774afd3c79051" }
+source = { git = "https://github.com/akhilnarang/bank-sms-parser#86fb377a5cbb87100894e3ba23a8cb894d310f14" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
@@ -96,7 +96,7 @@ wheels = [
 [[package]]
 name = "cas-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/cas-parser#b869a933724e73dd2d67bc2db7efae365fce60a2" }
+source = { git = "https://github.com/akhilnarang/cas-parser#326dce9af91835915e8fee33bf76cba7c507d0d9" }
 dependencies = [
     { name = "pdfplumber" },
     { name = "pydantic" },
@@ -134,7 +134,7 @@ wheels = [
 [[package]]
 name = "cc-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/cc-parser#0d318d083f36002dee6c38cfbfdc84eb5cff4cc6" }
+source = { git = "https://github.com/akhilnarang/cc-parser#5e640378c7cfcfa2d99459f62b76edca1c8a70c5" }
 dependencies = [
     { name = "pdfplumber" },
     { name = "pydantic" },
