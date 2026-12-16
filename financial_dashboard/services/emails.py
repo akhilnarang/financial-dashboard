@@ -5,6 +5,7 @@ import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, NamedTuple
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +18,7 @@ from financial_dashboard.db import (
     Email,
     EmailKind,
     StatementUpload,
+    Transaction,
     async_session,
 )
 from financial_dashboard.integrations.email.body import (
@@ -317,6 +319,7 @@ _STATEMENT_KINDS = {
     EmailKind.BANK_STATEMENT,
     EmailKind.STATEMENT,
 }
+_SUMMARY_ROUTE_KINDS = (EmailKind.CC_STATEMENT, EmailKind.STATEMENT, None)
 
 
 async def _dispatch_email_summary(
@@ -376,6 +379,28 @@ async def _dispatch_email_summary(
             "(no matching CC account or ambiguous match — see logs)"
         )
     return EmailDispatchResult(error, None, password_hint, stmt_result, False)
+
+
+def routes_as_summary_statement(
+    email_kind: str | None, parsed_email: ParsedEmail | None
+) -> bool:
+    """Tell whether an email body goes to the statement-summary route.
+
+    A statement summary in the body takes precedence over a transaction for
+    untyped and statement rules.
+
+    Args:
+        email_kind: The ``email_kind`` of the fetch rule, or None.
+        parsed_email: The parse of the email body, or None.
+
+    Returns:
+        True when the email is routed as a statement summary.
+    """
+    return (
+        email_kind in _SUMMARY_ROUTE_KINDS
+        and parsed_email is not None
+        and parsed_email.statement is not None
+    )
 
 
 async def parse_email_by_kind(
@@ -449,11 +474,6 @@ async def parse_email_by_kind(
     is_statement_rule = email_kind in _STATEMENT_KINDS
     is_transaction_rule = email_kind == EmailKind.TRANSACTION
     is_untyped_rule = email_kind is None
-    allow_summary_route = email_kind in (
-        EmailKind.CC_STATEMENT,
-        EmailKind.STATEMENT,
-        None,
-    )
 
     if is_statement_rule:
         # Statement rules don't surface a transaction even if the parser
@@ -466,10 +486,8 @@ async def parse_email_by_kind(
     # Email-summary statements take precedence over PDF parsing: if the body
     # already carries a ``StatementSummary``, we persist from that and never
     # attempt the PDF path, even if the handler refuses.
-    if (
-        allow_summary_route
-        and parsed_email is not None
-        and parsed_email.statement is not None
+    if parsed_email is not None and routes_as_summary_statement(
+        email_kind, parsed_email
     ):
         return await _dispatch_email_summary(
             bank=bank,
@@ -554,12 +572,16 @@ async def parse_email_by_kind(
     )
 
 
-def _duplicate_prompt_payload(
-    email_id: int, txn_data: dict, diff: EnrichmentDiff
+async def _duplicate_prompt_payload(
+    session: AsyncSession, email_id: int, txn_data: dict, diff: EnrichmentDiff
 ) -> dict:
     """Build the Telegram prompt payload for an email held as a duplicate.
 
+    An email attaches to a row through the row's single email slot. Thus the
+    payload offers a merge only into a candidate whose email slot is empty.
+
     Args:
+        session: The database session.
         email_id: The id of the held email.
         txn_data: The transaction fields from the parser.
         diff: The merge result that holds the reason and the candidates.
@@ -567,10 +589,20 @@ def _duplicate_prompt_payload(
     Returns:
         The payload for ``send_duplicate_disambiguation_prompt``.
     """
+    open_slots = set(
+        await session.scalars(
+            select(Transaction.id).where(
+                Transaction.id.in_(diff.resolution_candidate_ids),
+                Transaction.email_id.is_(None),
+            )
+        )
+    )
     return {
         "email_id": email_id,
         "reason": diff.deferral_reason,
-        "resolution_candidate_ids": list(diff.resolution_candidate_ids),
+        "resolution_candidate_ids": [
+            txn_id for txn_id in diff.resolution_candidate_ids if txn_id in open_slots
+        ],
         "bank": txn_data["bank"],
         "direction": txn_data["direction"],
         "amount": txn_data["amount"],
@@ -794,8 +826,8 @@ async def handle_polled_email(
                                 stats["skipped"] += 1
                                 if should_notify:
                                     pending_duplicate_prompts.append(
-                                        _duplicate_prompt_payload(
-                                            email_row.id, txn_data, diff
+                                        await _duplicate_prompt_payload(
+                                            session, email_row.id, txn_data, diff
                                         )
                                     )
                             else:

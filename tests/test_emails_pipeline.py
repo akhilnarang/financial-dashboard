@@ -26,7 +26,7 @@ corpora.
 import datetime
 from decimal import Decimal
 from email.message import EmailMessage
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -472,14 +472,21 @@ async def test_deferred_email_sends_one_duplicate_prompt_after_commit(
     session_maker, monkeypatch, should_notify
 ):
     """An email held as a possible duplicate opens no row. When notifications
-    are on, one Merge/Create-new prompt goes out after the commit."""
+    are on, one prompt goes out after the commit. The only candidate already
+    holds another email, so the prompt offers Create new and no Merge."""
+    from financial_dashboard.services import telegram
+
     rule_id = await _seed_rule(session_maker)
     sent = []
+    fake_app = MagicMock()
+    fake_app.bot.send_message = AsyncMock()
+    monkeypatch.setattr(telegram, "tg_app", fake_app)
 
     async def capture_prompt(payload, chat_id):
         async with session_maker() as s:
             held = (await s.execute(select(Email))).scalars().all()[-1]
             sent.append((payload, held.status))
+        await telegram.send_duplicate_disambiguation_prompt(payload, chat_id)
 
     monkeypatch.setattr(
         emails_mod, "send_duplicate_disambiguation_prompt", capture_prompt
@@ -506,7 +513,6 @@ async def test_deferred_email_sends_one_duplicate_prompt_after_commit(
 
     assert stats["skipped"] == 1
     async with session_maker() as s:
-        first_txn = (await s.execute(select(Transaction))).scalar_one()
         held = (
             await s.execute(select(Email).where(Email.message_id == "held-second"))
         ).scalar_one()
@@ -517,7 +523,11 @@ async def test_deferred_email_sends_one_duplicate_prompt_after_commit(
     [(payload, status_at_send)] = sent
     assert status_at_send == "skipped"
     assert payload["email_id"] == held.id
-    assert payload["resolution_candidate_ids"] == [first_txn.id]
+    markup = fake_app.bot.send_message.await_args.kwargs["reply_markup"]
+    callbacks = [
+        button.callback_data for row in markup.inline_keyboard for button in row
+    ]
+    assert callbacks == [f"emaildup:v1:n:{held.id}"]
 
 
 # ---------------------------------------------------------------------------

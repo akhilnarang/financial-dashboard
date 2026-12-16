@@ -3,6 +3,7 @@
 import asyncio
 import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
@@ -522,12 +523,39 @@ async def test_ineligible_source_email_is_rejected_before_loading(
 
 
 @pytest.mark.anyio
-async def test_current_parse_failure_is_422_and_keeps_defer(
-    client, session, monkeypatch
+@pytest.mark.parametrize(
+    ("parsed_email", "email_kind", "detail"),
+    [
+        (None, "transaction", "Current parser did not produce a transaction"),
+        (
+            SimpleNamespace(ledger_role="completion", statement=None),
+            "transaction",
+            "Current parser does not open a transaction",
+        ),
+        (
+            SimpleNamespace(ledger_role="primary", statement=object()),
+            None,
+            "Current parser does not open a transaction",
+        ),
+    ],
+    ids=["no_transaction", "completion_leg", "statement_summary"],
+)
+async def test_current_parse_without_a_ledger_row_is_422_and_keeps_defer(
+    client, session, monkeypatch, parsed_email, email_kind, detail
 ):
+    """A merge needs a parse that the live poll would book as a transaction.
+    A completion leg opens no row. A statement summary in the body goes to
+    the statement route first on an untyped rule."""
+    from financial_dashboard.services import duplicate_resolution as service
+
     email, target = await _seed_deferred(session)
     email_id, target_id = email.id, target.id
+    (await session.get(FetchRule, email.rule_id)).email_kind = email_kind
+    await session.commit()
     _patch_current_parse(monkeypatch, None)
+    if parsed_email is not None:
+        result = ProcessedEmailParse(None, _parsed_txn(), None, parsed_email)
+        monkeypatch.setattr(service, "_process_email_full", lambda _b, _r: result)
 
     response = await client.post(
         f"/api/emails/{email_id}/resolve-duplicate",
@@ -535,6 +563,7 @@ async def test_current_parse_failure_is_422_and_keeps_defer(
     )
 
     assert response.status_code == 422
+    assert response.json()["detail"] == detail
     session.expire_all()
     assert (await session.get(Email, email_id)).status == "skipped"
 
@@ -1085,18 +1114,24 @@ async def test_rival_telegram_taps_resolve_a_held_email_once(
     [
         ("target_drift", "Selected transaction is no longer a compatible duplicate"),
         ("deferral_cleared", "Duplicate decision is no longer deferred"),
+        ("hold_cleared", "Email is not a deferred possible duplicate"),
     ],
 )
 async def test_telegram_tap_refuses_a_choice_the_matcher_no_longer_allows(
     tmp_path, monkeypatch, change, refusal
 ):
     """A Merge into a row that the matcher no longer offers, or a Create new
-    after the deferral clears, writes nothing and keeps the buttons."""
+    after the deferral clears, writes nothing and keeps the buttons. A tap on
+    an email that is no longer held fails before the raw email loads."""
+    from financial_dashboard.services import duplicate_resolution as service
+
     async with _tap_world(tmp_path, monkeypatch) as (maker, tap, ids):
         email_id, target_id, twin_id = ids
         async with maker() as edit:
             twin = await edit.get(Transaction, twin_id)
-            if change == "target_drift":
+            if change == "hold_cleared":
+                (await edit.get(Email, email_id)).error = "Synthetic other skip"
+            elif change == "target_drift":
                 # An exact reference now points the matcher at the twin.
                 twin.reference_number = "SYNTHREF1"
             else:
@@ -1118,6 +1153,8 @@ async def test_telegram_tap_refuses_a_choice_the_matcher_no_longer_allows(
 
         query.answer.assert_awaited_once_with(refusal)
         query.edit_message_text.assert_not_awaited()
+        if change == "hold_cleared":
+            service.load_or_fetch_raw_email.assert_not_awaited()
         async with maker() as check:
             stored_email = await check.get(Email, email_id)
             attached = await check.scalar(

@@ -31,7 +31,10 @@ from financial_dashboard.services.email_attachments import (
     TransactionSlotConflict,
     lock_email_for_attachment,
 )
-from financial_dashboard.services.emails import _process_email_full
+from financial_dashboard.services.emails import (
+    _process_email_full,
+    routes_as_summary_statement,
+)
 from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import build_link_context, link_transaction
 from financial_dashboard.services.settings import (
@@ -222,6 +225,72 @@ def _preview_token(
     return f"v1.{hashlib.sha256(encoded).hexdigest()}"
 
 
+async def _load_transaction_rule(
+    session: AsyncSession, email_row: Email, *, lock: bool
+) -> FetchRule:
+    """Load the fetch rule of an email and check that it routes transactions.
+
+    Args:
+        session: The database session.
+        email_row: The email.
+        lock: True to lock the rule row.
+
+    Returns:
+        The fetch rule.
+
+    Raises:
+        DuplicateResolutionError: The rule is missing, or it routes to a
+            statement pipeline.
+    """
+    if email_row.rule_id is None:
+        raise DuplicateResolutionError(404, "Email fetch rule not found")
+    rule_stmt = select(FetchRule).where(FetchRule.id == email_row.rule_id)
+    if lock:
+        rule_stmt = rule_stmt.with_for_update()
+    rule = (await session.scalars(rule_stmt)).one_or_none()
+    if rule is None:
+        raise DuplicateResolutionError(404, "Email fetch rule not found")
+    if rule.email_kind not in (None, EmailKind.TRANSACTION):
+        raise DuplicateResolutionError(
+            422, "Current parser routing does not produce a transaction"
+        )
+    return rule
+
+
+def _ledger_txn_data(rule: FetchRule, raw_bytes: bytes) -> dict:
+    """Parse a held email and check that the parse opens a ledger row.
+
+    The checks follow the live poll. A statement summary in the body goes to
+    the statement route. A completion leg or a notify-only alert opens no row.
+
+    Args:
+        rule: The fetch rule of the email.
+        raw_bytes: The raw email.
+
+    Returns:
+        The transaction fields from the parser.
+
+    Raises:
+        DuplicateResolutionError: The parse does not open a ledger row.
+    """
+    parsed = _process_email_full(rule.bank, raw_bytes)
+    if parsed.txn_data is None:
+        raise DuplicateResolutionError(
+            422, "Current parser did not produce a transaction"
+        )
+    txn_data = parsed.txn_data
+    role = parsed.parsed_email.ledger_role if parsed.parsed_email else "primary"
+    if (
+        routes_as_summary_statement(rule.email_kind, parsed.parsed_email)
+        or role == _COMPLETION_ROLE
+        or non_ledger_kind(role, txn_data["direction"])
+    ):
+        raise DuplicateResolutionError(
+            422, "Current parser does not open a transaction"
+        )
+    return txn_data
+
+
 async def _load_eligible_rows(
     session: AsyncSession,
     email_id: int,
@@ -272,18 +341,7 @@ async def _load_eligible_rows(
             409, "Selected transaction already has an email attached"
         )
 
-    if email_row.rule_id is None:
-        raise DuplicateResolutionError(404, "Email fetch rule not found")
-    rule_stmt = select(FetchRule).where(FetchRule.id == email_row.rule_id)
-    if lock:
-        rule_stmt = rule_stmt.with_for_update()
-    rule = (await session.scalars(rule_stmt)).one_or_none()
-    if rule is None:
-        raise DuplicateResolutionError(404, "Email fetch rule not found")
-    if rule.email_kind not in (None, EmailKind.TRANSACTION):
-        raise DuplicateResolutionError(
-            422, "Current parser routing does not produce a transaction"
-        )
+    rule = await _load_transaction_rule(session, email_row, lock=lock)
     return EligibleResolutionRows(email_row, target, rule)
 
 
@@ -304,12 +362,7 @@ async def _load_rows_and_evaluate(
         locked_email=locked_email,
     )
 
-    parsed = _process_email_full(rule.bank, raw_bytes)
-    if parsed.txn_data is None:
-        raise DuplicateResolutionError(
-            422, "Current parser did not produce a transaction"
-        )
-    txn_data = parsed.txn_data
+    txn_data = _ledger_txn_data(rule, raw_bytes)
 
     if not await qualifies_as_explicit_match(session, target, txn_data):
         raise DuplicateResolutionError(
@@ -633,24 +686,8 @@ async def _tap_create_new(
             the matcher no longer defers it, or the deferral is a reference
             conflict.
     """
-    rule = (
-        await session.get(FetchRule, email_row.rule_id) if email_row.rule_id else None
-    )
-    if rule is None or rule.email_kind not in (None, EmailKind.TRANSACTION):
-        raise DuplicateResolutionError(
-            422, "Current parser routing does not produce a transaction"
-        )
-    parsed = _process_email_full(rule.bank, raw_bytes)
-    txn_data = parsed.txn_data
-    role = parsed.parsed_email.ledger_role if parsed.parsed_email else "primary"
-    if (
-        txn_data is None
-        or role == _COMPLETION_ROLE
-        or non_ledger_kind(role, txn_data["direction"])
-    ):
-        raise DuplicateResolutionError(
-            422, "Current parser does not open a transaction"
-        )
+    rule = await _load_transaction_rule(session, email_row, lock=True)
+    txn_data = _ledger_txn_data(rule, raw_bytes)
     decision = await find_match(session, txn_data, "email", source_id=email_row.id)
     if decision.action != "defer":
         raise DuplicateResolutionError(409, "Duplicate decision is no longer deferred")
@@ -712,11 +749,21 @@ async def resolve_email_duplicate_tap(
         if email_row is None:
             raise DuplicateResolutionError(404, "Email not found")
         attached = await _attached_transaction_id(session, email_id)
+        if attached is not None:
+            return EmailDuplicateTapResult("already_resolved", attached)
+        # Refuse a stale tap here, before any provider I/O.
+        if not _is_held(email_row):
+            raise DuplicateResolutionError(
+                409, "Email is not a deferred possible duplicate"
+            )
+        if action == "merge":
+            assert transaction_id is not None
+            await _load_eligible_rows(session, email_id, transaction_id, lock=False)
+        else:
+            await _load_transaction_rule(session, email_row, lock=False)
         session.expunge(email_row)
     finally:
         await session.rollback()
-    if attached is not None:
-        return EmailDuplicateTapResult("already_resolved", attached)
 
     raw_email_result = await load_or_fetch_raw_email(email_row)
     if raw_email_result.raw_bytes is None:
