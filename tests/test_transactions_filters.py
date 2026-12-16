@@ -137,6 +137,54 @@ async def test_non_inr_zero_lists_inr_and_null_currency_rows(client, session):
     assert _count_rows(r.text) == 2
 
 
+async def test_currency_filter_selects_rows_and_preserves_links(client, session):
+    await _seed(session)
+    await _seed_null_currency(session)
+    session.add(
+        Transaction(
+            bank="hdfc",
+            email_type="x",
+            direction="debit",
+            amount=Decimal("4"),
+            category="dining",
+            currency="EUR",
+            transaction_date=DATED,
+        )
+    )
+    await session.flush()
+
+    usd = await client.get("/transactions?currency=USD")
+    assert usd.status_code == 200
+    assert _count_rows(usd.text) == 1
+    assert "3.00" in _transaction_rows_html(usd.text)
+    assert re.search(
+        r'<select name="currency" id="currency-filter">.*?<option value="USD" selected>',
+        usd.text,
+        flags=re.DOTALL,
+    )
+    assert 'class="filter-clear"' in usd.text
+    hrefs = [html.unescape(h) for h in re.findall(r'href="([^"]+)"', usd.text)]
+    sort_link = next(h for h in hrefs if "sort=amount" in h)
+    preset_link = re.search(r'<a href="([^"]+)" class="date-preset[^>]*>', usd.text)
+    assert preset_link is not None
+    for link in (sort_link, preset_link.group(1)):
+        assert parse_qs(urlsplit(link).query).get("currency") == ["USD"]
+
+    inr = await client.get("/transactions?currency=inr")
+    inr_rows = _transaction_rows_html(inr.text)
+    assert _count_rows(inr.text) == 6
+    assert "11.00" in inr_rows
+    assert "3.00" not in inr_rows
+    assert "4.00" not in inr_rows
+
+    foreign = await client.get("/transactions?currency=NON_INR")
+    foreign_rows = _transaction_rows_html(foreign.text)
+    assert _count_rows(foreign.text) == 2
+    assert "3.00" in foreign_rows
+    assert "4.00" in foreign_rows
+    assert "11.00" not in foreign_rows
+
+
 async def test_provisional_lists_only_unconfirmed_screenshot_rows(client, session):
     """Only a bare, live screenshot row waits for a bank source to confirm it."""
     await _seed(session)

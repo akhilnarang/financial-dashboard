@@ -2,6 +2,7 @@ import datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import null
 
 from financial_dashboard.db import (
     Account,
@@ -198,6 +199,52 @@ async def test_transaction_list_text_category_and_exclusion_filters(client, sess
             "exclude_from_cashflow": "false",
         }
     ) == {"counterparty"}
+
+
+async def test_transaction_list_currency_filter(client, session):
+    rows = {
+        "inr": Transaction(
+            bank="synthetic",
+            email_type="synthetic",
+            direction="debit",
+            amount=Decimal("1.00"),
+            currency="INR",
+        ),
+        "null": Transaction(
+            bank="synthetic",
+            email_type="synthetic",
+            direction="debit",
+            amount=Decimal("2.00"),
+            currency=null(),
+        ),
+        "usd": Transaction(
+            bank="synthetic",
+            email_type="synthetic",
+            direction="debit",
+            amount=Decimal("3.00"),
+            currency="USD",
+        ),
+        "eur": Transaction(
+            bank="synthetic",
+            email_type="synthetic",
+            direction="debit",
+            amount=Decimal("4.00"),
+            currency="EUR",
+        ),
+    }
+    session.add_all(rows.values())
+    await session.commit()
+    name_by_id = {row.id: name for name, row in rows.items()}
+
+    async def _names(currency):
+        response = await client.get("/api/transactions", params={"currency": currency})
+        assert response.status_code == 200, response.text
+        return {name_by_id[item["id"]] for item in response.json()["items"]}
+
+    assert await _names("INR") == {"inr", "null"}
+    assert await _names("inr") == {"inr", "null"}
+    assert await _names("USD") == {"usd"}
+    assert await _names("NON_INR") == {"usd", "eur"}
 
 
 async def test_transaction_list_orders_newest_first_and_paginates(client, session):

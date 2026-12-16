@@ -35,6 +35,7 @@ from financial_dashboard.services.transaction_filters import (
     ordered,
     transaction_totals,
 )
+from financial_dashboard.services.transaction_reads import normalized_currency
 from financial_dashboard.web.transaction_display import category_label
 
 logging.basicConfig(
@@ -103,6 +104,42 @@ def _clean_str(value: str | None) -> str | None:
     """
     stripped = value.strip() if value else ""
     return stripped or None
+
+
+def _clean_upper(value: str | None) -> str | None:
+    """Strip whitespace and upper-case a query value.
+
+    Args:
+        value: Raw query value.
+
+    Returns:
+        The upper-cased value, or None when it is empty.
+    """
+    cleaned = _clean_str(value)
+    return cleaned.upper() if cleaned else None
+
+
+async def _list_currencies(
+    session: AsyncSession, active_currency: str | None
+) -> list[str]:
+    """Return the currency codes for the filter dropdown.
+
+    Args:
+        session: Request-scoped asynchronous database session.
+        active_currency: The selected query currency, when present.
+
+    Returns:
+        The codes with INR first, then alphabetical. The active code is always
+        included.
+    """
+    codes = set(
+        (await session.execute(select(normalized_currency()).distinct()))
+        .scalars()
+        .all()
+    )
+    if active_currency and active_currency != "NON_INR":
+        codes.add(active_currency)
+    return sorted(codes, key=lambda code: (code != "INR", code))
 
 
 def _normalize_query_date(value: str | None, field: str) -> NormalizedQueryDate:
@@ -243,6 +280,91 @@ def _three_way(value: str | None) -> bool | None:
             return None
 
 
+def _date_preset_links(
+    filters: TransactionFilters, sort: str, order: str
+) -> list[dict[str, str | bool]]:
+    """Build the date preset links for the current filters.
+
+    Args:
+        filters: The active transaction filters.
+        sort: The active sort column.
+        order: The active sort order.
+
+    Returns:
+        One entry per preset, with the label, dates, href and active flag.
+    """
+    retained = [
+        (key, value)
+        for key, value in filters.query()
+        if key not in {"date_from", "date_to"}
+    ]
+    links: list[dict[str, str | bool]] = []
+    for preset in _date_presets(date.today()):
+        preset_query = [
+            *retained,
+            ("date_from", preset["date_from"]),
+            ("date_to", preset["date_to"]),
+            ("sort", sort),
+            ("order", order),
+        ]
+        links.append(
+            {
+                **preset,
+                "href": f"/transactions?{urlencode(preset_query)}",
+                "active": filters.date_from == date.fromisoformat(preset["date_from"])
+                and filters.date_to == date.fromisoformat(preset["date_to"]),
+            }
+        )
+    return links
+
+
+def _date_corrections(
+    date_from: str | None,
+    date_to: str | None,
+    normalized_from: NormalizedQueryDate,
+    normalized_to: NormalizedQueryDate,
+) -> dict[str, str]:
+    """Return the date filters that the normalizer corrected.
+
+    Args:
+        date_from: Raw lower date query value.
+        date_to: Raw upper date query value.
+        normalized_from: Normalized lower date.
+        normalized_to: Normalized upper date.
+
+    Returns:
+        Corrected canonical query values keyed by parameter name.
+    """
+    pairs = (
+        ("date_from", date_from, normalized_from.query_value),
+        ("date_to", date_to, normalized_to.query_value),
+    )
+    corrections: dict[str, str] = {}
+    for key, original, normalized in pairs:
+        if (
+            original not in (None, "")
+            and normalized is not None
+            and normalized != original
+        ):
+            corrections[key] = normalized
+    return corrections
+
+
+def _page_window(page: int, total_pages: int) -> list[int]:
+    """Build the compact page-number window used by the paginator.
+
+    Args:
+        page: The current page number.
+        total_pages: The last page number.
+
+    Returns:
+        Sorted unique page numbers around the current page.
+    """
+    pages = {1, total_pages}
+    pages.update(range(max(1, page - 2), min(total_pages, page + 2) + 1))
+    return sorted(pages)
+
+
 def _amount(value: str | None) -> Decimal | None:
     """Return the amount in the query value.
 
@@ -271,6 +393,10 @@ async def transaction_list(
     ] = None,
     direction: Annotated[
         str | None, Query(description="Filter by direction: debit or credit")
+    ] = None,
+    currency: Annotated[
+        str | None,
+        Query(description="Filter by currency code (e.g. INR, USD, or NON_INR)"),
     ] = None,
     date_from: Annotated[
         str | None, Query(description="Transaction date on/after (YYYY-MM-DD)")
@@ -354,6 +480,7 @@ async def transaction_list(
         account_id: Optional account IDs, supplied as query strings.
         card_id: Optional card IDs, supplied as query strings.
         direction: Optional transaction direction, normally ``debit`` or ``credit``.
+        currency: Optional currency code, or ``NON_INR`` for every foreign row.
         date_from: Optional inclusive lower date bound in ISO ``YYYY-MM-DD`` form.
         date_to: Optional inclusive upper date bound in ISO ``YYYY-MM-DD`` form.
         category: Optional exact category-slug filter.
@@ -388,17 +515,12 @@ async def transaction_list(
     """
     normalized_date_from = _normalize_query_date(date_from, "date_from")
     normalized_date_to = _normalize_query_date(date_to, "date_to")
-    corrections: dict[str, str] = {}
-    for key, original, normalized in (
-        ("date_from", date_from, normalized_date_from.query_value),
-        ("date_to", date_to, normalized_date_to.query_value),
-    ):
-        if (
-            original not in (None, "")
-            and normalized is not None
-            and normalized != original
-        ):
-            corrections[key] = normalized
+    corrections = _date_corrections(
+        date_from,
+        date_to,
+        normalized_date_from,
+        normalized_date_to,
+    )
     if corrections:
         # multi_items keeps a repeated account_id or card_id.
         query = [
@@ -412,12 +534,14 @@ async def transaction_list(
     date_from = normalized_date_from.query_value
     date_to = normalized_date_to.query_value
     clean_counterparty_search = _clean_str(counterparty_search)
+    clean_currency = _clean_upper(currency)
 
     page_filters = TransactionFilters(
         bank=bank or None,
         account_ids=_ids(account_id),
         card_ids=_ids(card_id),
         direction=direction or None,
+        currency=clean_currency,
         date_from=normalized_date_from.parsed_date,
         date_to=normalized_date_to.parsed_date,
         category=category or None,
@@ -460,6 +584,7 @@ async def transaction_list(
 
     bank_result = await session.execute(select(Transaction.bank).distinct())
     banks = sorted([row[0] for row in bank_result.all()])
+    currencies = await _list_currencies(session, clean_currency)
 
     accounts = (
         (
@@ -526,6 +651,7 @@ async def transaction_list(
         "account_id": account_id[0] if account_id else None,
         "card_id": card_id[0] if card_id else None,
         "direction": direction,
+        "currency": clean_currency,
         "counterparty_search": clean_counterparty_search,
         "date_from": date_from,
         "date_to": date_to,
@@ -550,43 +676,10 @@ async def transaction_list(
     # The shared filters keep a blank counterparty, because it narrows the rows:
     # dropping it would widen page 2 to every row.
     query = page_filters.query()
-    retained_filters = [
-        (key, value) for key, value in query if key not in {"date_from", "date_to"}
-    ]
     base_qs = urlencode(query)
-    date_presets = []
-    for preset in _date_presets(date.today()):
-        preset_query = [
-            *retained_filters,
-            ("date_from", preset["date_from"]),
-            ("date_to", preset["date_to"]),
-            ("sort", sort),
-            ("order", order),
-        ]
-        date_presets.append(
-            {
-                **preset,
-                "href": f"/transactions?{urlencode(preset_query)}",
-                "active": (
-                    date_from == preset["date_from"] and date_to == preset["date_to"]
-                ),
-            }
-        )
+    date_presets = _date_preset_links(page_filters, sort, order)
 
-    # Page window: show pages around current
-    def page_window() -> list[int]:
-        """Build the compact page-number window used by the paginator.
-
-        Returns:
-            Sorted unique page numbers containing the first and last pages plus
-            up to two pages on either side of the current page.
-        """
-        pages = set()
-        pages.add(1)
-        pages.add(total_pages)
-        for p in range(max(1, page - 2), min(total_pages, page + 2) + 1):
-            pages.add(p)
-        return sorted(pages)
+    # Page window: show pages around current.
 
     return templates.TemplateResponse(
         request,
@@ -595,6 +688,8 @@ async def transaction_list(
             "active_page": "transactions",
             "transactions": transactions,
             "banks": banks,
+            "currencies": currencies,
+            "has_foreign_currencies": any(code != "INR" for code in currencies),
             "accounts": accounts,
             "accounts_json": json.dumps(accounts_by_bank),
             "cards_json": json.dumps(cards_by_account),
@@ -611,7 +706,7 @@ async def transaction_list(
             "date_from_display": _date_display(date_from),
             "date_to_display": _date_display(date_to),
             "date_presets": date_presets,
-            "page_window": page_window(),
+            "page_window": _page_window(page, total_pages),
             "base_qs": base_qs,
         },
     )

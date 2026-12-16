@@ -170,6 +170,18 @@
         </select>
     </label>
     <label data-field>
+        Currency
+        <select name="currency" id="currency-filter">
+            <option value="">All Currencies</option>
+            {% if has_foreign_currencies or filters.currency == 'NON_INR' %}
+            <option value="NON_INR" {% if filters.currency == 'NON_INR' %}selected{% endif %}>Foreign (Non-INR)</option>
+            {% endif %}
+            {% for code in currencies %}
+            <option value="{{ code }}" {% if filters.currency == code %}selected{% endif %}>{{ code }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label data-field>
         Category
         <select name="category" id="category-filter">
             <option value="">All Categories</option>
@@ -200,7 +212,7 @@
         <input type="hidden" name="date_to" id="date-to-iso" value="{{ filters.date_to or '' }}">
         <input type="text" id="date-to-display" value="{{ date_to_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
-    {% if filters.bank or filters.direction or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional %}
+    {% if filters.bank or filters.direction or filters.currency or filters.date_from or filters.date_to or filters.account_id or filters.card_id or filters.category or filters.counterparty_search or filters.uncategorized or filters.provisional %}
     <a
         href="/transactions"
         aria-label="Clear filters"
@@ -516,7 +528,7 @@
     const selectAllTransactions = document.getElementById("select-all-transactions");
     const selectedTotalsCard = document.getElementById("selected-totals-card");
     const clearSelectionButton = document.getElementById("clear-selection-btn");
-    const inrFormatter = new Intl.NumberFormat("en-US", {
+    const inrFormatter = new Intl.NumberFormat("en-IN", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
     });

@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, SQLColumnExpression, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, joinedload, raiseload
 
@@ -41,6 +41,79 @@ def _escape_like(value: str) -> str:
     return value
 
 
+def normalized_currency(
+    column: SQLColumnExpression[str | None] = Transaction.currency,
+) -> ColumnElement[str]:
+    """Return the normalized currency expression for a transaction.
+
+    Args:
+        column: Currency column, such as ``Transaction.currency`` or a subquery
+            column.
+
+    Returns:
+        The upper-cased, trimmed currency, with a blank or missing value mapped
+        to ``INR``.
+    """
+    return func.coalesce(func.nullif(func.upper(func.trim(column)), ""), "INR")
+
+
+def _currency_clause(currency: str | None) -> ColumnElement[bool] | None:
+    """Return the clause that selects rows for a currency filter.
+
+    Args:
+        currency: A currency code, ``NON_INR`` for every foreign currency, or
+            None for no currency filter.
+
+    Returns:
+        One clause, or None when the filter is blank.
+    """
+    if currency is None or not (normalized := currency.strip().upper()):
+        return None
+    if normalized == "NON_INR":
+        return normalized_currency() != "INR"
+    return normalized_currency() == normalized
+
+
+def _text_search_clauses(
+    search: str | None,
+    counterparty_search: str | None,
+) -> list[ColumnElement[bool]]:
+    """Build the case-insensitive text search clauses.
+
+    Args:
+        search: Text to find in the row's text fields.
+        counterparty_search: Text to find in the counterparty.
+
+    Returns:
+        The search clauses, or an empty list for blank values.
+    """
+    clauses: list[ColumnElement[bool]] = []
+    if counterparty_search is not None and counterparty_search.strip():
+        term = _escape_like(counterparty_search.strip().lower())
+        clauses.append(
+            func.lower(Transaction.counterparty).like(f"%{term}%", escape="\\")
+        )
+    if search is not None and search.strip():
+        term = _escape_like(search.strip().lower())
+        clauses.append(
+            or_(
+                *(
+                    func.lower(column).like(f"%{term}%", escape="\\")
+                    for column in (
+                        Transaction.bank,
+                        Transaction.counterparty,
+                        Transaction.reference_number,
+                        Transaction.channel,
+                        Transaction.category,
+                        Transaction.note,
+                        Transaction.raw_description,
+                    )
+                )
+            )
+        )
+    return clauses
+
+
 def build_transaction_filter_clauses(
     *,
     transaction_id: int | None = None,
@@ -54,6 +127,7 @@ def build_transaction_filter_clauses(
     date_from: datetime.date | None = None,
     date_to: datetime.date | None = None,
     direction: str | None = None,
+    currency: str | None = None,
     amount: Decimal | None = None,
     bank: str | None = None,
     email_type: str | None = None,
@@ -109,29 +183,9 @@ def build_transaction_filter_clauses(
         )
     if bank is not None:
         clauses.append(func.lower(Transaction.bank) == bank.strip().lower())
-    if counterparty_search is not None and counterparty_search.strip():
-        term = _escape_like(counterparty_search.strip().lower())
-        clauses.append(
-            func.lower(Transaction.counterparty).like(f"%{term}%", escape="\\")
-        )
-    if search is not None and search.strip():
-        term = _escape_like(search.strip().lower())
-        clauses.append(
-            or_(
-                *(
-                    func.lower(column).like(f"%{term}%", escape="\\")
-                    for column in (
-                        Transaction.bank,
-                        Transaction.counterparty,
-                        Transaction.reference_number,
-                        Transaction.channel,
-                        Transaction.category,
-                        Transaction.note,
-                        Transaction.raw_description,
-                    )
-                )
-            )
-        )
+    clauses.extend(_text_search_clauses(search, counterparty_search))
+    if (currency_clause := _currency_clause(currency)) is not None:
+        clauses.append(currency_clause)
     if excluded is True:
         clauses.append(EXCLUDED)
     elif excluded is False:
@@ -216,6 +270,7 @@ def _filters(
     date_from: datetime.date | None,
     date_to: datetime.date | None,
     direction: str | None,
+    currency: str | None,
     amount: Decimal | None,
     bank: str | None,
     email_type: str | None,
@@ -239,6 +294,7 @@ def _filters(
         date_from=date_from,
         date_to=date_to,
         direction=direction,
+        currency=currency,
         amount=amount,
         bank=bank,
         email_type=email_type,
@@ -267,6 +323,7 @@ async def list_transactions(
     date_from: datetime.date | None,
     date_to: datetime.date | None,
     direction: str | None,
+    currency: str | None = None,
     amount: Decimal | None,
     bank: str | None,
     email_type: str | None,
@@ -290,6 +347,7 @@ async def list_transactions(
         date_from=date_from,
         date_to=date_to,
         direction=direction,
+        currency=currency,
         amount=amount,
         bank=bank,
         email_type=email_type,
