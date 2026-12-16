@@ -223,6 +223,11 @@
         let saveTimeout = null;
         let dirty = false;
         let lastNormalized = null;
+        // Run one save at a time, so an old request cannot overwrite a newer list.
+        let saving = Promise.resolve();
+        function queueSave() {
+            saving = saving.then(save);
+        }
 
         async function save() {
             dirty = false;
@@ -256,14 +261,14 @@
         input.addEventListener('input', () => {
             dirty = true;
             clearTimeout(saveTimeout);
-            saveTimeout = setTimeout(() => { saveTimeout = null; save(); }, 600);
+            saveTimeout = setTimeout(() => { saveTimeout = null; queueSave(); }, 600);
         });
 
         input.addEventListener('blur', () => {
             if (saveTimeout) {
                 clearTimeout(saveTimeout);
                 saveTimeout = null;
-                save();
+                queueSave();
             } else if (!dirty && lastNormalized !== null) {
                 input.value = lastNormalized;
             }

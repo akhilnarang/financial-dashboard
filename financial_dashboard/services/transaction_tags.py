@@ -4,6 +4,7 @@ import re
 from typing import NamedTuple, cast
 
 from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.base import instance_state
@@ -145,26 +146,23 @@ async def bulk_add_tag(
             )
         ).all()
     )
-    existing_pairs = (
-        set(
-            await session.scalars(
-                select(TransactionTag.transaction_id).where(
-                    TransactionTag.transaction_id.in_(existing_transactions),
-                    TransactionTag.tag == tag,
-                )
+    inserted = 0
+    if existing_transactions:
+        result = await session.execute(
+            sqlite_insert(TransactionTag)
+            .values(
+                [
+                    {"transaction_id": txn_id, "tag": tag}
+                    for txn_id in sorted(existing_transactions)
+                ]
             )
+            .on_conflict_do_nothing(index_elements=["transaction_id", "tag"])
         )
-        if existing_transactions
-        else set()
-    )
-    inserted = [
-        TransactionTag(transaction_id=txn_id, tag=tag)
-        for txn_id in sorted(existing_transactions - existing_pairs)
-    ]
-    session.add_all(inserted)
+        if isinstance(result, CursorResult):
+            inserted = result.rowcount or 0
     await session.commit()
     _expire_loaded_tags(session, existing_transactions)
-    return BulkTagResult(tag=tag, updated_count=len(inserted))
+    return BulkTagResult(tag=tag, updated_count=inserted)
 
 
 async def bulk_remove_tag(
