@@ -127,6 +127,22 @@ async def test_filtered_transaction_totals_cover_all_pages(client, session):
     assert "Voided" in response.text
     assert "999.00" not in summary
 
+    # Rows in one other currency sum in that currency.
+    euro = await client.get(
+        "/transactions",
+        params={
+            "account_id": account.id,
+            "date_from": "2030-04-01",
+            "date_to": "2030-04-30",
+            "currency": "EUR",
+        },
+    )
+    euro_summary = _totals_card(euro.text)
+    assert _summary_total(euro_summary, "credits") == "+EUR10.00"
+    assert _summary_total(euro_summary, "debits") == "−EUR2.00"
+    assert _summary_total(euro_summary, "net") == "+EUR8.00"
+    assert "not counted" not in euro_summary
+
     searched = await client.get(
         "/transactions",
         params={

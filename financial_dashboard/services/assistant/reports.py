@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import IST
 from financial_dashboard.core.links import page_link
-from financial_dashboard.core.templating import format_inr_exact
+from financial_dashboard.core.templating import format_money_exact
 from financial_dashboard.db.models import Account, StatementUpload, Transaction
 from financial_dashboard.services.cashflow.buckets import (
     INVESTMENT_BUCKET,
@@ -155,9 +155,9 @@ def _fit(
         kept.pop()
 
 
-def _money(value: Decimal | None) -> str:
-    """Format a rupee figure for HTML. A figure that the source omits shows as "?"."""
-    return "?" if value is None else html.escape(format_inr_exact(value))
+def _money(value: Decimal | None, currency: str = "INR") -> str:
+    """Format a figure for HTML. A figure that the source omits shows as "?"."""
+    return "?" if value is None else html.escape(format_money_exact(value, currency))
 
 
 def _period(date_from: datetime.date, date_to: datetime.date) -> str:
@@ -316,8 +316,8 @@ async def _transactions(
     if filters.date_from and filters.date_to:
         heading += f", {_period(filters.date_from, filters.date_to)}"
     summary = (
-        f"{count} row{'' if count == 1 else 's'} · Debits: {_money(totals.debits)}"
-        f" · Credits: {_money(totals.credits)}"
+        f"{count} row{'' if count == 1 else 's'} · Debits: {_money(totals.debits, totals.currency)}"
+        f" · Credits: {_money(totals.credits, totals.currency)}"
     )
     if totals.foreign_count:
         summary += f" · {totals.foreign_count} not in rupees, left out of the sums"
