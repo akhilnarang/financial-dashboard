@@ -7,13 +7,16 @@ code and the dates go out. A failed fetch leaves the rows without a value.
 import asyncio
 import datetime
 import logging
+import time
 from collections import defaultdict
 from collections.abc import Iterable
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 import httpx
 from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db.models import FxRate, Transaction
@@ -21,19 +24,40 @@ from financial_dashboard.db.models import FxRate, Transaction
 logger = logging.getLogger(__name__)
 
 FRANKFURTER_URL = "https://api.frankfurter.dev/v1"
-FETCH_TIMEOUT_SECONDS = 5.0
+FETCH_TIMEOUT_SECONDS = 2.0
+# After a failed fetch, do not ask again for this currency for this long.
+FAILURE_COOLDOWN_SECONDS = 600.0
 # A long holiday has no rate for some days. Look back this far for one.
 LOOKBACK_DAYS = 7
+# Frankfurter can still add the rate of a day this many days after it.
+SETTLE_DAYS = 2
 # Tests swap in a mock transport. None sends real requests.
 transport: httpx.AsyncBaseTransport | None = None
+# The monotonic time of the last failed fetch of each currency.
+failed_at: dict[str, float] = {}
+
+
+class DayRate(NamedTuple):
+    """The rate for one day.
+
+    Attributes:
+        rate: The INR value of one unit.
+        final: True when the rate cannot change, so it can be kept.
+    """
+
+    rate: Decimal
+    final: bool
 
 
 async def _fetch_rates(
     client: httpx.AsyncClient,
     currency: str,
     days: set[datetime.date],
-) -> dict[datetime.date, Decimal]:
+) -> dict[datetime.date, DayRate]:
     """Fetch the INR rate of one currency for each day.
+
+    A day without a published rate takes the last rate before it. That rate
+    is final only when the day is old enough that no rate can still come.
 
     Args:
         client: The HTTP client.
@@ -55,15 +79,46 @@ async def _fetch_rates(
             (datetime.date.fromisoformat(day), Decimal(str(rates["INR"])))
             for day, rates in response.json()["rates"].items()
         )
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+    except (
+        httpx.HTTPError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        InvalidOperation,
+    ) as exc:
         logger.warning("No %s rate from Frankfurter: %s", currency, exc)
+        failed_at[currency] = time.monotonic()
         return {}
+    settled = datetime.datetime.now(datetime.UTC).date() - datetime.timedelta(
+        days=SETTLE_DAYS
+    )
     rates = {}
     for day in days:
-        before = [rate for published_day, rate in published if published_day <= day]
-        if before:
-            rates[day] = before[-1]
+        before = [(seen, rate) for seen, rate in published if seen <= day]
+        if before and before[-1][1] > 0:
+            seen, rate = before[-1]
+            rates[day] = DayRate(rate=rate, final=seen == day or day <= settled)
     return rates
+
+
+async def _keep(session: AsyncSession, rows: list[dict[str, object]]) -> None:
+    """Keep fetched rates in their own session.
+
+    A failed write only logs, so the page still shows.
+
+    Args:
+        session: The request session. Only its engine is used.
+        rows: The fx_rates rows to add.
+    """
+    try:
+        async with AsyncSession(session.bind) as cache:
+            await cache.execute(
+                sqlite_insert(FxRate).values(rows).on_conflict_do_nothing()
+            )
+            await cache.commit()
+    except SQLAlchemyError as exc:
+        logger.warning("Could not keep FX rates: %s", exc)
 
 
 async def inr_values(
@@ -73,7 +128,7 @@ async def inr_values(
     """Return the approximate INR value of each foreign-currency row.
 
     Args:
-        session: The open database session. It keeps the fetched past rates.
+        session: The open database session. It only reads.
         transactions: The rows to value. INR rows get no value.
 
     Returns:
@@ -95,8 +150,11 @@ async def inr_values(
         )
     }
     missing: defaultdict[str, set[datetime.date]] = defaultdict(set)
+    now = time.monotonic()
     for currency, day in keys - rates.keys():
-        missing[currency].add(day)
+        last_failure = failed_at.get(currency)
+        if last_failure is None or now - last_failure >= FAILURE_COOLDOWN_SECONDS:
+            missing[currency].add(day)
     if missing:
         async with httpx.AsyncClient(
             timeout=FETCH_TIMEOUT_SECONDS, transport=transport
@@ -104,18 +162,16 @@ async def inr_values(
             fetched = await asyncio.gather(
                 *(_fetch_rates(http, code, days) for code, days in missing.items())
             )
-        today = datetime.date.today()
-        new_rows = []
+        new_rows: list[dict[str, object]] = []
         for currency, found in zip(missing, fetched, strict=True):
-            for day, rate in found.items():
-                rates[currency, day] = rate
-                if day < today:
-                    new_rows.append({"currency": currency, "day": day, "inr": rate})
+            for day, day_rate in found.items():
+                rates[currency, day] = day_rate.rate
+                if day_rate.final:
+                    new_rows.append(
+                        {"currency": currency, "day": day, "inr": day_rate.rate}
+                    )
         if new_rows:
-            await session.execute(
-                sqlite_insert(FxRate).values(new_rows).on_conflict_do_nothing()
-            )
-            await session.commit()
+            await _keep(session, new_rows)
     return {
         txn_id: (amount * rates[key]).quantize(Decimal("0.01"))
         for txn_id, (key, amount) in rows.items()

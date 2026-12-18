@@ -52,7 +52,8 @@ def _unpaced_telegram_sends(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _offline_fx_rates(monkeypatch):
-    """Refuse every FX rate request, so no test reaches the network."""
+    """Refuse every FX rate request, so no test reaches the network. Each test
+    starts with no failed currency."""
     import httpx
 
     from financial_dashboard.services import fx_rates
@@ -62,6 +63,7 @@ def _offline_fx_rates(monkeypatch):
         "transport",
         httpx.MockTransport(lambda request: httpx.Response(503)),
     )
+    monkeypatch.setattr(fx_rates, "failed_at", {})
 
 
 @pytest.fixture(autouse=True)

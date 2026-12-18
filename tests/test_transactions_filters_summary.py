@@ -203,10 +203,9 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
         assert "&asymp; ₹282.00" in response.text
         assert "&asymp; ₹141.00" in response.text
 
-    # The second page load takes the kept rates. A failed currency is asked
-    # again.
-    assert [r.url.params["base"] for r in requests].count("SGD") == 1
-    assert [r.url.params["base"] for r in requests].count("EUR") == 2
+    # The second page load takes the kept rates, and does not ask again for a
+    # currency that just failed.
+    assert sorted(r.url.params["base"] for r in requests) == ["EUR", "SGD"]
 
 
 async def test_overflowing_query_day_redirects_to_month_end(client):
