@@ -43,18 +43,21 @@ SORT_COLUMNS = {
 
 
 class TransactionTotals(NamedTuple):
-    """The count and the INR amounts of the filtered rows.
+    """The count and the sums of the filtered rows.
 
-    A foreign-currency row is a card alert that no statement converted to
-    rupees yet, so the sums leave it out and count it. A voided row moved no
-    money.
+    The sums are in rupees. When every live row is in one other currency, the
+    sums are in that currency. Otherwise a foreign-currency row is a card alert
+    that no statement converted to rupees yet, so the sums leave it out and
+    count it. A voided row moved no money.
 
     Attributes:
         count: The number of filtered rows.
-        credits: The sum of the INR credits.
-        debits: The sum of the INR debits.
+        credits: The sum of the credits.
+        debits: The sum of the debits.
         net: Credits minus debits.
-        foreign_count: The live rows not in rupees, which the sums leave out.
+        foreign_count: The live rows not in the sum currency, which the sums
+            leave out.
+        currency: The currency of the sums.
     """
 
     count: int
@@ -62,6 +65,7 @@ class TransactionTotals(NamedTuple):
     debits: Decimal
     net: Decimal
     foreign_count: int
+    currency: str = "INR"
 
 
 class TransactionFilters(BaseModel):
@@ -331,7 +335,7 @@ def ordered(stmt: Select, sort: SortKey, order: SortOrder) -> Select:
 
 
 async def transaction_totals(session: AsyncSession, stmt: Select) -> TransactionTotals:
-    """Count the filtered rows and sum their INR credits and debits.
+    """Count the filtered rows and sum their credits and debits.
 
     Args:
         session: The open database session.
@@ -341,35 +345,33 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
         The row count and the totals.
     """
     filtered = stmt.subquery()
-    live = filtered.c.voided.is_not(True)
-    is_inr = (normalized_currency(filtered.c.currency) == "INR") & live
-    row = (
-        await session.execute(
+    count = (await session.execute(select(func.count()).select_from(filtered))).one()[0]
+    currency = normalized_currency(filtered.c.currency)
+    sums = {
+        code: (Decimal(str(credits or 0)), Decimal(str(debits or 0)), rows)
+        for code, credits, debits, rows in await session.execute(
             select(
+                currency,
+                func.sum(case((filtered.c.direction == "credit", filtered.c.amount))),
+                func.sum(case((filtered.c.direction == "debit", filtered.c.amount))),
                 func.count(),
-                func.sum(
-                    case(
-                        (is_inr & (filtered.c.direction == "credit"), filtered.c.amount)
-                    )
-                ),
-                func.sum(
-                    case(
-                        (is_inr & (filtered.c.direction == "debit"), filtered.c.amount)
-                    )
-                ),
-                func.count().filter(
-                    live & ~is_inr & filtered.c.direction.in_(("credit", "debit"))
-                ),
             )
+            .where(
+                filtered.c.voided.is_not(True),
+                filtered.c.direction.in_(("credit", "debit")),
+            )
+            .group_by(currency)
         )
-    ).one()
-    count, credits, debits, foreign = row
-    credits = Decimal(str(credits or 0))
-    debits = Decimal(str(debits or 0))
+    }
+    code = next(iter(sums)) if len(sums) == 1 else "INR"
+    credits, debits, _ = sums.get(code, (Decimal(0), Decimal(0), 0))
     return TransactionTotals(
         count=count,
         credits=credits,
         debits=debits,
         net=credits - debits,
-        foreign_count=foreign,
+        foreign_count=sum(
+            rows for other, (_, _, rows) in sums.items() if other != code
+        ),
+        currency=code,
     )

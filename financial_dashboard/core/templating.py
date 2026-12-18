@@ -92,6 +92,25 @@ def format_inr_exact(value: Decimal | int | None) -> str:
     return f"{sign}₹{digits}.{fraction}"
 
 
+def format_money_exact(value: Decimal | int | None, code: str | None) -> str:
+    """Render an exact amount in its currency.
+
+    Args:
+        value: The amount. None counts as zero.
+        code: The ISO currency code. None or blank means INR.
+
+    Returns:
+        The rupee text of ``format_inr_exact`` for INR. For another currency,
+        the prefix of ``currency_symbol`` and the amount with two decimals.
+    """
+    prefix = currency_symbol(code)
+    if prefix == "₹":
+        return format_inr_exact(value)
+    amount = Decimal(value or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    sign = "-" if amount < 0 else ""
+    return f"{sign}{prefix}{abs(amount):,.2f}"
+
+
 @lru_cache
 def get_templates() -> Jinja2Templates:
     """Return the shared Jinja template environment.
@@ -107,5 +126,6 @@ def get_templates() -> Jinja2Templates:
     )
     templates.env.filters["inr_compact"] = format_inr_compact
     templates.env.filters["inr_exact"] = format_inr_exact
+    templates.env.filters["money_exact"] = format_money_exact
     templates.env.filters["currency_symbol"] = currency_symbol
     return templates
