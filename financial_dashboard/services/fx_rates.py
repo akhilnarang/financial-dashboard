@@ -79,6 +79,8 @@ async def _fetch_rates(
             (datetime.date.fromisoformat(day), Decimal(str(rates["INR"])))
             for day, rates in response.json()["rates"].items()
         )
+        if not all(rate.is_finite() and rate > 0 for _, rate in published):
+            raise ValueError("a rate is not a positive number")
     except (
         httpx.HTTPError,
         ValueError,
@@ -96,7 +98,7 @@ async def _fetch_rates(
     rates = {}
     for day in days:
         before = [(seen, rate) for seen, rate in published if seen <= day]
-        if before and before[-1][1] > 0:
+        if before:
             seen, rate = before[-1]
             rates[day] = DayRate(rate=rate, final=seen == day or day <= settled)
     return rates
