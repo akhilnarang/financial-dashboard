@@ -19,6 +19,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from financial_dashboard.core.dates import IST
 from financial_dashboard.db.models import FxRate, Transaction
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,8 @@ FETCH_TIMEOUT_SECONDS = 2.0
 FAILURE_COOLDOWN_SECONDS = 600.0
 # A long holiday has no rate for some days. Look back this far for one.
 LOOKBACK_DAYS = 7
+# fx_rates.inr holds a rate below this.
+MAX_RATE = Decimal("1e12")
 # Frankfurter can still add the rate of a day this many days after it.
 SETTLE_DAYS = 2
 # Tests swap in a mock transport. None sends real requests.
@@ -79,8 +82,10 @@ async def _fetch_rates(
             (datetime.date.fromisoformat(day), Decimal(str(rates["INR"])))
             for day, rates in response.json()["rates"].items()
         )
-        if not all(rate.is_finite() and rate > 0 for _, rate in published):
-            raise ValueError("a rate is not a positive number")
+        if not published or not all(
+            rate.is_finite() and 0 < rate < MAX_RATE for _, rate in published
+        ):
+            raise ValueError("a rate is missing or out of range")
     except (
         httpx.HTTPError,
         ValueError,
@@ -97,7 +102,8 @@ async def _fetch_rates(
     )
     rates = {}
     for day in days:
-        before = [(seen, rate) for seen, rate in published if seen <= day]
+        oldest = day - datetime.timedelta(days=LOOKBACK_DAYS)
+        before = [(seen, rate) for seen, rate in published if oldest <= seen <= day]
         if before:
             seen, rate = before[-1]
             rates[day] = DayRate(rate=rate, final=seen == day or day <= settled)
@@ -137,11 +143,15 @@ async def inr_values(
         The INR value of each row by its id, to the paisa. A row without a
         rate is left out.
     """
+    # Frankfurter refuses a range that starts after today, so a future row
+    # gets no value.
+    today = datetime.datetime.now(IST).date()
     rows: dict[int, tuple[tuple[str, datetime.date], Decimal]] = {}
     for txn in transactions:
         currency = (txn.currency or "").strip().upper()
-        if currency not in ("", "INR") and txn.transaction_date is not None:
-            rows[txn.id] = ((currency, txn.transaction_date), txn.amount)
+        day = txn.transaction_date
+        if currency not in ("", "INR") and day is not None and day <= today:
+            rows[txn.id] = ((currency, day), txn.amount)
     if not rows:
         return {}
     keys = {key for key, _ in rows.values()}
