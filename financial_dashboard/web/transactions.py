@@ -28,6 +28,7 @@ from financial_dashboard.db import (
 from financial_dashboard.db.models import Category
 from financial_dashboard.exceptions import UnprocessableEntityException
 from financial_dashboard.services.cashflow.scope import Scope
+from financial_dashboard.services.fx_rates import inr_values
 from financial_dashboard.services.transaction_filters import (
     SORT_COLUMNS,
     SortKey,
@@ -568,6 +569,7 @@ async def transaction_list(
 
     result = await session.execute(stmt)
     transactions = result.scalars().all()
+    fx_inr = await inr_values(session, transactions)
 
     bank_result = await session.execute(select(Transaction.bank).distinct())
     banks = sorted([row[0] for row in bank_result.all()])
@@ -692,6 +694,7 @@ async def transaction_list(
             "total_pages": total_pages,
             "page_size": PAGE_SIZE,
             "transaction_totals": totals,
+            "fx_inr": fx_inr,
             "date_from_display": _date_display(date_from),
             "date_to_display": _date_display(date_to),
             "date_presets": date_presets,
