@@ -51,6 +51,22 @@ def _unpaced_telegram_sends(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _offline_fx_rates(monkeypatch):
+    """Refuse every FX rate request, so no test reaches the network. Each test
+    starts with no failed currency."""
+    import httpx
+
+    from financial_dashboard.services import fx_rates
+
+    monkeypatch.setattr(
+        fx_rates,
+        "transport",
+        httpx.MockTransport(lambda request: httpx.Response(503)),
+    )
+    monkeypatch.setattr(fx_rates, "failed_at", {})
+
+
+@pytest.fixture(autouse=True)
 def _restore_settings_cache():
     """Snapshot/restore the global settings._cache and the user-category slug
     caches around each test so tests that mutate them (e.g. CAS feature tests)

@@ -1099,3 +1099,18 @@ class SpentChallenge(Base):
     expires_at: Mapped[datetime.datetime] = mapped_column(
         DateTime, nullable=False, index=True
     )
+
+
+class FxRate(Base):
+    """The INR value of one unit of a currency on one day.
+
+    The rate is the ECB reference rate from Frankfurter. A day without a
+    published rate keeps the rate of the last published day before it. Only a
+    past day is kept, because the rate of today can still change.
+    """
+
+    __tablename__ = "fx_rates"
+
+    currency: Mapped[str] = mapped_column(String, primary_key=True)
+    day: Mapped[datetime.date] = mapped_column(Date, primary_key=True)
+    inr: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
