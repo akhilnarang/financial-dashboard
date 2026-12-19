@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 
 from financial_dashboard.db import Account, Transaction
@@ -156,6 +157,55 @@ async def test_filtered_transaction_totals_cover_all_pages(client, session):
     assert _summary_total(searched_summary, "credits") == "+₹5.00"
     assert _summary_total(searched_summary, "debits") == "−₹0.00"
     assert "1 result" in searched.text
+
+
+async def test_foreign_rows_show_an_approximate_inr_value(client, session, monkeypatch):
+    from financial_dashboard.services import fx_rates
+
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.params["base"] != "SGD":
+            return httpx.Response(404)
+        return httpx.Response(200, json={"rates": {"2026-11-13": {"INR": 70.5}}})
+
+    monkeypatch.setattr(fx_rates, "transport", httpx.MockTransport(handler))
+    account = Account(bank="synthetic-bank", type="credit_card", label="Card")
+    session.add(account)
+    await session.flush()
+    session.add_all(
+        [
+            Transaction(
+                account_id=account.id,
+                bank=account.bank,
+                email_type="synthetic_alert",
+                direction="debit",
+                amount=amount,
+                currency=currency,
+                transaction_date=day,
+            )
+            for amount, currency, day in (
+                (Decimal("4.00"), "SGD", datetime.date(2026, 11, 13)),
+                # A Sunday has no rate and takes the rate of the Friday.
+                (Decimal("2.00"), "sgd", datetime.date(2026, 11, 15)),
+                (Decimal("3.00"), "EUR", datetime.date(2026, 11, 13)),
+                (Decimal("5.00"), "INR", datetime.date(2026, 11, 13)),
+            )
+        ]
+    )
+    await session.commit()
+
+    for _ in range(2):
+        response = await client.get("/transactions", params={"account_id": account.id})
+        assert response.status_code == 200
+        assert response.text.count("&asymp;") == 2
+        assert "&asymp; ₹282.00" in response.text
+        assert "&asymp; ₹141.00" in response.text
+
+    # The second page load takes the kept rates, and does not ask again for a
+    # currency that just failed.
+    assert sorted(r.url.params["base"] for r in requests) == ["EUR", "SGD"]
 
 
 async def test_overflowing_query_day_redirects_to_month_end(client):

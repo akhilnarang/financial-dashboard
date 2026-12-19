@@ -37,6 +37,7 @@
 | `WebSession` | `web_sessions` | A signed-in browser; stores the SHA-256 of the cookie and a sliding expiry |
 | `EnrollmentCode` | `enrollment_codes` | A one-time code from `scripts.auth enroll` that lets a browser add a passkey |
 | `SpentChallenge` | `spent_challenges` | A WebAuthn challenge that a valid passkey has signed; its unique key refuses a replay. A challenge carries its own kind and expiry under an HMAC, so starting a ceremony writes nothing |
+| `FxRate` | `fx_rates` | The INR value of one unit of a foreign currency on one day, from the ECB reference rates. The transactions page shows an approximate INR value for a foreign-currency row with it |
 
 ### Schema Diagram
 
@@ -395,6 +396,12 @@ erDiagram
         datetime expires_at
     }
 
+    FX_RATES {
+        string currency PK
+        date day PK
+        decimal inr
+    }
+
     TELEGRAM_CONVERSATIONS {
         int id PK
         int chat_id
@@ -562,7 +569,7 @@ Relationship notes:
 - `transactions.account_id` and `transactions.card_id` are the canonical account/card links after the linker runs; `card_mask` and `account_mask` remain as parser-derived denormalized hints.
 - `balance_snapshots.portfolio_key` is a CAS forward-fill key for investment rows, not a foreign key. Parser/linker hints such as `card_mask` and `account_mask` remain denormalized text.
 - `settings` is intentionally standalone and has no foreign-key links.
-- `api_tokens`, `passkeys`, `web_sessions`, `enrollment_codes` and `spent_challenges` are standalone. The app has one user, so no row names a user.
+- `api_tokens`, `passkeys`, `web_sessions`, `enrollment_codes`, `spent_challenges` and `fx_rates` are standalone. The app has one user, so no row names a user.
 - `person_identifiers` is standalone: `person` matches `receivables.person` after lowercasing and collapsing spaces, not by foreign key. `receivable_match_prompts.candidate_ids` lists receivable ids as JSON, not as foreign keys.
 - Several foreign keys are nullable (`fetch_rules.source_id`, `emails.source_id`, `emails.rule_id`, and the upload/transaction linkage columns), so rows can exist before the related record is known.
 
