@@ -616,15 +616,16 @@
 
     function setSelectedAmount(key, paise, currency, approximate) {
         const element = selectedTotalElement(key);
-        const magnitude = (approximate ? "≈ " : "") + formatSelectedMoney(paise, currency);
+        const magnitude = formatSelectedMoney(paise, currency);
+        const mark = approximate ? "≈ " : "";
         if (key === "credits") {
-            element.textContent = "+" + magnitude;
+            element.textContent = mark + "+" + magnitude;
         } else if (key === "debits") {
-            element.textContent = "−" + magnitude;
+            element.textContent = mark + "−" + magnitude;
         } else if (paise < 0) {
-            element.textContent = "−" + magnitude;
+            element.textContent = mark + "−" + magnitude;
         } else {
-            element.textContent = "+" + magnitude;
+            element.textContent = mark + "+" + magnitude;
         }
         if (key === "net") {
             element.classList.toggle("amt-debit", paise < 0);
@@ -643,11 +644,10 @@
             const direction = checkbox.dataset.direction;
             if (direction !== "credit" && direction !== "debit") continue;
             const currency = (checkbox.dataset.currency || "").trim().toUpperCase() || "INR";
-            const sum = sums.get(currency) || { credits: 0, debits: 0, rows: 0 };
+            const sum = sums.get(currency) || { credits: 0, debits: 0 };
             const paise = Math.round(Number(checkbox.dataset.amount) * 100);
             if (direction === "credit") sum.credits += paise;
             else sum.debits += paise;
-            sum.rows += 1;
             sums.set(currency, sum);
         }
         const currency = sums.size === 1 ? sums.keys().next().value : "INR";

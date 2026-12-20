@@ -160,15 +160,19 @@ async def test_filtered_transaction_totals_cover_all_pages(client, session):
 
 
 async def test_foreign_rows_show_an_approximate_inr_value(client, session, monkeypatch):
+    from financial_dashboard.core.dates import IST
     from financial_dashboard.services import fx_rates
 
     requests = []
+    today = datetime.datetime.now(IST).date()
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.params["base"] != "SGD":
             return httpx.Response(404)
-        return httpx.Response(200, json={"rates": {"2026-11-13": {"INR": 70.5}}})
+        rates = {"2026-11-13": {"INR": 70.5}, yesterday: {"INR": 70.5}}
+        return httpx.Response(200, json={"rates": rates})
 
     monkeypatch.setattr(fx_rates, "transport", httpx.MockTransport(handler))
     account = Account(bank="synthetic-bank", type="credit_card", label="Card")
@@ -191,6 +195,8 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
                 ("credit", Decimal("2.00"), "sgd", datetime.date(2026, 11, 15)),
                 ("debit", Decimal("3.00"), "EUR", datetime.date(2026, 11, 13)),
                 ("debit", Decimal("5.00"), "INR", datetime.date(2026, 11, 13)),
+                # Today's rate can still change, so only memory keeps it.
+                ("debit", Decimal("1.00"), "SGD", today),
             )
         ]
     )
@@ -199,16 +205,16 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
     for _ in range(2):
         response = await client.get("/transactions", params={"account_id": account.id})
         assert response.status_code == 200
-        assert response.text.count("&asymp; ₹") == 2
+        assert response.text.count("&asymp; ₹") == 3
         assert "&asymp; ₹282.00" in response.text
         assert "&asymp; ₹141.00" in response.text
 
     # The totals add the rows that have a rate, and count the row without one.
     summary = _totals_card(response.text)
     assert _summary_total(summary, "credits") == "≈+₹141.00"
-    assert _summary_total(summary, "debits") == "≈−₹287.00"
-    assert _summary_total(summary, "net") == "≈−₹146.00"
-    assert "Approximate. 2 foreign-currency rows" in summary
+    assert _summary_total(summary, "debits") == "≈−₹357.50"
+    assert _summary_total(summary, "net") == "≈−₹216.50"
+    assert "Approximate. 3 foreign-currency rows" in summary
     assert "1 foreign-currency row not counted." in summary
 
     # The second page load takes the kept rates, and does not ask again for a
