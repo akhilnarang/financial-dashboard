@@ -180,17 +180,17 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
                 account_id=account.id,
                 bank=account.bank,
                 email_type="synthetic_alert",
-                direction="debit",
+                direction=direction,
                 amount=amount,
                 currency=currency,
                 transaction_date=day,
             )
-            for amount, currency, day in (
-                (Decimal("4.00"), "SGD", datetime.date(2026, 11, 13)),
+            for direction, amount, currency, day in (
+                ("debit", Decimal("4.00"), "SGD", datetime.date(2026, 11, 13)),
                 # A Sunday has no rate and takes the rate of the Friday.
-                (Decimal("2.00"), "sgd", datetime.date(2026, 11, 15)),
-                (Decimal("3.00"), "EUR", datetime.date(2026, 11, 13)),
-                (Decimal("5.00"), "INR", datetime.date(2026, 11, 13)),
+                ("credit", Decimal("2.00"), "sgd", datetime.date(2026, 11, 15)),
+                ("debit", Decimal("3.00"), "EUR", datetime.date(2026, 11, 13)),
+                ("debit", Decimal("5.00"), "INR", datetime.date(2026, 11, 13)),
             )
         ]
     )
@@ -205,7 +205,9 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
 
     # The totals add the rows that have a rate, and count the row without one.
     summary = _totals_card(response.text)
-    assert _summary_total(summary, "debits") == "≈−₹428.00"
+    assert _summary_total(summary, "credits") == "≈+₹141.00"
+    assert _summary_total(summary, "debits") == "≈−₹287.00"
+    assert _summary_total(summary, "net") == "≈−₹146.00"
     assert "Approximate. 2 foreign-currency rows" in summary
     assert "1 foreign-currency row not counted." in summary
 

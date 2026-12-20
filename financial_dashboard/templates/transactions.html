@@ -279,16 +279,16 @@
 
 <section aria-label="Filtered transaction totals" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; margin-bottom: 1rem;">
     {% set summary = transaction_totals %}
-    {% set approx = "&asymp; "|safe if summary.approx_count else "" %}
+    {% set about = "&asymp; "|safe %}
     <article class="card" style="margin: 0; padding: 0.85rem 1rem;">
         <div class="text-sm text-muted" style="margin-bottom: 0.45rem;">Filtered totals</div>
         <dl style="display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.75rem; margin: 0;">
             <dt>Credits</dt>
-            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">{{ approx }}+{{ summary.credits|money_exact(summary.currency) }}</dd>
+            <dd class="amt amt-credit" data-total="credits" style="margin: 0; text-align: right;">{% if summary.approx_credits %}{{ about }}{% endif %}+{{ summary.credits|money_exact(summary.currency) }}</dd>
             <dt>Debits</dt>
-            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">{{ approx }}&minus;{{ summary.debits|money_exact(summary.currency) }}</dd>
+            <dd class="amt amt-debit" data-total="debits" style="margin: 0; text-align: right;">{% if summary.approx_debits %}{{ about }}{% endif %}&minus;{{ summary.debits|money_exact(summary.currency) }}</dd>
             <dt>Net</dt>
-            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{{ approx }}{% if summary.net < 0 %}&minus;{% else %}+{% endif %}{{ summary.net|abs|money_exact(summary.currency) }}</dd>
+            <dd class="amt {% if summary.net < 0 %}amt-debit{% else %}amt-credit{% endif %}" data-total="net" style="margin: 0; text-align: right;">{% if summary.approx_count %}{{ about }}{% endif %}{% if summary.net < 0 %}&minus;{% else %}+{% endif %}{{ summary.net|abs|money_exact(summary.currency) }}</dd>
         </dl>
         {% if summary.approx_count %}
         <p class="text-sm text-muted" data-total="approx" style="margin: 0.45rem 0 0;" title="ECB reference rate of the day, without the card fee.">Approximate. {{ summary.approx_count }} foreign-currency {{ "row" if summary.approx_count == 1 else "rows" }} at the rupee rate of the day.</p>
@@ -310,6 +310,7 @@
             <dt>Net</dt>
             <dd class="amt amt-credit" data-selected-total="net" style="margin: 0; text-align: right;">+₹0.00</dd>
         </dl>
+        <p class="text-sm text-muted" data-selected-total="approx" title="ECB reference rate of the day, without the card fee." style="margin: 0.45rem 0 0; display: none;"></p>
         <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
         <div class="selected-bulk-tags">
             <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="65" autocomplete="off">
@@ -344,7 +345,7 @@
                 {% for txn in transactions %}
                 <tr onclick="openDetailModal('/transactions/{{ txn.id }}/detail')" style="cursor: pointer;">
                     <td class="col-select" onclick="event.stopPropagation();">
-                        <input type="checkbox" class="txn-select" aria-label="Select transaction {{ txn.id }}" data-txn-id="{{ txn.id }}" data-direction="{{ txn.direction }}" data-amount="{{ txn.amount }}" data-currency="{{ txn.currency or 'INR' }}" data-voided="{{ '1' if txn.voided else '0' }}">
+                        <input type="checkbox" class="txn-select" aria-label="Select transaction {{ txn.id }}" data-txn-id="{{ txn.id }}" data-direction="{{ txn.direction }}" data-amount="{{ txn.amount }}" data-currency="{{ txn.currency or 'INR' }}"{% if txn.id in fx_inr %} data-inr="{{ fx_inr[txn.id] }}"{% endif %} data-voided="{{ '1' if txn.voided else '0' }}">
                     </td>
                     <td class="text-sm">{{ txn.transaction_date.strftime("%d %b %Y") if txn.transaction_date else "&mdash;"|safe }}</td>
                     <td><span class="badge">{{ txn.bank }}</span></td>
@@ -613,9 +614,9 @@
         return currency + " " + otherFormatter.format(amount);
     }
 
-    function setSelectedAmount(key, paise, currency) {
+    function setSelectedAmount(key, paise, currency, approximate) {
         const element = selectedTotalElement(key);
-        const magnitude = formatSelectedMoney(paise, currency);
+        const magnitude = (approximate ? "≈ " : "") + formatSelectedMoney(paise, currency);
         if (key === "credits") {
             element.textContent = "+" + magnitude;
         } else if (key === "debits") {
@@ -650,17 +651,41 @@
             sums.set(currency, sum);
         }
         const currency = sums.size === 1 ? sums.keys().next().value : "INR";
-        const { credits, debits } = sums.get(currency) || { credits: 0, debits: 0 };
+        let { credits, debits } = sums.get(currency) || { credits: 0, debits: 0 };
         let foreignCount = 0;
-        for (const [code, sum] of sums) {
-            if (code !== currency) foreignCount += sum.rows;
+        let approxCredits = 0;
+        let approxDebits = 0;
+        if (sums.size > 1) {
+            for (const checkbox of txnCheckboxes) {
+                if (!checkbox.checked || checkbox.dataset.voided === "1") continue;
+                const direction = checkbox.dataset.direction;
+                if (direction !== "credit" && direction !== "debit") continue;
+                const code = (checkbox.dataset.currency || "").trim().toUpperCase() || "INR";
+                if (code === currency) continue;
+                if (checkbox.dataset.inr === undefined) {
+                    foreignCount += 1;
+                    continue;
+                }
+                const paise = Math.round(Number(checkbox.dataset.inr) * 100);
+                if (direction === "credit") {
+                    credits += paise;
+                    approxCredits += 1;
+                } else {
+                    debits += paise;
+                    approxDebits += 1;
+                }
+            }
         }
+        const approxCount = approxCredits + approxDebits;
         if (selectedTotalsCard) {
             selectedTotalsCard.hidden = selectedCount === 0;
             selectedTotalElement("count").textContent = String(selectedCount);
-            setSelectedAmount("credits", credits, currency);
-            setSelectedAmount("debits", debits, currency);
-            setSelectedAmount("net", credits - debits, currency);
+            setSelectedAmount("credits", credits, currency, approxCredits > 0);
+            setSelectedAmount("debits", debits, currency, approxDebits > 0);
+            setSelectedAmount("net", credits - debits, currency, approxCount > 0);
+            const approxNote = selectedTotalElement("approx");
+            approxNote.style.display = approxCount ? "" : "none";
+            approxNote.textContent = `Approximate. ${approxCount} foreign-currency ${approxCount === 1 ? "row" : "rows"} at the rupee rate of the day.`;
             const foreignNote = selectedTotalElement("foreign");
             foreignNote.style.display = foreignCount ? "" : "none";
             foreignNote.textContent = `${foreignCount} foreign-currency ${foreignCount === 1 ? "row" : "rows"} not counted.`;

@@ -59,8 +59,9 @@ class TransactionTotals(NamedTuple):
         foreign_count: The live rows not in the sum currency, which the sums
             leave out.
         currency: The currency of the sums.
-        approx_count: The foreign-currency rows that the sums add at their
-            approximate rupee value.
+        approx_credits: The foreign-currency credits that the sums add at
+            their approximate rupee value.
+        approx_debits: The same for the debits.
     """
 
     count: int
@@ -69,7 +70,17 @@ class TransactionTotals(NamedTuple):
     net: Decimal
     foreign_count: int
     currency: str = "INR"
-    approx_count: int = 0
+    approx_credits: int = 0
+    approx_debits: int = 0
+
+    @property
+    def approx_count(self) -> int:
+        """Count the foreign-currency rows that the sums add approximately.
+
+        Returns:
+            The approximate credits plus the approximate debits.
+        """
+        return self.approx_credits + self.approx_debits
 
 
 class TransactionFilters(BaseModel):
@@ -371,7 +382,7 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
     code = next(iter(sums)) if len(sums) == 1 else "INR"
     credits, debits, _ = sums.get(code, (Decimal(0), Decimal(0), 0))
     foreign_count = sum(rows for other, (_, _, rows) in sums.items() if other != code)
-    approx_count = 0
+    approx_credits = approx_debits = 0
     if foreign_count:
         foreign = (
             await session.scalars(
@@ -382,21 +393,24 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
                 )
             )
         ).all()
+        foreign_count = len(foreign)
         values = await inr_values(session, foreign)
         for txn in foreign:
             if (value := values.get(txn.id)) is None:
                 continue
             if txn.direction == "credit":
                 credits += value
+                approx_credits += 1
             else:
                 debits += value
-            approx_count += 1
+                approx_debits += 1
     return TransactionTotals(
         count=count,
         credits=credits,
         debits=debits,
         net=credits - debits,
-        foreign_count=foreign_count - approx_count,
+        foreign_count=foreign_count - approx_credits - approx_debits,
         currency=code,
-        approx_count=approx_count,
+        approx_credits=approx_credits,
+        approx_debits=approx_debits,
     )
