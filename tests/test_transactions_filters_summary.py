@@ -199,9 +199,15 @@ async def test_foreign_rows_show_an_approximate_inr_value(client, session, monke
     for _ in range(2):
         response = await client.get("/transactions", params={"account_id": account.id})
         assert response.status_code == 200
-        assert response.text.count("&asymp;") == 2
+        assert response.text.count("&asymp; ₹") == 2
         assert "&asymp; ₹282.00" in response.text
         assert "&asymp; ₹141.00" in response.text
+
+    # The totals add the rows that have a rate, and count the row without one.
+    summary = _totals_card(response.text)
+    assert _summary_total(summary, "debits") == "≈−₹428.00"
+    assert "Approximate. 2 foreign-currency rows" in summary
+    assert "1 foreign-currency row not counted." in summary
 
     # The second page load takes the kept rates, and does not ask again for a
     # currency that just failed.

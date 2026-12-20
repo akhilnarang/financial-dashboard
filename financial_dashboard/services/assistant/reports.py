@@ -319,6 +319,8 @@ async def _transactions(
         f"{count} row{'' if count == 1 else 's'} · Debits: {_money(totals.debits, totals.currency)}"
         f" · Credits: {_money(totals.credits, totals.currency)}"
     )
+    if totals.approx_count:
+        summary += f" · approximate: {totals.approx_count} not in rupees at the rate of the day"
     if totals.foreign_count:
         summary += f" · {totals.foreign_count} not in rupees, left out of the sums"
     head = [f"<b>{html.escape(heading)}</b>", summary]
