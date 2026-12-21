@@ -66,7 +66,6 @@ from financial_dashboard.services.statements.cc import (
     _parse_pdf_bytes_sync,
     enrich_matched_transactions,
     extract_pdf_from_email,
-    find_cycle_upload,
     group_recon_by_person,
     import_missing_cc_txns,
     load_account_card_masks,
@@ -91,10 +90,9 @@ from financial_dashboard.services.statements.shared import (
     retry_cc_statement_upload,
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
+from financial_dashboard.services.statements.cc_upload import upload_cc_statement
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 from financial_dashboard.core.uploads import (
-    safe_upload_filename,
-    save_statement_pdf,
     unlink_statement_pdf,
 )
 from financial_dashboard.web.transaction_display import (
@@ -307,91 +305,12 @@ async def statement_upload(
     if not account or account.type != "credit_card":
         return RedirectResponse(url="/statements", status_code=303)
 
-    # Save PDF to disk
-    safe_name = safe_upload_filename(file.filename)
-    content = await file.read()
-    file_path = save_statement_pdf(content, safe_name)
-
-    # Parse the PDF
-    try:
-        parsed = await asyncio.to_thread(
-            parse_statement, file_path, password or None, account.bank
-        )
-    except Exception as e:
-        error_msg = str(e)
-        is_encrypted = "encrypt" in error_msg.lower() or "password" in error_msg.lower()
-        upload = StatementUpload(
-            account_id=account_id,
-            bank=account.bank,
-            filename=safe_name,
-            file_path=str(file_path),
-            status="password_required" if is_encrypted else "parse_error",
-            error=error_msg,
-        )
-        session.add(upload)
-        await emit_cc_snapshot(session, upload)
-        await session.commit()
-        upload_id = upload.id
-        return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
-
-    # Reconcile against DB transactions for this account
-    db_txns = (
-        (
-            await session.execute(
-                select(Transaction).where(Transaction.account_id == account_id)
-            )
-        )
-        .scalars()
-        .all()
+    result = await upload_cc_statement(
+        session, account, file.filename, await file.read(), password or None
     )
-
-    db_txns = list(db_txns)
-    recon = reconcile_statement(
-        parsed,
-        db_txns,
-        account_id,
-        await load_account_card_masks(session, account_id),
-    )
-
-    # Enrich matched DB transactions with statement narrations
-    await enrich_matched_transactions(recon)
-
-    replaced_path = None
-    if (
-        upload := await find_cycle_upload(session, account_id, parsed.due_date)
-    ) is None:
-        upload = StatementUpload(account_id=account_id, filename="", file_path="")
-        session.add(upload)
-    else:
-        replaced_path = upload.file_path
-    upload.bank = parsed.bank
-    upload.filename = safe_name
-    upload.file_path = str(file_path)
-    upload.source_kind = "pdf"
-    upload.status = "parsed"
-    upload.card_number = parsed.card_number
-    upload.statement_name = parsed.name
-    apply_statement_facts(upload, parsed.due_date, parsed.statement_total_amount_due)
-    upload.parsed_txn_count = len(recon["matched"]) + len(recon["missing"])
-    upload.matched_count = len(recon["matched"])
-    await session.flush()
-
-    await import_missing_cc_txns(session, upload, parsed, account, recon)
-
-    upload.reconciliation_data = reconciliation_to_json(recon)
-    await refresh_upload_counts(session, upload)
-    _dupes, _errs, skip_error = import_skip_summary(recon)
-    upload.error = skip_error
-    await emit_cc_snapshot(session, upload)
-    await session.commit()
-    upload_id = upload.id
-    unlink_statement_pdf(replaced_path)
-
-    await ask_about_held_rows(upload_id)
-
-    await track_or_resync_payment(upload_id)
-
-    return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
+    if result.upload is None:
+        return RedirectResponse(url="/statements", status_code=303)
+    return RedirectResponse(url=f"/statements/{result.upload.id}", status_code=303)
 
 
 @router.get("/statements/{upload_id}", response_class=HTMLResponse)

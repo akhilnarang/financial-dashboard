@@ -37,6 +37,7 @@ from financial_dashboard.services.statement_reads import (
     list_cc_statements,
 )
 from financial_dashboard.services.statements.bank import upload_bank_statement
+from financial_dashboard.services.statements.cc_upload import upload_cc_statement
 from financial_dashboard.services.statements.held_row_review import (
     HeldRowChoice,
     StatementKind,
@@ -50,6 +51,64 @@ from financial_dashboard.services.statements.shared import (
 )
 
 router = APIRouter()
+
+
+@router.post("/statements/cc/upload")
+async def cc_statement_upload(
+    session: AsyncSessionDep,
+    response: Response,
+    account_id: Annotated[DatabaseId, Form()],
+    file: Annotated[UploadFile, File()],
+    password: Annotated[str, Form(max_length=128)] = "",
+    dry_run_form: Annotated[Literal["true", "false"], Form(alias="dry_run")] = "true",
+) -> statement_schemas.CcStatementUploadResponse:
+    """Parse and reconcile one credit card statement PDF against the account's rows.
+
+    ``dry_run`` defaults to true. A dry run writes nothing. A real run saves the
+    PDF, records the statement, enriches matched rows, imports missing rows and
+    starts payment tracking. A statement for a stored billing cycle replaces it.
+
+    Args:
+        session: The database session of the request.
+        response: The outgoing response. The route sets its cache headers.
+        account_id: The ID of the credit card account that the statement belongs to.
+        file: The statement PDF.
+        password: The password of the PDF. Leave it empty for an unprotected file.
+        dry_run_form: The ``dry_run`` form field. Only the text ``false`` starts a real
+            run.
+
+    Returns:
+        The parsed statement figures and the reconciliation lists. The route answers 404
+        for an unknown credit card account and 422 when the PDF cannot be parsed. A
+        real run of a PDF that does not parse records it and answers with its status.
+    """
+    dry_run = dry_run_form == "true"
+    response.headers["Cache-Control"] = "no-store"
+    account = await session.get(Account, account_id)
+    if account is None or account.type != "credit_card":
+        raise NotFoundException(detail="Credit card account not found")
+    content = await read_bounded_pdf(file)
+
+    result = await upload_cc_statement(
+        session, account, file.filename, content, password or None, dry_run=dry_run
+    )
+    if result.error is not None and result.upload is None:
+        raise UnprocessableEntityException(detail=f"Parse failed: {result.error}")
+
+    parsed, upload = result.parsed, result.upload
+    return statement_schemas.CcStatementUploadResponse(
+        **reconciliation_lists(result.recon or {}).model_dump(),
+        dry_run=dry_run,
+        account_id=account.id,
+        upload_id=upload.id if upload else None,
+        status=upload.status if upload else "preview",
+        error=upload.error if upload else None,
+        bank=parsed.bank if parsed else None,
+        card_number=parsed.card_number if parsed else None,
+        due_date=parsed.due_date if parsed else None,
+        total_amount_due=parsed.statement_total_amount_due if parsed else None,
+        imported_count=(upload.imported_count or 0) if upload else 0,
+    )
 
 
 @router.post("/statements/bank/upload")

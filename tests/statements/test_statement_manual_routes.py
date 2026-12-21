@@ -78,6 +78,20 @@ async def test_manual_cc_upload_imports_missing(maker, monkeypatch, statements_d
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
+        # The API dry run reports the missing row and stores nothing.
+        preview = await client.post(
+            "/api/statements/cc/upload",
+            data={"account_id": acc_id},
+            files={"file": _file_bytes()},
+        )
+        assert preview.status_code == 200
+        assert (preview.json()["missing_count"], preview.json()["upload_id"]) == (
+            1,
+            None,
+        )
+        async with maker() as session:
+            assert (await session.execute(select(StatementUpload))).first() is None
+        choices.clear()
         resp = await client.post(
             "/statements/upload",
             data={"account_id": acc_id, "password": ""},
