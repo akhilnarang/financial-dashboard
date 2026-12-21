@@ -227,6 +227,7 @@ async def cc_statement_payments(
 async def cc_statement_payment(
     statement_id: Annotated[DatabaseId, Path()],
     payload: statement_schemas.CcStatementPaymentUpdate,
+    response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.CcStatementPaymentsResponse:
     """Mark a CC statement paid or unpaid by hand.
@@ -237,12 +238,14 @@ async def cc_statement_payment(
     Args:
         statement_id: The ID of the statement.
         payload: The action.
+        response: The outgoing response. The route sets its cache headers.
         session: The database session of the request.
 
     Returns:
         The new payment state. The route answers 404 when the statement does not
         exist and 409 when a newer statement replaced it.
     """
+    response.headers["Cache-Control"] = "no-store"
     match await set_statement_payment_status(session, statement_id, payload.action):
         case "not_found":
             raise NotFoundException(detail="CC statement not found")
@@ -258,6 +261,7 @@ async def cc_statement_payment(
 async def cc_statement_settle_sms(
     statement_id: Annotated[DatabaseId, Path()],
     sms_id: Annotated[DatabaseId, Path()],
+    response: Response,
     session: AsyncSessionDep,
 ) -> statement_schemas.CcStatementSettleResponse:
     """Make a pending provisional payment SMS a credit of the statement.
@@ -269,6 +273,7 @@ async def cc_statement_settle_sms(
     Args:
         statement_id: The ID of the statement.
         sms_id: The ID of the provisional payment SMS.
+        response: The outgoing response. The route sets its cache headers.
         session: The database session of the request.
 
     Returns:
@@ -277,6 +282,7 @@ async def cc_statement_settle_sms(
         of the same amount waits for a Telegram answer, and 422 when the SMS is not
         a pending payment of the statement or does not parse.
     """
+    response.headers["Cache-Control"] = "no-store"
     result = await settle_provisional_payment(session, statement_id, sms_id)
     match result.status:
         case "settled" | "already_settled":

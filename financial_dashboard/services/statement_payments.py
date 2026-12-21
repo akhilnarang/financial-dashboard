@@ -56,6 +56,7 @@ from financial_dashboard.services.categorization.rules import (
     has_marker,
 )
 from financial_dashboard.services.statements.cc import parse_cc_amount
+from financial_dashboard.services.statements.held_rows import lock_statement_upload
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +589,8 @@ async def settle_provisional_payment(
     upload = await session.get(StatementUpload, upload_id)
     if upload is None:
         return SettleResult("statement_not_found", error="Statement not found.")
+    if not upload.is_active:
+        return SettleResult("replaced", error="A newer statement replaced this one.")
     sms = await session.get(SmsMessage, sms_id)
     if sms is None:
         return SettleResult("sms_not_found", error="Payment SMS not found.")
@@ -597,7 +600,8 @@ async def settle_provisional_payment(
     # Close the read transaction of the get() calls before the write one.
     await session.rollback()
     async with session.begin():
-        upload = await session.get(StatementUpload, upload_id)
+        # Two settles of one SMS must not both reach the create path.
+        upload = await lock_statement_upload(session, StatementUpload, upload_id)
         if upload is None:
             return SettleResult("statement_not_found", error="Statement not found.")
         if not upload.is_active:
@@ -635,10 +639,14 @@ async def settle_provisional_payment(
             )
         except Exception as exc:
             logger.warning("Settle duplicate prompt failed: %s", exc)
-    if outcome.transaction_id is None:
+    if outcome.pending_duplicate_disambiguation is not None:
         return SettleResult(
             "deferred",
-            error="A credit of the same amount exists. Answer the Telegram prompt.",
+            error="A credit of the same amount exists. Answer the duplicate prompt.",
+        )
+    if outcome.transaction_id is None:
+        return SettleResult(
+            "not_settleable", error="The payment SMS did not create a credit."
         )
     return SettleResult("settled", outcome.transaction_id)
 
@@ -654,11 +662,16 @@ async def _linked_result(
         upload: The credit card statement.
 
     Returns:
-        ``already_settled`` when the transaction is a credit of the statement
-        account. ``not_settleable`` for any other SMS.
+        ``already_settled`` when the transaction is a live credit of the
+        statement account. ``not_settleable`` for any other SMS.
     """
     txn = await session.get(Transaction, transaction_id)
-    if txn is None or txn.direction != "credit" or txn.account_id != upload.account_id:
+    if (
+        txn is None
+        or txn.voided
+        or txn.direction != "credit"
+        or txn.account_id != upload.account_id
+    ):
         return SettleResult(
             "not_settleable", error="That SMS is not a settleable pending payment."
         )

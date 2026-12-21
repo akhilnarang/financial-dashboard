@@ -51,6 +51,7 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         due_date="25/08/2099",
         total_amount_due="1,000.00",
         payment_status=PaymentStatus.UNPAID,
+        created_at=datetime.datetime(2099, 8, 1, 6, 0, tzinfo=datetime.UTC),
     )
     session.add(bill)
     await session.flush()
@@ -62,7 +63,7 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
             direction="credit",
             amount=400,
             counterparty="PAT HOLDER",
-            transaction_date=datetime.date.today(),
+            transaction_date=datetime.date(2099, 8, 5),
         )
     )
     await session.flush()

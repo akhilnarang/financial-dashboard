@@ -572,18 +572,23 @@ async def _card_tool(
         case SettleCardPayment(statement_id=statement_id, sms_id=sms_id):
             result = await settle_provisional_payment(session, statement_id, sms_id)
             if result.error:
-                return _tool_error(result.error)
+                return _tool_error(_redact(result.error, tokens))
     payments = await statement_payments(session, statement_id)
     if payments is None:
         return _tool_error("No card bill has that statement_id.")
+    # Other tools show no card number. The last four digits tell cards apart.
     shown = payments.model_copy(
         update={
+            "pending": [
+                row.model_copy(update={"card_mask": row.card_mask[-4:]})
+                for row in payments.pending
+            ],
             "settled": [
                 row.model_copy(
                     update={"counterparty": _redact(row.counterparty, tokens)}
                 )
                 for row in payments.settled
-            ]
+            ],
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
