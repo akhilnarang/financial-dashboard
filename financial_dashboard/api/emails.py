@@ -30,7 +30,10 @@ from financial_dashboard.services.email_reads import (
     list_emails,
 )
 from financial_dashboard.services.parse_previews import preview_email_parse
-from financial_dashboard.web.emails import reparse_email as reparse_email_service
+from financial_dashboard.web.emails import (
+    reparse_all_failed as reparse_all_failed_service,
+    reparse_email as reparse_email_service,
+)
 
 router = APIRouter()
 
@@ -186,6 +189,23 @@ async def email_parse_preview(
         raise ApiException(status_code=exc.status_code, detail=str(exc)) from exc
 
     raise NotFoundException(detail="Email not found")
+
+
+@router.post("/emails/reparse-all-failed")
+async def emails_reparse_all_failed(
+    response: Response, session: AsyncSessionDep
+) -> email_schemas.ReparseAllFailedResponse:
+    """Reparse every failed email, as the web button does.
+
+    Args:
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The counts of emails that parsed, that were skipped and that still fail.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return await reparse_all_failed_service(session)
 
 
 @router.post("/emails/{email_id}/reparse")

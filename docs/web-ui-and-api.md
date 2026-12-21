@@ -18,6 +18,9 @@
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/poll/status` | Returns current poll state, progress, last stats, last error |
+| `POST` | `/api/poll` | Start an email poll now, like the poll button. Returns `{"started": bool}`; `false` when a poll already runs |
+| `POST` | `/api/emails/reparse-all-failed`, `/api/sms/reparse-all-failed` | Reparse every failed email, or every pending or failed SMS, like the bulk buttons. Returns the counts |
+| `POST` | `/api/statements/reprocess-failed` | Read each failed email that has a PDF again as a CC or bank statement. Returns `{"processed": n}` |
 | `POST` | `/api/transactions/{id}/note` | Update the freeform note on a transaction (JSON body: `{"note": "..."}`) |
 | `POST` | `/api/transactions/{id}/tags` | Replace the tags on a transaction (JSON body: `{"tags": ["2026-trip"]}`). A tag holds lowercase letters, digits, `.`, `_` and `-`; a leading `#` and capitals are normalized |
 | `POST` | `/api/transactions/tags/bulk-add`, `/api/transactions/tags/bulk-remove` | Add or remove one tag on many transactions (`{"ids": [...], "tag": "..."}`); `GET /api/transactions?tag=` lists the rows that carry a tag |
@@ -37,6 +40,6 @@
 | `POST` | `/api/statements/cc/{id}/payment` | Mark a CC statement paid or unpaid by hand (`{"action": "mark_paid"}` or `"mark_unpaid"`). 409 when a newer statement replaced it |
 | `POST` | `/api/statements/cc/{id}/settle-sms/{sms_id}` | Record a pending provisional payment SMS as a credit of the statement, when the bank never sends the settlement message. A repeated call adds no second credit. 409 when a credit of the same amount waits for a Telegram answer |
 | `POST` | `/api/statements/cc/upload`, `/api/statements/bank/upload` | Upload a statement PDF as a multipart form (`account_id`, `file`, optional `password`, `dry_run`). `dry_run` defaults to `true`: parse and reconcile only. `dry_run=false` stores the statement and imports its missing rows, like the upload form. 404 for an unknown account of that type, 422 when a dry run does not parse |
-| `POST` | `/api/mcp` | MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`), reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`), and card bill tools (`list_card_payments`; the writes `set_card_bill_status` and `settle_card_payment`) |
+| `POST` | `/api/mcp` | MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`), reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`), card bill tools (`list_card_payments`; the writes `set_card_bill_status` and `settle_card_payment`), and the ops writes `start_email_poll` and `reparse_failed` (`source` = `emails`, `sms` or `statements`) |
 
 All other routes are HTML (Jinja2 templates). Form submissions use POST + redirect (PRG pattern).

@@ -59,7 +59,11 @@ async def mcp(request: Request, session: AsyncSessionDep) -> Response:
     except ValueError:
         reply = error_response(None, PARSE_ERROR, "the body is not JSON")
         return JSONResponse(_reply_body(reply), 400)
-    reply = await handle_message(session, message)
+    reply = await handle_message(
+        session,
+        message,
+        fetch_service=getattr(request.app.state, "fetch_service", None),
+    )
     if reply is None:
         return Response(status_code=202)
     # A message that is not valid JSON-RPC is refused at the HTTP level too.

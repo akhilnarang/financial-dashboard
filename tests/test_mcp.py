@@ -85,10 +85,15 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 12
+    assert len(tools) == 14
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
-    } == {"set_card_bill_status", "settle_card_payment"}
+    } == {
+        "set_card_bill_status",
+        "settle_card_payment",
+        "start_email_poll",
+        "reparse_failed",
+    }
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]
@@ -174,6 +179,19 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+    # The test app runs no fetch service, so no poll starts.
+    poll = (
+        await rpc(client, "tools/call", {"name": "start_email_poll", "arguments": {}})
+    )["result"]
+    assert json.loads(poll["content"][0]["text"]) == {"started": False}
+    reparsed = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "reparse_failed", "arguments": {"source": "sms"}},
+        )
+    )["result"]
+    assert json.loads(reparsed["content"][0]["text"])["processed"] == 0
     assert (await rpc(client, "resources/list"))["error"]["code"] == -32601
     # A request id is never null, and a body must be one JSON-RPC object.
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):
