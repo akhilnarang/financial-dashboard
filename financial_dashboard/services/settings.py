@@ -621,7 +621,7 @@ def _parse_json_value(defn: SettingDef, raw: JsonValue) -> ParsedValue:
             return ParsedValue(json.dumps(raw), None)
         case "int", int() if not isinstance(raw, bool):
             return ParsedValue(str(raw), None)
-        case _, str():
+        case "str" | "int", str():
             return _parse_text(defn, raw.strip())
     return ParsedValue(None, f"{defn.label}: must be a {_JSON_TYPES[defn.data_type]}")
 

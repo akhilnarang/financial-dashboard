@@ -89,10 +89,16 @@ async def test_api_settings_patch_changes_only_the_sent_keys(
     assert refused.headers["cache-control"] == "no-store"
     assert "sk-new" not in refused.text
     # A number is not text, and a list holds only numbers.
-    for bad in ({"openai.model": 0}, {"telegram.reminder_days_before": ["3", "1"]}):
-        assert (
-            await client.patch("/api/settings", json={"values": bad})
-        ).status_code == 422
+    for bad in (
+        {"values": {"openai.model": 0}},
+        {"values": {"telegram.reminder_days_before": ["3", "1"]}},
+        {"values": {"telegram.reminder_days_before": ""}},
+        {"values": ["sk-new"]},
+    ):
+        refused = await client.patch("/api/settings", json=bad)
+        assert refused.status_code == 422
+        assert refused.headers["cache-control"] == "no-store"
+        assert "sk-new" not in refused.text
     assert "openai.api_key" not in settings_mod._cache
 
     saved = await client.patch(

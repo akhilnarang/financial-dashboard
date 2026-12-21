@@ -1,6 +1,12 @@
 """JSON endpoints for the dashboard settings."""
 
-from fastapi import APIRouter, Response
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from financial_dashboard.core.routing import SecretBodyRoute
 from financial_dashboard.exceptions import UnprocessableEntityException
@@ -16,8 +22,41 @@ from financial_dashboard.services.settings import (
     parse_patch_updates,
 )
 
+
+class _NoStoreSecretBodyRoute(SecretBodyRoute):
+    """A secret-body route whose 422 also tells clients not to store it."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Wrap the handler so a validation error answers with ``no-store``.
+
+        Returns:
+            The wrapped handler.
+        """
+        handler = super().get_route_handler()
+
+        async def no_store(request: Request) -> Response:
+            """Run the route. Answer a validation error with ``no-store``.
+
+            Args:
+                request: The incoming request.
+
+            Returns:
+                The response of the route, or the 422 without the sent values.
+            """
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": jsonable_encoder(exc.errors())},
+                    headers={"Cache-Control": "no-store"},
+                )
+
+        return no_store
+
+
 # A settings PATCH can hold an API key or a bot token.
-router = APIRouter(route_class=SecretBodyRoute)
+router = APIRouter(route_class=_NoStoreSecretBodyRoute)
 
 
 @router.get("/settings")
