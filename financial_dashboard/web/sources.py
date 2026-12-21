@@ -4,15 +4,14 @@ import logging
 
 from fastapi import APIRouter, Depends, Form, Request as FastAPIRequest
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.core.crypto import encrypt_credentials
 from financial_dashboard.core.deps import get_session
+from financial_dashboard.services import fetch_config
 from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     EmailSource,
-    FetchRule,
 )
 
 logging.basicConfig(
@@ -79,28 +78,16 @@ async def create_source(
     Returns:
         A redirect to the sources page.
     """
-    # Build creds dict based on provider
-    if provider == "gmail":
-        creds = {
-            "user": account_identifier.strip(),
-            "app_password": credential_value.strip(),
-        }
-    elif provider == "fastmail":
-        creds = {"token": credential_value.strip()}
-    else:
-        return RedirectResponse(url="/sources", status_code=303)
-
-    encrypted = encrypt_credentials(creds)
-
-    source = EmailSource(
-        provider=provider.strip(),
-        label=label.strip(),
-        account_identifier=account_identifier.strip() or None,
-        credentials=encrypted,
-    )
-    session.add(source)
-    await session.commit()
-
+    if provider in fetch_config.PROVIDERS:
+        await fetch_config.create_source(
+            session,
+            {
+                "provider": provider,
+                "label": label,
+                "account_identifier": account_identifier,
+                "credential_value": credential_value,
+            },
+        )
     return RedirectResponse(url="/sources", status_code=303)
 
 
@@ -162,30 +149,17 @@ async def update_source(
     Returns:
         A redirect to the sources page.
     """
-    source = await session.get(EmailSource, source_id)
-    if not source:
-        return RedirectResponse(url="/sources", status_code=303)
-
-    source.provider = provider.strip()
-    source.label = label.strip()
-    source.account_identifier = account_identifier.strip() or None
-    source.active = active
-
-    if credential_value.strip():
-        if provider == "gmail":
-            creds = {
-                "user": account_identifier.strip(),
-                "app_password": credential_value.strip(),
-            }
-        elif provider == "fastmail":
-            creds = {"token": credential_value.strip()}
-        else:
-            creds = {}
-        if creds:
-            source.credentials = encrypt_credentials(creds)
-
-    await session.commit()
-
+    await fetch_config.update_source(
+        session,
+        source_id,
+        {
+            "provider": provider,
+            "label": label,
+            "account_identifier": account_identifier,
+            "credential_value": credential_value,
+            "active": active,
+        },
+    )
     return RedirectResponse(url="/sources", status_code=303)
 
 
@@ -205,14 +179,5 @@ async def delete_source(
     Returns:
         A redirect to the sources page.
     """
-    source = await session.get(EmailSource, source_id)
-    if source:
-        await session.execute(
-            update(FetchRule)
-            .where(FetchRule.source_id == source_id)
-            .values(source_id=None)
-        )
-        await session.delete(source)
-        await session.commit()
-
+    await fetch_config.delete_source(session, source_id)
     return RedirectResponse(url="/sources", status_code=303)

@@ -5,7 +5,8 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.db.models import FetchRule
+from financial_dashboard.core.crypto import decrypt_credentials
+from financial_dashboard.db.models import EmailSource, FetchRule
 
 pytestmark = pytest.mark.anyio
 
@@ -77,3 +78,55 @@ async def test_unknown_email_kind_is_rejected(
     assert edit.status_code == 422
     assert create.status_code == 422
     assert (await _only_rule(session)).email_kind == "cc_statement"
+
+
+async def test_api_rule_and_source_writes_match_the_web_forms(
+    client: AsyncClient, session: AsyncSession
+):
+    source = await client.post(
+        "/api/sources",
+        json={
+            "provider": "gmail",
+            "label": "Mail",
+            "account_identifier": "box@example.com",
+            "credential_value": "app-pw-1",
+        },
+    )
+    assert source.status_code == 201, source.text
+    assert "app-pw-1" not in source.text
+    source_id = source.json()["id"]
+    stored = await session.get(EmailSource, source_id)
+    assert decrypt_credentials(stored.credentials) == {
+        "user": "box@example.com",
+        "app_password": "app-pw-1",
+    }
+
+    rule = await client.post(
+        "/api/rules",
+        json={"bank": "hdfc", "sender": "alerts@example.com", "source_id": source_id},
+    )
+    assert rule.status_code == 201, rule.text
+    assert (rule.json()["provider"], rule.json()["email_kind"]) == ("gmail", None)
+    unknown = await client.post("/api/rules", json={"bank": "hdfc", "source_id": 999})
+    assert unknown.status_code == 404
+
+    # A partial update keeps every field it does not send.
+    path = f"/api/rules/{rule.json()['id']}"
+    paused = await client.patch(path, json={"enabled": False})
+    assert (paused.json()["enabled"], paused.json()["sender"]) == (
+        False,
+        "alerts@example.com",
+    )
+    assert (await client.patch(path, json={"bank": None})).status_code == 422
+
+    # A source delete is a dry run by default. Its rules stay without the link.
+    source_path = f"/api/sources/{source_id}"
+    preview = await client.delete(source_path)
+    assert preview.json()["unlinked_rules"] == 1
+    assert [s["id"] for s in (await client.get("/api/sources")).json()] == [source_id]
+    gone = await client.delete(source_path, params={"dry_run": "false"})
+    assert gone.headers["cache-control"] == "no-store"
+    assert [r["source_id"] for r in (await client.get("/api/rules")).json()] == [None]
+
+    assert (await client.delete(path, params={"dry_run": "false"})).json()["deleted"]
+    assert (await client.delete(path)).status_code == 404
