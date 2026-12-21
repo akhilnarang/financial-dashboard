@@ -126,7 +126,6 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
-WRITE_TOOLS = (SetCardBillStatus, SettleCardPayment)
 McpCall: TypeAlias = Annotated[
     ListTransactions
     | ListAccounts
@@ -213,6 +212,16 @@ class ToolAnnotations(McpModel):
     destructive_hint: bool = False
     idempotent_hint: bool = True
     open_world_hint: bool = False
+
+
+# The write tools. Marking a bill overwrites its paid state and stops its
+# reminders. A settle adds a credit, and a repeat adds none.
+TOOL_ANNOTATIONS = {
+    "set_card_bill_status": ToolAnnotations(
+        read_only_hint=False, destructive_hint=True
+    ),
+    "settle_card_payment": ToolAnnotations(read_only_hint=False),
+}
 
 
 class McpTool(McpModel):
@@ -463,7 +472,8 @@ async def call_tool(
         arguments: The tool arguments, without the tool name.
 
     Returns:
-        The tool result: the redacted rows of a read, or the text of a report.
+        The tool result: the redacted rows of a read, the text of a report, or
+        the payment state of a card bill after a card tool.
     """
     if "name" in arguments:
         return _tool_error("invalid arguments: name is the tool, not an argument")
@@ -611,11 +621,7 @@ def _tool(name: str) -> McpTool:
     return McpTool(
         name=name,
         description=TOOL_DESCRIPTIONS[name],
-        annotations=(
-            ToolAnnotations(read_only_hint=False)
-            if TOOL_MODELS[name] in WRITE_TOOLS
-            else ToolAnnotations()
-        ),
+        annotations=TOOL_ANNOTATIONS.get(name, ToolAnnotations()),
         input_schema=input_schema,
         output_schema=(
             ToolResult.model_json_schema(mode="serialization")

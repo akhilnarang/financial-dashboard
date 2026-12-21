@@ -104,7 +104,7 @@ async def test_settle_promotes_provisional_to_real_credit(maker):
         before = (await client.get(payments_url)).json()
         assert before["settled"] == []
         assert [(p["sms_id"], p["amount"]) for p in before["pending"]] == [
-            (sms_id, "30,000.00")
+            (sms_id, "30000.00")
         ]
 
         first = (await client.post(settle_url)).json()
@@ -115,6 +115,8 @@ async def test_settle_promotes_provisional_to_real_credit(maker):
             "already_settled": True,
         }
 
+        # A settle that reaches the SMS pipeline again reuses the credit.
+        await _settle(maker, sms_id)
         after = (await client.get(payments_url)).json()
 
     # Exactly one credit row exists, linked to the SMS.
@@ -136,7 +138,7 @@ async def test_settle_promotes_provisional_to_real_credit(maker):
         assert sms.transaction_id == first["transaction_id"]
 
     assert Decimal(after["payment_paid_amount"]) == Decimal("30000.00")
-    assert [p["amount"] for p in after["settled"]] == ["30,000.00"]
+    assert [p["amount"] for p in after["settled"]] == ["30000.00"]
     assert after["pending"] == []
 
 
@@ -365,3 +367,15 @@ async def test_settle_rejects_other_card_and_non_payment_sms(maker):
         for sms_id in ids:
             sms = await session.get(SmsMessage, sms_id)
             assert await is_settleable_provisional(session, sms, upload) is False
+
+    # The API refuses them and adds no credit.
+    async with AsyncClient(
+        transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
+    ) as client:
+        for sms_id in ids:
+            resp = await client.post(
+                f"/api/statements/cc/{upload_id}/settle-sms/{sms_id}"
+            )
+            assert resp.status_code == 422
+    async with maker() as session:
+        assert (await session.execute(select(Transaction))).scalars().all() == []

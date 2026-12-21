@@ -102,8 +102,8 @@ class CcStatementSettledPayment(BaseModel):
     """A credit transaction that pays the statement."""
 
     transaction_id: int
-    date: str
-    amount: str
+    date: datetime.date | None
+    amount: Decimal
     counterparty: str
 
 
@@ -111,10 +111,10 @@ class CcStatementPendingPayment(BaseModel):
     """A provisional payment SMS that no credit in the ledger pays yet."""
 
     sms_id: int
-    date: str
-    amount: str
+    date: datetime.date | None
+    amount: Decimal
     card_mask: str
-    available_limit: str | None
+    available_limit: Decimal | None
 
 
 class CcStatementPaymentsResponse(BaseModel):
@@ -133,7 +133,7 @@ class CcStatementPaymentsResponse(BaseModel):
     payment_status: str | None
     payment_paid_amount: Decimal | None
     payment_paid_at: datetime.datetime | None
-    remaining: str | None
+    remaining: Decimal | None
     settled: list[CcStatementSettledPayment]
     pending: list[CcStatementPendingPayment]
 

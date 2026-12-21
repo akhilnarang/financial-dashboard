@@ -273,8 +273,9 @@ async def cc_statement_settle_sms(
 
     Returns:
         The credit that pays the SMS. The route answers 404 when the statement or
-        the SMS does not exist, 409 when a newer statement replaced it, and 422 when
-        the SMS is not a pending payment of the statement or does not parse.
+        the SMS does not exist, 409 when a newer statement replaced it or a credit
+        of the same amount waits for a Telegram answer, and 422 when the SMS is not
+        a pending payment of the statement or does not parse.
     """
     result = await settle_provisional_payment(session, statement_id, sms_id)
     match result.status:
@@ -285,7 +286,7 @@ async def cc_statement_settle_sms(
             )
         case "statement_not_found" | "sms_not_found":
             raise NotFoundException(detail=result.error)
-        case "replaced":
+        case "replaced" | "deferred":
             raise ConflictException(detail=result.error)
         case _:
             raise UnprocessableEntityException(detail=result.error)

@@ -45,7 +45,10 @@ from financial_dashboard.schemas.statements import (
     CcStatementPendingPayment,
     CcStatementSettledPayment,
 )
-from financial_dashboard.services.sms_pipeline import parsed_sms_to_txn_data
+from financial_dashboard.services.sms_pipeline import (
+    parsed_sms_to_txn_data,
+    process_sms_row,
+)
 from financial_dashboard.services.categorization.normalize import normalize_text
 from financial_dashboard.services.categorization.rules import (
     CARD_BILL_PAYMENT_MARKERS,
@@ -130,6 +133,7 @@ class SettleResult(NamedTuple):
     status: Literal[
         "settled",
         "already_settled",
+        "deferred",
         "statement_not_found",
         "sms_not_found",
         "replaced",
@@ -577,18 +581,18 @@ async def settle_provisional_payment(
     from financial_dashboard.services.linker import build_link_context
     from financial_dashboard.services.reminders import check_payment_received
     from financial_dashboard.services.settings import get_telegram_chat_id
-    from financial_dashboard.services.sms_pipeline import process_sms_row
     from financial_dashboard.services.telegram import (
         send_duplicate_disambiguation_prompt,
     )
 
-    if await session.get(StatementUpload, upload_id) is None:
+    upload = await session.get(StatementUpload, upload_id)
+    if upload is None:
         return SettleResult("statement_not_found", error="Statement not found.")
     sms = await session.get(SmsMessage, sms_id)
     if sms is None:
         return SettleResult("sms_not_found", error="Payment SMS not found.")
     if sms.transaction_id is not None:
-        return SettleResult("already_settled", sms.transaction_id)
+        return await _linked_result(session, sms.transaction_id, upload)
 
     # Close the read transaction of the get() calls before the write one.
     await session.rollback()
@@ -605,7 +609,7 @@ async def settle_provisional_payment(
             return SettleResult("sms_not_found", error="Payment SMS not found.")
         # A concurrent settle can link the SMS after the check above.
         if sms.transaction_id is not None:
-            return SettleResult("already_settled", sms.transaction_id)
+            return await _linked_result(session, sms.transaction_id, upload)
         # The caller gives a raw SMS ID. Only a pending provisional payment of
         # this statement's card can become a credit.
         if not await is_settleable_provisional(session, sms, upload):
@@ -631,7 +635,58 @@ async def settle_provisional_payment(
             )
         except Exception as exc:
             logger.warning("Settle duplicate prompt failed: %s", exc)
+    if outcome.transaction_id is None:
+        return SettleResult(
+            "deferred",
+            error="A credit of the same amount exists. Answer the Telegram prompt.",
+        )
     return SettleResult("settled", outcome.transaction_id)
+
+
+async def _linked_result(
+    session: AsyncSession, transaction_id: int, upload: StatementUpload
+) -> SettleResult:
+    """Return the result for an SMS that already has a transaction.
+
+    Args:
+        session: The database session.
+        transaction_id: The transaction of the SMS.
+        upload: The credit card statement.
+
+    Returns:
+        ``already_settled`` when the transaction is a credit of the statement
+        account. ``not_settleable`` for any other SMS.
+    """
+    txn = await session.get(Transaction, transaction_id)
+    if txn is None or txn.direction != "credit" or txn.account_id != upload.account_id:
+        return SettleResult(
+            "not_settleable", error="That SMS is not a settleable pending payment."
+        )
+    return SettleResult("already_settled", transaction_id)
+
+
+def _number(text: str | None) -> Decimal | None:
+    """Return the value of a display amount such as "30,000.00".
+
+    Args:
+        text: The display amount, or None.
+
+    Returns:
+        The amount, or None.
+    """
+    return Decimal(text.replace(",", "")) if text else None
+
+
+def _day(text: str) -> date | None:
+    """Return the date of an ISO date text.
+
+    Args:
+        text: The ISO date, or "" when the row has no date.
+
+    Returns:
+        The date, or None.
+    """
+    return date.fromisoformat(text) if text else None
 
 
 async def statement_payments(
@@ -660,12 +715,12 @@ async def statement_payments(
         payment_status=upload.payment_status,
         payment_paid_amount=upload.payment_paid_amount,
         payment_paid_at=upload.payment_paid_at,
-        remaining=view.remaining,
+        remaining=_number(view.remaining),
         settled=[
             CcStatementSettledPayment(
                 transaction_id=row.txn_id,
-                date=row.date,
-                amount=row.amount,
+                date=_day(row.date),
+                amount=row.amount.replace(",", ""),
                 counterparty=row.counterparty,
             )
             for row in view.settled
@@ -673,10 +728,10 @@ async def statement_payments(
         pending=[
             CcStatementPendingPayment(
                 sms_id=row.sms_id,
-                date=row.date,
-                amount=row.amount,
+                date=_day(row.date),
+                amount=row.amount.replace(",", ""),
                 card_mask=row.card_mask,
-                available_limit=row.available_limit,
+                available_limit=_number(row.available_limit),
             )
             for row in view.pending
         ],

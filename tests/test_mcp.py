@@ -1,3 +1,4 @@
+import datetime
 import json
 
 import pytest
@@ -52,6 +53,18 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         payment_status=PaymentStatus.UNPAID,
     )
     session.add(bill)
+    await session.flush()
+    session.add(
+        Transaction(
+            account_id=card.id,
+            bank="testbank",
+            email_type="testbank_cc_payment_alert",
+            direction="credit",
+            amount=400,
+            counterparty="PAT HOLDER",
+            transaction_date=datetime.date.today(),
+        )
+    )
     await session.flush()
 
     started = (await rpc(client, "initialize", {"protocolVersion": "2025-06-18"}))[
@@ -133,7 +146,21 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
             {"name": "list_card_payments", "arguments": {"account_id": card.id}},
         )
     )["result"]
-    assert json.loads(dues["content"][0]["text"])["statement_id"] == bill.id
+    due = json.loads(dues["content"][0]["text"])
+    assert due["statement_id"] == bill.id
+    # A payer name is hidden like any other row.
+    assert [row["counterparty"] for row in due["settled"]] == ["[redacted-name]"]
+    unknown = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "settle_card_payment",
+                "arguments": {"statement_id": bill.id, "sms_id": 999},
+            },
+        )
+    )["result"]
+    assert unknown["isError"] is True
     marked = (
         await rpc(
             client,
