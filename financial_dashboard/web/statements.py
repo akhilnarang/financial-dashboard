@@ -21,7 +21,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
@@ -30,12 +30,10 @@ from financial_dashboard.core.deps import get_session
 from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     Account,
-    BalanceSnapshot,
     BankStatementUpload,
     Email,
     EmailSource,
     FetchRule,
-    SnapshotCategory,
     StatementUpload,
     Transaction,
 )
@@ -57,8 +55,9 @@ from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
     settle_provisional_payment,
 )
-from financial_dashboard.services.snapshots import emit_cc_snapshot, refresh_cc_snapshot
+from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.statements.bank import process_bank_statement_email
+from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statement_settlement import (
     ask_about_held_rows,
 )
@@ -536,29 +535,7 @@ async def statement_delete(
     Returns:
         A redirect to the statements page.
     """
-    upload = await session.get(StatementUpload, upload_id)
-    if not upload:
-        return RedirectResponse(url="/statements", status_code=303)
-    await session.execute(
-        update(Transaction)
-        .where(Transaction.statement_upload_id == upload_id)
-        .values(statement_upload_id=None)
-    )
-    file_path = upload.file_path
-    if upload.created_at is not None:
-        await session.execute(
-            delete(BalanceSnapshot).where(
-                BalanceSnapshot.account_id == upload.account_id,
-                BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
-                BalanceSnapshot.as_of_date == upload.created_at.date(),
-            )
-        )
-    await session.delete(upload)
-    await session.flush()
-    await refresh_cc_snapshot(session, upload.account_id)
-    await session.commit()
-    unlink_statement_pdf(file_path)
-
+    await delete_statement(session, "cc", upload_id)
     return RedirectResponse(url="/statements", status_code=303)
 
 

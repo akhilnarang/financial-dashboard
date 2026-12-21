@@ -561,6 +561,14 @@ async def test_delete_duplicate_statement_restores_active_liability(
     async with AsyncClient(
         transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
     ) as client:
+        # The API delete is a dry run by default and changes nothing.
+        preview = await client.delete(f"/api/statements/cc/{copy_id}")
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["deleted"] is False
+        assert pdf_path.exists()
+        missing = await client.delete("/api/statements/bank/999999")
+        assert missing.status_code == 404
+
         resp = await client.post(f"/statements/{copy_id}/delete")
         assert resp.status_code == 303
         async with maker() as session:
@@ -571,7 +579,11 @@ async def test_delete_duplicate_statement_restores_active_liability(
         assert not pdf_path.exists()
 
         # The last statement goes, so its liability goes too.
-        await client.post(f"/statements/{original_id}/delete")
+        gone = await client.delete(
+            f"/api/statements/cc/{original_id}", params={"dry_run": "false"}
+        )
+        assert gone.json()["deleted"] is True
+        assert gone.headers["cache-control"] == "no-store"
     async with maker() as session:
         assert (await session.scalars(select(BalanceSnapshot))).all() == []
 
