@@ -311,6 +311,8 @@ async def resolve_cc_payment_account(
         await session.flush()
         return None
 
+    from financial_dashboard.services.reminders import ACTIVE_STATUSES
+
     target = Decimal(str(txn_row.amount))
     latest = await _latest_statements(session, candidate_ids)
 
@@ -323,7 +325,8 @@ async def resolve_cc_payment_account(
         )
 
     outstanding_matches: list[int] = []
-    has_untracked = False
+    rounded_matches: list[int] = []
+    has_untracked = exact_total = False
     for upload in latest:
         if upload.payment_status is None:
             has_untracked = True
@@ -334,6 +337,14 @@ async def resolve_cc_payment_account(
             continue
         if remaining == target:
             outstanding_matches.append(upload.account_id)
+        elif remaining + (upload.payment_paid_amount or 0) == target:
+            exact_total = True
+        elif (
+            upload.payment_status in ACTIVE_STATUSES
+            and remaining == remaining.to_integral_value()
+            and abs(remaining - target) < 1
+        ):
+            rounded_matches.append(upload.account_id)
 
     if not has_untracked and len(outstanding_matches) == 1:
         logger.info(
@@ -343,6 +354,15 @@ async def resolve_cc_payment_account(
             outstanding_matches[0],
         )
         txn_row.account_id = outstanding_matches[0]
+        await session.flush()
+        return None
+
+    # Some banks print the total in whole rupees, and the owner pays the exact
+    # balance in paise. A whole-rupee balance less than one rupee away then
+    # matches, when no total or balance matches exactly.
+    exact = outstanding_matches or exact_total
+    if not has_untracked and not exact and len(rounded_matches) == 1:
+        txn_row.account_id = rounded_matches[0]
         await session.flush()
         return None
 
