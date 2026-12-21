@@ -316,6 +316,95 @@ async def test_api_bank_upload_dry_run_writes_nothing_then_real_run_imports(
     assert len(list(tmp_path.iterdir())) == 1
 
 
+@pytest.mark.anyio
+async def test_api_cc_upload_dry_run_writes_nothing_then_real_run_imports(
+    maker, monkeypatch, tmp_path
+):
+    """A card statement dry run reports the split and writes no file,
+    statement, enrichment or import. dry_run=false does all four. A bank
+    account is not a card account."""
+    import financial_dashboard.core.uploads as uploads_module
+    import financial_dashboard.integrations.parsers as parser_adapters
+
+    monkeypatch.setattr(uploads_module, "STATEMENTS_DIR", tmp_path)
+    acc_id = await h.add_cc_account(maker)
+    bank_id = await h.add_bank_account(maker)
+    async with maker() as session:
+        session.add(
+            Transaction(
+                account_id=acc_id,
+                bank="hdfc",
+                email_type="hdfc_cc_transaction_alert",
+                direction="debit",
+                amount=Decimal("500.00"),
+                transaction_date=datetime.date(2026, 7, 2),
+                counterparty="Card purchase",
+            )
+        )
+        await session.commit()
+    parsed = h.cc_parsed(
+        card_number="5555 66XX XXXX 1234",
+        transactions=[
+            h.cc_txn(date="02/07/2026", amount="500.00", narration="SAMPLE SHOP"),
+            h.cc_txn(date="04/07/2026", amount="700.00", narration="OTHER SHOP"),
+        ],
+    )
+    files_seen: list[str] = []
+
+    def _extract(path, **kwargs):
+        files_seen.append(path.name)
+        return {}
+
+    monkeypatch.setattr(parser_adapters, "_extract_cc_pdf", _extract)
+    monkeypatch.setattr(
+        parser_adapters,
+        "_get_cc_parser",
+        lambda choice, raw: SimpleNamespace(parse=lambda raw: parsed),
+    )
+
+    async def _post(account_id=acc_id, **extra):
+        async with AsyncClient(
+            transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
+        ) as client:
+            return await client.post(
+                "/api/statements/cc/upload",
+                data={"account_id": account_id, **extra},
+                files={"file": _file_bytes("card_1234.pdf")},
+            )
+
+    async def _state():
+        async with maker() as session:
+            uploads = (await session.execute(select(StatementUpload))).all()
+            txns = (await session.execute(select(Transaction))).scalars().all()
+            return len(uploads), sorted(
+                (str(t.amount), t.counterparty or "") for t in txns
+            )
+
+    preview = await _post()
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert (body["dry_run"], body["upload_id"], body["card_mask"]) == (
+        True,
+        None,
+        "XXXX1234",
+    )
+    assert (body["matched_count"], body["missing_count"]) == (1, 1)
+    assert await _state() == (0, [("500.00", "Card purchase")])
+    assert list(tmp_path.iterdir()) == []
+
+    real = await _post(dry_run="false")
+    assert real.status_code == 200, real.text
+    assert real.json()["imported_count"] == 1
+    count, rows = await _state()
+    assert count == 1
+    assert [amount for amount, _ in rows] == ["500.00", "700.00"]
+    assert len(list(tmp_path.iterdir())) == 1
+    # Both runs parse a file that keeps the upload name.
+    assert [name.endswith("card_1234.pdf") for name in files_seen] == [True, True]
+
+    assert (await _post(account_id=bank_id)).status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # Mark paid / mark unpaid
 # ---------------------------------------------------------------------------

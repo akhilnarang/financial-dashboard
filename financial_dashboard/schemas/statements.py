@@ -282,6 +282,21 @@ class StatementReconciliationPreviewResponse(StatementReconciliationLists):
     extra_transaction_ids_truncated: bool
 
 
+class CcStatementUploadResponse(StatementReconciliationLists):
+    """Result of one credit card statement upload. A dry run writes nothing."""
+
+    dry_run: bool
+    account_id: int
+    upload_id: int | None
+    status: str
+    error: str | None
+    bank: str | None
+    card_mask: str | None
+    due_date: str | None
+    total_amount_due: str | None
+    imported_count: Annotated[int, Field(ge=0)]
+
+
 class BankStatementUploadResponse(StatementReconciliationLists):
     """Result of one bank statement upload. A dry run writes nothing."""
 
