@@ -118,27 +118,48 @@ async def test_multiple_matches_returns_none(session):
 @pytest.mark.anyio
 async def test_rounded_total_matches_a_payment_in_paise(session):
     """A bank prints 1,617.00 and the owner pays the exact 1,616.76. The
-    rounded total matches when it is the only one. Two totals that round
-    near the payment refuse to guess."""
-    a, b, c = await _seed_three_indusind_ccs(session)
-    session.add_all(
-        [
-            _stmt(account_id=a, total="1,617.00"),
-            _stmt(account_id=b, total="1,616.80"),
-            _stmt(account_id=c, total="500.00"),
-        ]
-    )
-    await session.flush()
-    t = await _txn(session, amount=Decimal("1616.76"))
-    assert await resolve_cc_payment_account(session, t) is None
-    assert t.account_id == a
+    rounded total matches only after the exact tiers, only when it is the
+    one match, and only when every card of the bank has a bill on file."""
 
-    session.add(_stmt(account_id=c, total="1,616.00", due_date="20/06/2026"))
-    await session.flush()
-    t = await _txn(session, amount=Decimal("1616.76"))
-    out = await resolve_cc_payment_account(session, t)
-    assert t.account_id is None
-    assert out is not None
+    async def resolve(bank, bills, *, bare_card=False):
+        """Seed one card per bill on its own bank and resolve a payment.
+
+        Args:
+            bank: A bank name used only by this case.
+            bills: (total, paid) per card. paid=None leaves it unpaid.
+            bare_card: Add one more card with no statement.
+
+        Returns:
+            The index of the card that took the payment, or None.
+        """
+        cards = [
+            Account(bank=bank, type="credit_card", label=f"{bank} {n}", active=True)
+            for n in range(len(bills) + bare_card)
+        ]
+        session.add_all(cards)
+        await session.flush()
+        for card, (total, paid) in zip(cards, bills, strict=False):
+            bill = _stmt(account_id=card.id, total=total, paid=paid)
+            bill.bank = bank
+            if paid:
+                bill.payment_status = PaymentStatus.PARTIALLY_PAID
+            session.add(bill)
+        await session.flush()
+        t = await _txn(session, bank=bank, amount=Decimal("1616.76"))
+        await resolve_cc_payment_account(session, t)
+        ids = [card.id for card in cards]
+        return ids.index(t.account_id) if t.account_id in ids else None
+
+    # The only whole-rupee total near the payment. 1,616.80 has paise.
+    assert await resolve("b1", [("1,617.00", None), ("1,616.80", None)]) == 0
+    # An exact total wins over a rounded one.
+    assert await resolve("b2", [("1,617.00", None), ("1,616.76", None)]) == 1
+    # An exact remaining balance wins over a rounded total.
+    exact_left = ("2,116.76", Decimal("500"))
+    assert await resolve("b3", [("1,617.00", None), exact_left]) == 1
+    # Two rounded totals, or a card with no bill, refuse to guess.
+    assert await resolve("b4", [("1,617.00", None), ("1,616.00", None)]) is None
+    assert await resolve("b5", [("1,617.00", None)], bare_card=True) is None
 
 
 @pytest.mark.anyio
