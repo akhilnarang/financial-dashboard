@@ -7,7 +7,11 @@ from sqlalchemy.exc import IntegrityError
 
 from financial_dashboard.core.deps import AsyncSessionDep
 from financial_dashboard.db import Account
-from financial_dashboard.exceptions import ConflictException, NotFoundException
+from financial_dashboard.exceptions import (
+    ConflictException,
+    NotFoundException,
+    UnprocessableEntityException,
+)
 from financial_dashboard.schemas import accounts as account_schemas
 from financial_dashboard.schemas.common import DatabaseId
 from financial_dashboard.services.account_reads import (
@@ -24,6 +28,8 @@ from financial_dashboard.services.account_writes import (
     update_account,
     update_card,
 )
+
+MAX_PASSWORD_LENGTH = 256
 
 router = APIRouter()
 
@@ -139,6 +145,13 @@ async def account_update(
     if account is None:
         raise NotFoundException(detail="Account not found")
     changes = cast(AccountChanges, payload.model_dump(exclude_unset=True))
+    if payload.statement_password is not None:
+        password = payload.statement_password.get_secret_value()
+        if len(password) > MAX_PASSWORD_LENGTH:
+            raise UnprocessableEntityException(
+                detail=f"statement_password must have at most {MAX_PASSWORD_LENGTH} characters"
+            )
+        changes["statement_password"] = password
     await update_account(session, account, changes)
     return await _detail(session, account_id)
 

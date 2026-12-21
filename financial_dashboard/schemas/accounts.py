@@ -1,8 +1,16 @@
 import datetime
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
 
 BankName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
@@ -58,25 +66,32 @@ class AccountDetailResponse(AccountRead):
 
 
 class _NoNullFields(BaseModel):
-    """A partial update. A field that is sent must not be null unless allowed."""
+    """A partial update. Only the fields in ``_nullable`` accept null.
+
+    The check runs per field, so an error never echoes the other fields.
+    """
 
     model_config = ConfigDict(extra="forbid")
-    _nullable: frozenset[str] = frozenset()
+    _nullable: ClassVar[frozenset[str]] = frozenset()
 
-    @model_validator(mode="after")
-    def _refuse_null(self) -> Self:
+    @field_validator("*", mode="after")
+    @classmethod
+    def _refuse_null[T](cls, value: T, info: ValidationInfo) -> T:
         """Refuse null for a field that the row cannot hold empty.
 
+        Args:
+            value: The sent value.
+            info: The name of the field.
+
         Returns:
-            The model.
+            The value.
 
         Raises:
-            ValueError: A sent field is null and the row needs a value.
+            ValueError: The value is null and the row needs a value.
         """
-        for field in self.model_fields_set - self._nullable:
-            if getattr(self, field) is None:
-                raise ValueError(f"{field} must not be null")
-        return self
+        if value is None and info.field_name not in cls._nullable:
+            raise ValueError("must not be null")
+        return value
 
 
 class AccountCreate(BaseModel):
@@ -103,7 +118,8 @@ class AccountUpdate(_NoNullFields):
     label: AccountLabel | None = None
     type: AccountType | None = None
     account_number: Annotated[str | None, Field(max_length=64)] = None
-    statement_password: Annotated[str | None, Field(max_length=256)] = None
+    # A secret has no limits here, so a 422 never echoes it. The route checks it.
+    statement_password: SecretStr | None = None
     statement_password_hint: Annotated[str | None, Field(max_length=256)] = None
 
 
