@@ -1,7 +1,15 @@
 import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
 
 from financial_dashboard.db.enums import EmailKind
 
@@ -19,25 +27,32 @@ class SourceTestResponse(BaseModel):
 
 
 class _Patch(BaseModel):
-    """A partial update. Only the fields in ``_nullable`` accept null."""
+    """A partial update. Only the fields in ``_nullable`` accept null.
+
+    The check runs per field, so an error never echoes the other fields.
+    """
 
     model_config = ConfigDict(extra="forbid")
-    _nullable: frozenset[str] = frozenset()
+    _nullable: ClassVar[frozenset[str]] = frozenset()
 
-    @model_validator(mode="after")
-    def _refuse_null(self) -> Self:
+    @field_validator("*", mode="after")
+    @classmethod
+    def _refuse_null[T](cls, value: T, info: ValidationInfo) -> T:
         """Refuse null for a field that the row cannot hold empty.
 
+        Args:
+            value: The sent value.
+            info: The name of the field.
+
         Returns:
-            The model.
+            The value.
 
         Raises:
-            ValueError: A sent field is null and the row needs a value.
+            ValueError: The value is null and the row needs a value.
         """
-        for field in self.model_fields_set - self._nullable:
-            if getattr(self, field) is None:
-                raise ValueError(f"{field} must not be null")
-        return self
+        if value is None and info.field_name not in cls._nullable:
+            raise ValueError("must not be null")
+        return value
 
 
 class RuleRead(BaseModel):
@@ -104,21 +119,22 @@ class SourceCreate(BaseModel):
     provider: Provider
     label: Name
     account_identifier: ShortText | None = None
-    credential_value: Annotated[str, Field(min_length=1, max_length=4096)]
+    # A secret has no limits here, so a 422 never echoes it. The route checks it.
+    credential_value: SecretStr
 
 
 class SourceUpdate(_Patch):
     """The source fields to change. A field that is not sent stays.
 
-    A new ``credential_value`` replaces the stored credentials.
+    The provider cannot change, as on the web form. A new ``credential_value``
+    replaces the stored credentials.
     """
 
     _nullable = frozenset({"account_identifier"})
 
-    provider: Provider | None = None
     label: Name | None = None
     account_identifier: ShortText | None = None
-    credential_value: Annotated[str, Field(min_length=1, max_length=4096)] | None = None
+    credential_value: SecretStr | None = None
     active: bool | None = None
 
 

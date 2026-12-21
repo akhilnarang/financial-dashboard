@@ -9,7 +9,7 @@ from typing import TypedDict
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.core.crypto import encrypt_credentials
+from financial_dashboard.core.crypto import decrypt_credentials, encrypt_credentials
 from financial_dashboard.db import EmailSource, FetchRule
 
 PROVIDERS = ("gmail", "fastmail")
@@ -57,7 +57,7 @@ async def create_rule(session: AsyncSession, changes: RuleChanges) -> FetchRule:
     """
     rule = FetchRule(provider="gmail", enabled=True)
     _set_rule_fields(rule, changes)
-    rule.provider = await _rule_provider(session, changes, "gmail")
+    rule.provider = await _rule_provider(session, rule, changes)
     session.add(rule)
     await session.commit()
     await session.refresh(rule)
@@ -81,7 +81,7 @@ async def update_rule(
     if rule is None:
         return None
     _set_rule_fields(rule, changes)
-    rule.provider = await _rule_provider(session, changes, rule.provider)
+    rule.provider = await _rule_provider(session, rule, changes)
     await session.commit()
     await session.refresh(rule)
     return rule
@@ -121,7 +121,7 @@ async def create_source(session: AsyncSession, changes: SourceChanges) -> EmailS
         The new source.
     """
     source = EmailSource(credentials="", active=True)
-    _set_source_fields(source, changes)
+    _set_source_fields(source, changes, new=True)
     session.add(source)
     await session.commit()
     await session.refresh(source)
@@ -204,33 +204,38 @@ def _set_rule_fields(rule: FetchRule, changes: RuleChanges) -> None:
 
 
 async def _rule_provider(
-    session: AsyncSession, changes: RuleChanges, fallback: str
+    session: AsyncSession, rule: FetchRule, changes: RuleChanges
 ) -> str:
     """Choose the provider of a rule.
 
     Args:
         session: The database session.
+        rule: The rule, with its new source.
         changes: The fields to set.
-        fallback: The provider when the changes give none.
 
     Returns:
-        The provider of the source, else the given provider, else the fallback.
+        The provider of the source of the rule, else the given provider, else
+        the stored provider.
     """
-    if changes.get("source_id"):
-        source = await session.get(EmailSource, changes["source_id"])
+    if rule.source_id:
+        source = await session.get(EmailSource, rule.source_id)
         if source is not None:
             return source.provider
-    return (changes.get("provider") or "").strip() or fallback
+    return (changes.get("provider") or "").strip() or rule.provider
 
 
-def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
+def _set_source_fields(
+    source: EmailSource, changes: SourceChanges, *, new: bool = False
+) -> None:
     """Copy the given fields to a source. A new credential is encrypted.
 
-    Gmail stores the account identifier with the app password as its login.
+    Gmail stores the account identifier with the app password as its login,
+    so a new identifier also changes the stored login.
 
     Args:
         source: The source to change.
         changes: The fields to set.
+        new: The source is new. Its credential is stored even when blank.
     """
     if "provider" in changes:
         source.provider = changes["provider"].strip()
@@ -243,7 +248,11 @@ def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
     if "active" in changes:
         source.active = changes["active"]
     secret = changes.get("credential_value", "").strip()
-    if not secret:
+    if not secret and not new:
+        if source.provider == "gmail" and "account_identifier" in changes:
+            creds = decrypt_credentials(source.credentials)
+            creds["user"] = source.account_identifier or ""
+            source.credentials = encrypt_credentials(creds)
         return
     if source.provider == "gmail":
         creds = {"user": source.account_identifier or "", "app_password": secret}

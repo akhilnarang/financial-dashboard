@@ -3,11 +3,15 @@
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Path, Query, Response
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from financial_dashboard.core.deps import AsyncSessionDep
 from financial_dashboard.db import EmailSource, FetchRule
-from financial_dashboard.exceptions import NotFoundException
+from financial_dashboard.exceptions import (
+    NotFoundException,
+    UnprocessableEntityException,
+)
 from financial_dashboard.schemas.common import DatabaseId
 from financial_dashboard.schemas.sources import (
     ConfigDeleteResponse,
@@ -24,6 +28,8 @@ from financial_dashboard.services.sources import (
     SourceNotFoundError,
     test_source_connectivity,
 )
+
+MAX_SECRET_LENGTH = 4096
 
 router = APIRouter()
 
@@ -79,6 +85,7 @@ async def source_create(
     """
     response.headers["Cache-Control"] = "no-store"
     changes = cast(fetch_config.SourceChanges, payload.model_dump())
+    changes["credential_value"] = _secret(payload.credential_value)
     return SourceRead.model_validate(await fetch_config.create_source(session, changes))
 
 
@@ -105,6 +112,8 @@ async def source_update(
     """
     response.headers["Cache-Control"] = "no-store"
     changes = cast(fetch_config.SourceChanges, payload.model_dump(exclude_unset=True))
+    if payload.credential_value is not None:
+        changes["credential_value"] = _secret(payload.credential_value)
     source = await fetch_config.update_source(session, source_id, changes)
     if source is None:
         raise NotFoundException(detail="Source not found")
@@ -236,6 +245,26 @@ async def rule_delete(
     if not await fetch_config.delete_rule(session, rule_id, dry_run=dry_run):
         raise NotFoundException(detail="Rule not found")
     return ConfigDeleteResponse(dry_run=dry_run, deleted=not dry_run)
+
+
+def _secret(value: SecretStr) -> str:
+    """Read a sent credential. The error never holds the credential.
+
+    Args:
+        value: The sent credential.
+
+    Returns:
+        The credential without its outer spaces.
+
+    Raises:
+        UnprocessableEntityException: The credential is blank or too long.
+    """
+    secret = value.get_secret_value().strip()
+    if not 1 <= len(secret) <= MAX_SECRET_LENGTH:
+        raise UnprocessableEntityException(
+            detail=f"credential_value must have 1 to {MAX_SECRET_LENGTH} characters"
+        )
+    return secret
 
 
 async def _require_source(session: AsyncSessionDep, source_id: int | None) -> None:

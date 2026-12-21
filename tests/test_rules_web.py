@@ -101,6 +101,23 @@ async def test_api_rule_and_source_writes_match_the_web_forms(
         "app_password": "app-pw-1",
     }
 
+    # A refused write never echoes the credential.
+    for bad in ({"label": None}, {"credential_value": "   "}):
+        refused = await client.patch(
+            f"/api/sources/{source_id}", json={"credential_value": "app-pw-2", **bad}
+        )
+        assert refused.status_code == 422
+        assert "app-pw-2" not in refused.text
+    # A new mailbox is also the new Gmail login.
+    await client.patch(
+        f"/api/sources/{source_id}", json={"account_identifier": "new@example.com"}
+    )
+    await session.refresh(stored)
+    assert decrypt_credentials(stored.credentials) == {
+        "user": "new@example.com",
+        "app_password": "app-pw-1",
+    }
+
     rule = await client.post(
         "/api/rules",
         json={"bank": "hdfc", "sender": "alerts@example.com", "source_id": source_id},
@@ -118,6 +135,9 @@ async def test_api_rule_and_source_writes_match_the_web_forms(
         "alerts@example.com",
     )
     assert (await client.patch(path, json={"bank": None})).status_code == 422
+    # A rule with a source keeps the provider of the source.
+    kept = await client.patch(path, json={"provider": "fastmail"})
+    assert kept.json()["provider"] == "gmail"
 
     # A source delete is a dry run by default. Its rules stay without the link.
     source_path = f"/api/sources/{source_id}"
