@@ -206,6 +206,17 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         "[redacted-name] card",
         "[redacted-name]",
     ]
+    cleared = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "update_account",
+                "arguments": {"account_id": card.id, "bank": None},
+            },
+        )
+    )["result"]
+    assert cleared["isError"] is True
     kept = (
         await rpc(
             client,

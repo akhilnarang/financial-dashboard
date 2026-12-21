@@ -53,10 +53,8 @@ async def test_api_account_and_card_writes_match_the_web_forms(client, session):
     await client.patch(f"/api/accounts/{account_id}", json={"statement_password": " "})
     await session.refresh(stored)
     assert get_fernet().decrypt(stored.statement_password.encode()) == b"pw-123"
-    for blank in (None, "   "):
-        refused = await client.patch(
-            f"/api/accounts/{account_id}", json={"bank": blank}
-        )
+    for bad in ({"bank": None}, {"bank": "   "}, {"type": "savings"}):
+        refused = await client.patch(f"/api/accounts/{account_id}", json=bad)
         assert refused.status_code == 422
 
     card = await client.post(
