@@ -39,7 +39,7 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         )
         for amount, counterparty in ((250, "FOOD APP"), (9000, "PAT HOLDER RENT"))
     )
-    card = Account(bank="testbank", type="credit_card", label="Test card")
+    card = Account(bank="testbank", type="credit_card", label="Holder card")
     session.add_all([food, rent, card, Receivable(person="Pat Holder", amount=500)])
     await session.flush()
     bill = StatementUpload(
@@ -201,8 +201,10 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
             },
         )
     )["result"]
-    assert [c["label"] for c in json.loads(added["content"][0]["text"])["cards"]] == [
-        "[redacted-name]"
+    shown = json.loads(added["content"][0]["text"])
+    assert [shown["label"], *(c["label"] for c in shown["cards"])] == [
+        "[redacted-name] card",
+        "[redacted-name]",
     ]
     kept = (
         await rpc(

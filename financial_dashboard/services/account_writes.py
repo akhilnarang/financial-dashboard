@@ -8,7 +8,7 @@ transactions, and the retry of statements that wait for a password.
 import logging
 from typing import Literal, TypedDict, cast
 
-from sqlalchemy import CursorResult, delete, func, select, update
+from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -83,6 +83,8 @@ async def update_account(
 ) -> None:
     """Set the given fields of an account. A new password retries its statements.
 
+    An empty or null password clears it. A password of only spaces keeps it.
+
     Args:
         session: The database session. The function commits it.
         account: The account to change.
@@ -94,9 +96,9 @@ async def update_account(
     for field in ("account_number", "statement_password_hint"):
         if field in changes:
             setattr(account, field, (changes[field] or "").strip() or None)
-    password = None
-    if "statement_password" in changes:
-        password = (changes["statement_password"] or "").strip() or None
+    raw = changes.get("statement_password")
+    password = (raw or "").strip() or None
+    if "statement_password" in changes and (password or not raw):
         account.statement_password = (
             get_fernet().encrypt(password.encode()).decode() if password else None
         )
@@ -118,25 +120,41 @@ async def delete_account(
         dry_run: Count the linked transactions and change nothing.
 
     Returns:
-        The number of transactions that lose the account link, or None when no
-        account has the ID.
+        The number of transactions that lose the link to the account or to one
+        of its cards, or None when no account has the ID.
     """
     account = await session.get(Account, account_id)
     if account is None:
         return None
-    if not dry_run:
-        # A card cannot exist without its account.
-        card_ids = select(Card.id).where(Card.account_id == account_id)
-        await session.execute(
-            update(Transaction)
-            .where(Transaction.card_id.in_(card_ids))
-            .values(card_id=None)
+    card_ids = select(Card.id).where(Card.account_id == account_id)
+    linked = await session.scalar(
+        select(func.count())
+        .select_from(Transaction)
+        .where(
+            or_(
+                Transaction.account_id == account_id,
+                Transaction.card_id.in_(card_ids),
+            )
         )
-        await session.execute(delete(Card).where(Card.account_id == account_id))
-        session.expire(account, ["cards"])
-    return await _unlink_and_delete(
-        session, account, Transaction.account_id, "account_id", dry_run
     )
+    if dry_run:
+        return linked or 0
+    # A card cannot exist without its account.
+    await session.execute(
+        update(Transaction)
+        .where(Transaction.card_id.in_(card_ids))
+        .values(card_id=None)
+    )
+    await session.execute(
+        update(Transaction)
+        .where(Transaction.account_id == account_id)
+        .values(account_id=None)
+    )
+    await session.execute(delete(Card).where(Card.account_id == account_id))
+    session.expire(account, ["cards"])
+    await session.delete(account)
+    await session.commit()
+    return linked or 0
 
 
 async def add_card(

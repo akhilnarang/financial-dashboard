@@ -225,9 +225,7 @@ async def account_update(
         "account_number": account_number,
         "statement_password_hint": statement_password_hint,
     }
-    # A blank field clears the password. A field of spaces keeps it.
-    if statement_password.strip() or not statement_password:
-        changes["statement_password"] = statement_password
+    changes["statement_password"] = statement_password
     await update_account(session, account, changes)
 
     return RedirectResponse(url="/accounts", status_code=303)

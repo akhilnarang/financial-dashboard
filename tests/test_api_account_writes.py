@@ -49,8 +49,15 @@ async def test_api_account_and_card_writes_match_the_web_forms(client, session):
     stored = await session.get(Account, account_id)
     await session.refresh(stored)
     assert get_fernet().decrypt(stored.statement_password.encode()) == b"pw-123"
-    refused = await client.patch(f"/api/accounts/{account_id}", json={"bank": None})
-    assert refused.status_code == 422
+    # A password of only spaces keeps the stored one, as the web form does.
+    await client.patch(f"/api/accounts/{account_id}", json={"statement_password": " "})
+    await session.refresh(stored)
+    assert get_fernet().decrypt(stored.statement_password.encode()) == b"pw-123"
+    for blank in (None, "   "):
+        refused = await client.patch(
+            f"/api/accounts/{account_id}", json={"bank": blank}
+        )
+        assert refused.status_code == 422
 
     card = await client.post(
         f"/api/accounts/{account_id}/cards",
@@ -71,17 +78,36 @@ async def test_api_account_and_card_writes_match_the_web_forms(client, session):
     ]
 
     # A delete is a dry run by default. The rows stay after a real delete.
+    card_rows = [
+        Transaction(
+            bank="synthbank",
+            email_type="synthbank_cc_debit",
+            direction="debit",
+            amount=Decimal("5.00"),
+            card_id=card_id,
+        )
+        for card_id in (second["id"], created.json()["cards"][0]["id"])
+    ]
+    session.add_all(card_rows)
+    await session.commit()
+    card_path = f"/api/accounts/{account_id}/cards/{second['id']}"
+    assert (await client.delete(card_path)).json()["unlinked_transactions"] == 1
+    await client.delete(card_path, params={"dry_run": "false"})
+    await session.refresh(card_rows[0])
+    assert card_rows[0].card_id is None
     path = f"/api/accounts/{account_id}"
     preview = await client.delete(path)
+    # The orphan row links to the account, the other row only to its card.
     assert preview.json() == {
         "dry_run": True,
         "deleted": False,
-        "unlinked_transactions": 1,
+        "unlinked_transactions": 2,
     }
     assert (await client.get(path)).status_code == 200
     gone = await client.delete(path, params={"dry_run": "false"})
     assert gone.json()["deleted"] is True
     assert gone.headers["cache-control"] == "no-store"
     await session.refresh(orphan)
-    assert orphan.account_id is None
+    await session.refresh(card_rows[1])
+    assert (orphan.account_id, card_rows[1].card_id) == (None, None)
     assert (await client.delete(path)).status_code == 404

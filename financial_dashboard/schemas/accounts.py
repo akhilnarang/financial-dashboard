@@ -1,12 +1,16 @@
 import datetime
 from decimal import Decimal
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-BankName = Annotated[str, Field(min_length=1, max_length=64)]
-AccountLabel = Annotated[str, Field(min_length=1, max_length=128)]
-AccountType = Annotated[str, Field(min_length=1, max_length=32)]
+BankName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+AccountLabel = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+AccountType = Literal["bank_account", "credit_card", "debit_card"]
 
 
 class AccountCardRead(BaseModel):
@@ -88,6 +92,7 @@ class AccountUpdate(_NoNullFields):
     """The account fields to change. A field that is not sent stays.
 
     ``statement_password`` is never returned. Null or an empty string clears it.
+    A value of only spaces keeps it, as the web form does.
     """
 
     _nullable = frozenset(
@@ -105,7 +110,9 @@ class AccountUpdate(_NoNullFields):
 class CardCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    card_mask: Annotated[str, Field(min_length=1, max_length=32)]
+    card_mask: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+    ]
     label: Annotated[str, Field(max_length=64)] = ""
     is_primary: bool = False
     is_family: bool = False

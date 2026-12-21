@@ -18,6 +18,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
 )
@@ -107,6 +108,15 @@ INVALID_PARAMS = -32602
 # An Indian PAN, which a CAS snapshot label can hold.
 PAN = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^>]+>")
+AccountBank = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+AccountLabel = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+CardMask = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+]
 
 
 class ListCardPayments(StrictModel):
@@ -136,8 +146,8 @@ class CreateAccount(StrictModel):
     """Create an account, as the accounts page does."""
 
     name: Literal["create_account"]
-    bank: StrictStr = Field(min_length=1, max_length=64)
-    label: StrictStr = Field(min_length=1, max_length=128)
+    bank: AccountBank
+    label: AccountLabel
     type: Literal["bank_account", "credit_card", "debit_card"]
     account_number: StrictStr | None = Field(default=None, max_length=64)
 
@@ -147,8 +157,8 @@ class UpdateAccount(StrictModel):
 
     name: Literal["update_account"]
     account_id: StrictInt = Field(gt=0)
-    bank: StrictStr | None = Field(default=None, min_length=1, max_length=64)
-    label: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    bank: AccountBank | None = None
+    label: AccountLabel | None = None
     type: Literal["bank_account", "credit_card", "debit_card"] | None = None
     account_number: StrictStr | None = Field(default=None, max_length=64)
 
@@ -166,7 +176,7 @@ class AddCard(StrictModel):
 
     name: Literal["add_card"]
     account_id: StrictInt = Field(gt=0)
-    card_mask: StrictStr = Field(min_length=1, max_length=32)
+    card_mask: CardMask
     label: StrictStr = Field(default="", max_length=64)
     is_primary: StrictBool = False
     is_family: StrictBool = False
@@ -758,12 +768,13 @@ async def _account_tool(
         return _tool_error("No account has that account_id.")
     shown = account.model_copy(
         update={
+            "label": _redact(account.label, tokens),
             "cards": [
                 card.model_copy(
                     update={"label": card.label and _redact(card.label, tokens)}
                 )
                 for card in account.cards
-            ]
+            ],
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
@@ -782,14 +793,14 @@ async def _write_account(
         The ID of the account, or the error for the model.
     """
     missing = "No account or card has that id. list_accounts gives the ids."
-    # Null clears only the account number. Elsewhere it keeps the stored value.
-    changes = {
-        key: value
-        for key, value in call.model_dump(
-            exclude_unset=True, exclude={"name", "account_id", "card_id"}
-        ).items()
-        if value is not None or key == "account_number"
-    }
+    changes = call.model_dump(
+        exclude_unset=True, exclude={"name", "account_id", "card_id"}
+    )
+    # Null clears the account number. No other field can be empty.
+    if nulls := sorted(
+        k for k, v in changes.items() if v is None and k != "account_number"
+    ):
+        return f"These fields cannot be null: {', '.join(nulls)}."
     match call:
         case CreateAccount():
             account = await create_account(
