@@ -6,6 +6,7 @@ from fastapi import APIRouter, Path, Query, Response
 from sqlalchemy.exc import IntegrityError
 
 from financial_dashboard.core.deps import AsyncSessionDep
+from financial_dashboard.core.routing import SecretBodyRoute
 from financial_dashboard.db import Account
 from financial_dashboard.exceptions import (
     ConflictException,
@@ -31,7 +32,8 @@ from financial_dashboard.services.account_writes import (
 
 MAX_PASSWORD_LENGTH = 256
 
-router = APIRouter()
+# The account PATCH takes a statement password.
+router = APIRouter(route_class=SecretBodyRoute)
 
 
 @router.get("/accounts")
