@@ -1,8 +1,10 @@
+import datetime
 import json
 
 import pytest
 
-from financial_dashboard.db import Receivable, Transaction
+from financial_dashboard.db import Account, Receivable, StatementUpload, Transaction
+from financial_dashboard.db.enums import PaymentStatus
 from financial_dashboard.services import settings as settings_service
 
 
@@ -37,7 +39,33 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         )
         for amount, counterparty in ((250, "FOOD APP"), (9000, "PAT HOLDER RENT"))
     )
-    session.add_all([food, rent, Receivable(person="Pat Holder", amount=500)])
+    card = Account(bank="testbank", type="credit_card", label="Test card")
+    session.add_all([food, rent, card, Receivable(person="Pat Holder", amount=500)])
+    await session.flush()
+    bill = StatementUpload(
+        account_id=card.id,
+        bank="testbank",
+        filename="bill.pdf",
+        file_path="bill.pdf",
+        status="imported",
+        due_date="25/08/2099",
+        total_amount_due="1,000.00",
+        payment_status=PaymentStatus.UNPAID,
+        created_at=datetime.datetime(2099, 8, 1, 6, 0, tzinfo=datetime.UTC),
+    )
+    session.add(bill)
+    await session.flush()
+    session.add(
+        Transaction(
+            account_id=card.id,
+            bank="testbank",
+            email_type="testbank_cc_payment_alert",
+            direction="credit",
+            amount=400,
+            counterparty="PAT HOLDER",
+            transaction_date=datetime.date(2099, 8, 5),
+        )
+    )
     await session.flush()
 
     started = (await rpc(client, "initialize", {"protocolVersion": "2025-06-18"}))[
@@ -57,8 +85,10 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 9
-    assert all(tool["annotations"]["readOnlyHint"] for tool in tools.values())
+    assert len(tools) == 12
+    assert {
+        name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
+    } == {"set_card_bill_status", "settle_card_payment"}
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]
@@ -108,6 +138,42 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         )
     )["result"]
     assert bad["isError"] is True
+
+    # A card bill without a payment alert can be marked paid.
+    dues = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "list_card_payments", "arguments": {"account_id": card.id}},
+        )
+    )["result"]
+    due = json.loads(dues["content"][0]["text"])
+    assert due["statement_id"] == bill.id
+    # A payer name is hidden like any other row.
+    assert [row["counterparty"] for row in due["settled"]] == ["[redacted-name]"]
+    unknown = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "settle_card_payment",
+                "arguments": {"statement_id": bill.id, "sms_id": 999},
+            },
+        )
+    )["result"]
+    assert unknown["isError"] is True
+    marked = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "set_card_bill_status",
+                "arguments": {"statement_id": bill.id, "status": "paid"},
+            },
+        )
+    )["result"]
+    assert marked["isError"] is False
+    assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
     assert (await rpc(client, "resources/list"))["error"]["code"] == -32601
     # A request id is never null, and a body must be one JSON-RPC object.
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):

@@ -5,8 +5,7 @@ import builtins
 import json
 import logging
 import tempfile
-from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
@@ -36,8 +35,6 @@ from financial_dashboard.db import (
     Email,
     EmailSource,
     FetchRule,
-    PaymentStatus,
-    SmsMessage,
     SnapshotCategory,
     StatementUpload,
     Transaction,
@@ -55,8 +52,11 @@ from financial_dashboard.services.accounts import (
 from financial_dashboard.services.reminders import (
     track_or_resync_payment,
 )
-from financial_dashboard.services.settings import get_telegram_chat_id
-from financial_dashboard.services.statement_payments import build_payments_view
+from financial_dashboard.services.statement_payments import (
+    build_payments_view,
+    set_statement_payment_status,
+    settle_provisional_payment,
+)
 from financial_dashboard.services.snapshots import emit_cc_snapshot, refresh_cc_snapshot
 from financial_dashboard.services.statements.bank import process_bank_statement_email
 from financial_dashboard.services.statement_settlement import (
@@ -70,7 +70,6 @@ from financial_dashboard.services.statements.cc import (
     group_recon_by_person,
     import_missing_cc_txns,
     load_account_card_masks,
-    parse_cc_amount,
     parse_statement,
     process_statement_email,
     reconcile_statement,
@@ -670,38 +669,8 @@ async def statement_payment(
         A redirect to the statements page.
     """
 
-    upload = await session.get(StatementUpload, upload_id)
-    if not upload or not upload.is_active:
-        return RedirectResponse(url="/statements", status_code=303)
-
-    if action == "mark_paid":
-        if upload.payment_status != PaymentStatus.PAID:
-            upload.payment_status = PaymentStatus.PAID
-            upload.payment_paid_at = datetime.now(timezone.utc)
-            if upload.total_amount_due:
-                try:
-                    upload.payment_paid_amount = parse_cc_amount(
-                        upload.total_amount_due
-                    )
-                except ValueError, InvalidOperation:
-                    pass
-            await emit_cc_snapshot(session, upload)
-            await session.commit()
-    elif action == "mark_unpaid":
-        if upload.payment_status is not None:
-            if upload.payment_status == PaymentStatus.PAID:
-                upload.payment_paid_amount = Decimal(0)
-            upload.payment_status = (
-                PaymentStatus.PARTIALLY_PAID
-                if upload.payment_status == PaymentStatus.PARTIALLY_PAID
-                or (upload.payment_paid_amount or 0) > 0
-                else PaymentStatus.UNPAID
-            )
-            upload.payment_paid_at = None
-            upload.payment_sent_offsets = "[]"
-            upload.payment_last_reminded_at = None
-            await emit_cc_snapshot(session, upload)
-            await session.commit()
+    if action in ("mark_paid", "mark_unpaid"):
+        await set_statement_payment_status(session, upload_id, action)
 
     return RedirectResponse(url="/statements", status_code=303)
 
@@ -729,86 +698,14 @@ async def statement_settle_sms(
         A redirect to the statement page. The redirect carries an error message when the
         SMS cannot be settled.
     """
-    from financial_dashboard.services.linker import build_link_context
-    from financial_dashboard.services.sms_pipeline import process_sms_row
-    from financial_dashboard.services.statement_payments import (
-        is_settleable_provisional,
-    )
-
-    def _fail(msg: str) -> RedirectResponse:
+    result = await settle_provisional_payment(session, upload_id, sms_id)
+    if result.status == "statement_not_found":
+        return RedirectResponse(url="/statements", status_code=303)
+    if result.error:
         return RedirectResponse(
-            url=f"/statements/{upload_id}?{urlencode({'error': msg})}",
+            url=f"/statements/{upload_id}?{urlencode({'error': result.error})}",
             status_code=303,
         )
-
-    def _refresh() -> RedirectResponse:
-        return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
-
-    upload = await session.get(StatementUpload, upload_id)
-    if not upload:
-        return RedirectResponse(url="/statements", status_code=303)
-
-    sms = await session.get(SmsMessage, sms_id)
-    if sms is None:
-        return _fail("Payment SMS not found.")
-    if sms.transaction_id is not None:
-        # Already settled (or the bank's own settlement landed first). The
-        # pending panel derives from unlinked SMS, so this is a stale re-submit;
-        # send the user back to the refreshed page without a second row.
-        return _refresh()
-
-    # Close the implicit read txn from the get() calls before the explicit
-    # begin() below, mirroring reparse_sms.
-    await session.rollback()
-
-    async with session.begin():
-        upload = await session.get(StatementUpload, upload_id)
-        if upload is None:
-            return RedirectResponse(url="/statements", status_code=303)
-        # Inside the write transaction, so a newer statement cannot slip in.
-        if not upload.is_active:
-            return _fail("A newer statement replaced this one.")
-        sms = await session.get(SmsMessage, sms_id)
-        if sms is None:
-            return _fail("Payment SMS not found.")
-        # Re-check the link INSIDE the write transaction: a concurrent submit
-        # may have settled this SMS between the pre-check and here. Bailing now
-        # avoids a second credit row (and the defer path orphaning the link).
-        if sms.transaction_id is not None:
-            return _refresh()
-        # The form supplies a raw SMS id. Confirm it is genuinely a provisional
-        # CC-payment for this statement's card before promoting it, so a
-        # restatement / non-payment / wrong-card / arbitrary id cannot create a
-        # spurious credit.
-        if not await is_settleable_provisional(session, sms, upload):
-            return _fail("That SMS is not a settleable pending payment.")
-        link_ctx = await build_link_context(session)
-        outcome = await process_sms_row(session, sms, link_ctx, settle_provisional=True)
-
-    if outcome.status == "error":
-        return _fail(sms.parse_error or "Could not parse the payment SMS.")
-
-    # Recompute the cycle's paid amount, same hook as a bank-sent settlement.
-    if outcome.pending_payment_check is not None:
-        from financial_dashboard.services.reminders import check_payment_received
-
-        try:
-            await check_payment_received(*outcome.pending_payment_check)
-        except Exception as exc:
-            logger.warning("Settle payment-received check failed: %s", exc)
-
-    if outcome.pending_duplicate_disambiguation is not None:
-        from financial_dashboard.services.telegram import (
-            send_duplicate_disambiguation_prompt,
-        )
-
-        try:
-            await send_duplicate_disambiguation_prompt(
-                outcome.pending_duplicate_disambiguation, get_telegram_chat_id()
-            )
-        except Exception as exc:
-            logger.warning("Settle duplicate prompt failed: %s", exc)
-
     return RedirectResponse(url=f"/statements/{upload_id}", status_code=303)
 
 

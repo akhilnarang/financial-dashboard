@@ -1,10 +1,11 @@
-"""A minimal, read-only MCP server over stateless Streamable HTTP.
+"""A minimal MCP server over stateless Streamable HTTP.
 
 It speaks the subset of the Model Context Protocol that a tool server needs:
 ``initialize``, ``ping``, ``tools/list`` and ``tools/call``. Each POST holds one
 JSON-RPC message and gets one JSON reply. There is no session and no event
-stream. The tools are the assistant's reads and reports, built from the same
-contracts, so an MCP client and the Telegram assistant see the same data.
+stream. The read and report tools are the assistant's, built from the same
+contracts, so an MCP client and the Telegram assistant see the same data. The
+write tools call the same services as the web page and the JSON API.
 """
 
 import html
@@ -21,7 +22,10 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 from pydantic.types import StrictInt, StrictStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from financial_dashboard.db import StatementUpload
 
 from financial_dashboard.schemas.receivables import ReceivableRead
 from financial_dashboard.services.assistant.context import ToolResult
@@ -51,6 +55,11 @@ from financial_dashboard.services.categorization.normalize import (
 )
 from financial_dashboard.services.categorization.vocabulary import get_active_slugs
 from financial_dashboard.services.settings import get_redact_name_tokens
+from financial_dashboard.services.statement_payments import (
+    set_statement_payment_status,
+    settle_provisional_payment,
+    statement_payments,
+)
 
 # The newest version first. A client that asks for another gets the newest.
 # 2025-03-26 is left out: it allows batches, which this server does not take.
@@ -58,7 +67,8 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
 SERVER_NAME = "financial-dashboard"
 SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
-Read-only access to one person's bank, card, investment and cashflow records.
+Access to one person's bank, card, investment and cashflow records. Most tools
+only read. set_card_bill_status and settle_card_payment change a card bill.
 Amounts are in INR unless a row names another currency. Dates are YYYY-MM-DD.
 A financial year (FY) runs from 1 April to 31 March.
 For totals, use a report tool: get_cashflow_summary, get_investment_flows or
@@ -66,7 +76,9 @@ show_transactions. Their totals follow the dashboard's rules for excluded rows
 and account scope, so never add up rows from list_transactions yourself.
 list_transactions returns at most 20 rows. Narrow it with filters, such as
 search for a merchant, a category slug, an account_id from list_accounts, or a
-date range. Names that the owner hides read as [redacted-name]."""
+date range. Names that the owner hides read as [redacted-name].
+For a card bill, list_card_payments gives the statement_id, the payments that
+pay it and the provisional payment SMS that settle_card_payment can record."""
 EMPTY_LIST_HINT = (
     "No row matched every filter. list_accounts gives the account and card ids "
     "for account_id and card_id, and the server instructions list the category "
@@ -79,6 +91,31 @@ INVALID_PARAMS = -32602
 # An Indian PAN, which a CAS snapshot label can hold.
 PAN = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^>]+>")
+
+
+class ListCardPayments(StrictModel):
+    """Read the payment state of the current bill of one credit card account."""
+
+    name: Literal["list_card_payments"]
+    account_id: StrictInt = Field(gt=0)
+
+
+class SetCardBillStatus(StrictModel):
+    """Mark a card bill paid or unpaid by hand."""
+
+    name: Literal["set_card_bill_status"]
+    statement_id: StrictInt = Field(gt=0)
+    status: Literal["paid", "unpaid"]
+
+
+class SettleCardPayment(StrictModel):
+    """Record a provisional payment SMS as a credit of a card bill."""
+
+    name: Literal["settle_card_payment"]
+    statement_id: StrictInt = Field(gt=0)
+    sms_id: StrictInt = Field(gt=0)
+
+
 READ_TOOLS = (ListTransactions, ListAccounts, ListReceivables)
 REPORT_TOOLS = (
     ShowTransactions,
@@ -88,6 +125,7 @@ REPORT_TOOLS = (
     GetNetworth,
     GetCardDues,
 )
+CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
 McpCall: TypeAlias = Annotated[
     ListTransactions
     | ListAccounts
@@ -97,12 +135,15 @@ McpCall: TypeAlias = Annotated[
     | GetInvestmentFlows
     | GetHoldings
     | GetNetworth
-    | GetCardDues,
+    | GetCardDues
+    | ListCardPayments
+    | SetCardBillStatus
+    | SettleCardPayment,
     Field(discriminator="name"),
 ]
 CALL_ADAPTER: TypeAdapter[McpCall] = TypeAdapter(McpCall)
 TOOL_MODELS: dict[str, type[StrictModel]] = {
-    tool_name(model): model for model in (*READ_TOOLS, *REPORT_TOOLS)
+    tool_name(model): model for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS)
 }
 TOOL_DESCRIPTIONS = {
     "list_transactions": (
@@ -133,6 +174,19 @@ TOOL_DESCRIPTIONS = {
     "get_card_dues": (
         "Report the latest bill, due date and payment status of each credit card."
     ),
+    "list_card_payments": (
+        "Read the current bill of one credit card account: statement_id, amount "
+        "due, payment status, the credits that pay it, and the provisional "
+        "payment SMS (sms_id) that no credit pays yet."
+    ),
+    "set_card_bill_status": (
+        "Mark a card bill paid or unpaid by hand. Paid sets the full amount due "
+        "as paid. Use it when the bank sent no payment alert."
+    ),
+    "settle_card_payment": (
+        "Record a provisional payment SMS from list_card_payments as a credit "
+        "of the bill, when the bank never sends the settlement message."
+    ),
 }
 
 
@@ -145,7 +199,7 @@ class McpModel(BaseModel):
 
 
 class ToolAnnotations(McpModel):
-    """The behaviour hints of a tool. Every tool here only reads.
+    """The behaviour hints of a tool. The defaults are those of a read.
 
     Attributes:
         read_only_hint: The tool changes nothing.
@@ -158,6 +212,16 @@ class ToolAnnotations(McpModel):
     destructive_hint: bool = False
     idempotent_hint: bool = True
     open_world_hint: bool = False
+
+
+# The write tools. Marking a bill overwrites its paid state and stops its
+# reminders. A settle adds a credit, and a repeat adds none.
+TOOL_ANNOTATIONS = {
+    "set_card_bill_status": ToolAnnotations(
+        read_only_hint=False, destructive_hint=True
+    ),
+    "settle_card_payment": ToolAnnotations(read_only_hint=False),
+}
 
 
 class McpTool(McpModel):
@@ -314,7 +378,7 @@ async def handle_message(
     """Answer one JSON-RPC message.
 
     Args:
-        session: The request session. The tools only read.
+        session: The request session. A write tool commits on it.
         message: The decoded request body.
 
     Returns:
@@ -408,7 +472,8 @@ async def call_tool(
         arguments: The tool arguments, without the tool name.
 
     Returns:
-        The tool result: the redacted rows of a read, or the text of a report.
+        The tool result: the redacted rows of a read, the text of a report, or
+        the payment state of a card bill after a card tool.
     """
     if "name" in arguments:
         return _tool_error("invalid arguments: name is the tool, not an argument")
@@ -422,6 +487,8 @@ async def call_tool(
         return _tool_error(f"invalid arguments: {problems}")
     tokens = get_redact_name_tokens()
     match call:
+        case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
+            return await _card_tool(session, call, tokens)
         case ListTransactions():
             try:
                 rows = await read_transactions(session, call)
@@ -464,6 +531,69 @@ async def call_tool(
     )
 
 
+async def _card_tool(
+    session: AsyncSession,
+    call: ListCardPayments | SetCardBillStatus | SettleCardPayment,
+    tokens: tuple[str, ...],
+) -> CallToolResult:
+    """Run a card bill tool and return the payment state of the bill.
+
+    Args:
+        session: The request session.
+        call: The card bill tool call.
+        tokens: The names to hide.
+
+    Returns:
+        The payment state as JSON text, or a tool error.
+    """
+    match call:
+        case ListCardPayments(account_id=account_id):
+            statement_id = await session.scalar(
+                select(StatementUpload.id).where(
+                    StatementUpload.account_id == account_id,
+                    StatementUpload.is_active.is_(True),
+                )
+            )
+            if statement_id is None:
+                return _tool_error(
+                    "That account has no current card bill. list_accounts gives "
+                    "the credit card account ids."
+                )
+        case SetCardBillStatus(statement_id=statement_id, status=status):
+            match await set_statement_payment_status(
+                session,
+                statement_id,
+                "mark_paid" if status == "paid" else "mark_unpaid",
+            ):
+                case "not_found":
+                    return _tool_error("No card bill has that statement_id.")
+                case "replaced":
+                    return _tool_error("A newer statement replaced that bill.")
+        case SettleCardPayment(statement_id=statement_id, sms_id=sms_id):
+            result = await settle_provisional_payment(session, statement_id, sms_id)
+            if result.error:
+                return _tool_error(_redact(result.error, tokens))
+    payments = await statement_payments(session, statement_id)
+    if payments is None:
+        return _tool_error("No card bill has that statement_id.")
+    # Other tools show no card number. The last four digits tell cards apart.
+    shown = payments.model_copy(
+        update={
+            "pending": [
+                row.model_copy(update={"card_mask": row.card_mask[-4:]})
+                for row in payments.pending
+            ],
+            "settled": [
+                row.model_copy(
+                    update={"counterparty": _redact(row.counterparty, tokens)}
+                )
+                for row in payments.settled
+            ],
+        }
+    )
+    return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
 def _redact(text: str, tokens: tuple[str, ...]) -> str:
     """Hide configured names, long numbers, phone numbers and PANs in one line.
 
@@ -496,6 +626,7 @@ def _tool(name: str) -> McpTool:
     return McpTool(
         name=name,
         description=TOOL_DESCRIPTIONS[name],
+        annotations=TOOL_ANNOTATIONS.get(name, ToolAnnotations()),
         input_schema=input_schema,
         output_schema=(
             ToolResult.model_json_schema(mode="serialization")

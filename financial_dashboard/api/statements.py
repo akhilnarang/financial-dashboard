@@ -23,6 +23,11 @@ from financial_dashboard.services.statement_previews import (
     preview_statement_reconciliation,
     reconciliation_lists,
 )
+from financial_dashboard.services.statement_payments import (
+    set_statement_payment_status,
+    settle_provisional_payment,
+    statement_payments,
+)
 from financial_dashboard.services.statement_reads import (
     get_bank_statement_detail,
     get_bank_statements_by_ids,
@@ -194,6 +199,103 @@ async def cc_statement_detail(
         return statement
 
     raise NotFoundException(detail="CC statement not found")
+
+
+@router.get("/statements/cc/{statement_id}/payments")
+async def cc_statement_payments(
+    statement_id: Annotated[DatabaseId, Path()],
+    response: Response,
+    session: AsyncSessionDep,
+) -> statement_schemas.CcStatementPaymentsResponse:
+    """Return the payment status, the paying credits and the pending SMS.
+
+    Args:
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The payment state. The route answers 404 when the statement does not exist.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    if payments := await statement_payments(session, statement_id):
+        return payments
+    raise NotFoundException(detail="CC statement not found")
+
+
+@router.post("/statements/cc/{statement_id}/payment")
+async def cc_statement_payment(
+    statement_id: Annotated[DatabaseId, Path()],
+    payload: statement_schemas.CcStatementPaymentUpdate,
+    response: Response,
+    session: AsyncSessionDep,
+) -> statement_schemas.CcStatementPaymentsResponse:
+    """Mark a CC statement paid or unpaid by hand.
+
+    Mark paid sets the full amount due as paid. Mark unpaid starts the
+    reminders again and keeps the amount that bank credits paid.
+
+    Args:
+        statement_id: The ID of the statement.
+        payload: The action.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The new payment state. The route answers 404 when the statement does not
+        exist and 409 when a newer statement replaced it.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    match await set_statement_payment_status(session, statement_id, payload.action):
+        case "not_found":
+            raise NotFoundException(detail="CC statement not found")
+        case "replaced":
+            raise ConflictException(detail="A newer statement replaced this one")
+    payments = await statement_payments(session, statement_id)
+    if payments is None:
+        raise NotFoundException(detail="CC statement not found")
+    return payments
+
+
+@router.post("/statements/cc/{statement_id}/settle-sms/{sms_id}")
+async def cc_statement_settle_sms(
+    statement_id: Annotated[DatabaseId, Path()],
+    sms_id: Annotated[DatabaseId, Path()],
+    response: Response,
+    session: AsyncSessionDep,
+) -> statement_schemas.CcStatementSettleResponse:
+    """Make a pending provisional payment SMS a credit of the statement.
+
+    Use it when the bank never sends the settlement message. ``pending`` of the
+    payments route lists the SMS that can be settled. A repeated call adds no
+    second credit.
+
+    Args:
+        statement_id: The ID of the statement.
+        sms_id: The ID of the provisional payment SMS.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The credit that pays the SMS. The route answers 404 when the statement or
+        the SMS does not exist, 409 when a newer statement replaced it or a credit
+        of the same amount waits for a Telegram answer, and 422 when the SMS is not
+        a pending payment of the statement or does not parse.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    result = await settle_provisional_payment(session, statement_id, sms_id)
+    match result.status:
+        case "settled" | "already_settled":
+            return statement_schemas.CcStatementSettleResponse(
+                transaction_id=result.transaction_id,
+                already_settled=result.status == "already_settled",
+            )
+        case "statement_not_found" | "sms_not_found":
+            raise NotFoundException(detail=result.error)
+        case "replaced" | "deferred":
+            raise ConflictException(detail=result.error)
+        case _:
+            raise UnprocessableEntityException(detail=result.error)
 
 
 @router.post("/statements/cc/{statement_id}/parse-preview")
