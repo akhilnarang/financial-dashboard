@@ -194,8 +194,8 @@ async def _find_cc_account_by_total_due(
     Some banks print the total rounded to whole rupees, and the owner pays
     the exact balance in paise. With ``rounded``, a whole-rupee total less
     than one rupee from ``amount`` matches instead. It must still be the only
-    match, and a total that does not parse refuses the guess. The caller runs
-    this after the exact tiers.
+    match. An exact total or a total that does not parse refuses the guess.
+    The caller runs this only when no remaining balance matches.
 
     Args:
         session: The database session.
@@ -227,7 +227,7 @@ async def _find_cc_account_by_total_due(
 
     target = Decimal(str(amount))
     matches: list[int] = []
-    unreadable = False
+    refuse = False
     for upload in uploads:
         if upload.total_amount_due is None:
             continue
@@ -240,16 +240,17 @@ async def _find_cc_account_by_total_due(
                 upload.id,
                 upload.total_amount_due,
             )
-            unreadable = True
+            refuse = True
             continue
         if rounded:
+            refuse = refuse or due == target
             hit = due == due.to_integral_value() and 0 < abs(due - target) < 1
         else:
             hit = due == target
         if hit:
             matches.append(upload.account_id)
 
-    if rounded and unreadable:
+    if rounded and refuse:
         return None
     if len(matches) == 1:
         return matches[0]
@@ -372,11 +373,13 @@ async def resolve_cc_payment_account(
         await session.flush()
         return None
 
-    # Every candidate has a statement here. A bill printed in whole rupees
-    # can still single out the card of a payment in paise.
-    rounded_match = await _find_cc_account_by_total_due(
-        session, txn_row.bank, txn_row.amount, candidate_ids, rounded=True
-    )
+    # Every candidate has a statement, and no balance matches exactly. A bill
+    # printed in whole rupees can still single out a payment in paise.
+    rounded_match = None
+    if not has_untracked and not outstanding_matches:
+        rounded_match = await _find_cc_account_by_total_due(
+            session, txn_row.bank, txn_row.amount, candidate_ids, rounded=True
+        )
     if rounded_match is not None:
         txn_row.account_id = rounded_match
         await session.flush()

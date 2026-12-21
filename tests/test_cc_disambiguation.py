@@ -157,9 +157,14 @@ async def test_rounded_total_matches_a_payment_in_paise(session):
     # An exact remaining balance wins over a rounded total.
     exact_left = ("2,116.76", Decimal("500"))
     assert await resolve("b3", [("1,617.00", None), exact_left]) == 1
-    # Two rounded totals, or a card with no bill, refuse to guess.
+    # Two rounded totals, a card with no bill, two exact totals or two exact
+    # balances next to a rounded total: each refuses to guess.
     assert await resolve("b4", [("1,617.00", None), ("1,616.00", None)]) is None
     assert await resolve("b5", [("1,617.00", None)], bare_card=True) is None
+    two_exact = [("1,616.76", None), ("1,616.76", None), ("1,617.00", None)]
+    assert await resolve("b6", two_exact) is None
+    two_left = [exact_left, ("3,116.76", Decimal("1500")), ("1,617.00", None)]
+    assert await resolve("b7", two_left) is None
 
 
 @pytest.mark.anyio
