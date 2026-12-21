@@ -6,6 +6,8 @@ and starts payment tracking. A dry run parses and reconciles only.
 """
 
 import asyncio
+import tempfile
+from pathlib import Path
 from typing import NamedTuple
 
 from cc_parser.parsers.models import ParsedStatement
@@ -22,10 +24,10 @@ from financial_dashboard.services.reminders import track_or_resync_payment
 from financial_dashboard.services.snapshots import emit_cc_snapshot
 from financial_dashboard.services.statement_settlement import ask_about_held_rows
 from financial_dashboard.services.statements.cc import (
-    _parse_pdf_bytes_sync,
     enrich_matched_transactions,
     import_missing_cc_txns,
     load_account_card_masks,
+    parse_statement,
     reconcile_statement,
     reconciliation_to_json,
 )
@@ -35,6 +37,29 @@ from financial_dashboard.services.statements.cycle import (
 )
 from financial_dashboard.services.statements.skip_summary import import_skip_summary
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
+
+
+def _parse_named_pdf(
+    content: bytes, name: str, password: str | None, bank: str
+) -> ParsedStatement:
+    """Parse PDF bytes from a temporary file that keeps the upload name.
+
+    Some cc-parser profiles read the card number from the file name, so a
+    dry run must parse a file of the same name as a stored upload.
+
+    Args:
+        content: Raw PDF bytes.
+        name: The sanitized upload file name.
+        password: PDF password, or None.
+        bank: The bank of the account.
+
+    Returns:
+        The parsed statement.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / name
+        path.write_bytes(content)
+        return parse_statement(path, password, bank)
 
 
 class ManualCcUploadResult(NamedTuple):
@@ -83,9 +108,14 @@ async def upload_cc_statement(
     safe_name = safe_upload_filename(filename)
     file_path = None if dry_run else save_statement_pdf(content, safe_name)
     try:
-        parsed = await asyncio.to_thread(
-            _parse_pdf_bytes_sync, content, password, account.bank
-        )
+        if file_path is None:
+            parsed = await asyncio.to_thread(
+                _parse_named_pdf, content, safe_name, password, account.bank
+            )
+        else:
+            parsed = await asyncio.to_thread(
+                parse_statement, file_path, password, account.bank
+            )
     except Exception as e:
         error_msg = str(e)
         if file_path is None:

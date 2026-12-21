@@ -291,7 +291,7 @@ class CcStatementUploadResponse(StatementReconciliationLists):
     status: str
     error: str | None
     bank: str | None
-    card_number: str | None
+    card_mask: str | None
     due_date: str | None
     total_amount_due: str | None
     imported_count: Annotated[int, Field(ge=0)]

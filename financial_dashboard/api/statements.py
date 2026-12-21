@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, File, Form, Path, Query, Response, UploadFile
 
 from financial_dashboard.api.query import inclusive_datetime_bounds
+from financial_dashboard.core.masks import display_mask
 from financial_dashboard.core.uploads import read_bounded_pdf
 from financial_dashboard.core.deps import AsyncSessionDep
 from financial_dashboard.exceptions import (
@@ -104,7 +105,7 @@ async def cc_statement_upload(
         status=upload.status if upload else "preview",
         error=upload.error if upload else None,
         bank=parsed.bank if parsed else None,
-        card_number=parsed.card_number if parsed else None,
+        card_mask=display_mask(parsed.card_number) if parsed else None,
         due_date=parsed.due_date if parsed else None,
         total_amount_due=parsed.statement_total_amount_due if parsed else None,
         imported_count=(upload.imported_count or 0) if upload else 0,
