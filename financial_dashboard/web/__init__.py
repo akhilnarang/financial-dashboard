@@ -19,6 +19,7 @@ from financial_dashboard.web import (
     sources,
     statements,
     transactions,
+    transfer_pairs,
     networth,
 )
 
@@ -42,6 +43,7 @@ def get_router() -> APIRouter:
     router.include_router(accounts.router)
     router.include_router(networth.router)
     router.include_router(receivables.router)
+    router.include_router(transfer_pairs.router)
     router.include_router(cas.router)
     router.include_router(sources.router)
     router.include_router(rules.router)

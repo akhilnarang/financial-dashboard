@@ -85,10 +85,10 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 12
+    assert len(tools) == 14
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
-    } == {"set_card_bill_status", "settle_card_payment"}
+    } == {"set_card_bill_status", "settle_card_payment", "pair_self_transfer"}
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]

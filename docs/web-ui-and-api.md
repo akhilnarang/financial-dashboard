@@ -11,6 +11,7 @@
 - **Email Sources** (`/sources`): CRUD for Gmail/Fastmail credentials. Test connectivity with `POST /api/sources/{id}/test`.
 - **Rules** (`/rules`): CRUD for fetch rules (sender, subject, folder, bank, source assignment). Rules can be enabled/disabled individually.
 - **Owed** (`/receivables`): Read-only lists of open receivables ("Owed to me") and payables ("I owe") with amount, paid, outstanding, and links to the charge and payment rows.
+- **Pairs** (`/transfer-pairs`): Self-transfer legs with no other leg, each with candidate rows on another bank account (opposite direction, amount within ₹1, date within 3 days). **Pair** makes a candidate a self-transfer.
 - **Statements** (`/statements`): CC statement upload, reconciliation view, import controls, retry with password, and reprocess-failed-emails action.
 
 ## API Routes
@@ -28,6 +29,8 @@
 | `GET` | `/api/merchant-rules` | List merchant→category rules |
 | `POST` | `/api/merchant-rules` | Add or update a rule (`{"pattern", "category", "priority"?}`); the next categorization uses it |
 | `DELETE` | `/api/merchant-rules/{id}` | Deactivate a rule; the next categorization stops using it, and a restart does not reseed it |
+| `GET` | `/api/reconcile/transfer-pairs` | List unpaired self-transfer legs with their candidate rows, nearest first. Read only |
+| `POST` | `/api/reconcile/transfer-pairs/{leg_id}/{candidate_id}` | Make a listed candidate a self-transfer. Adds no row; a repeat returns `already_paired: true`. 404 for a missing row, 409 when the rows changed after the list |
 | `GET` | `/api/receivables?status=open` | List receivables with `paid`, `outstanding`, and linked row ids |
 | `POST` | `/api/receivables` | Create a receivable (`kind` defaults to `receivable`, or `payable`; `person`, `amount`, `note`, optional `charge_transaction_ids`/`payment_transaction_ids`) |
 | `PATCH` | `/api/receivables/{id}` | Change `amount`, `note`, `status`, or `person` |
@@ -37,6 +40,6 @@
 | `POST` | `/api/statements/cc/{id}/payment` | Mark a CC statement paid or unpaid by hand (`{"action": "mark_paid"}` or `"mark_unpaid"`). 409 when a newer statement replaced it |
 | `POST` | `/api/statements/cc/{id}/settle-sms/{sms_id}` | Record a pending provisional payment SMS as a credit of the statement, when the bank never sends the settlement message. A repeated call adds no second credit. 409 when a credit of the same amount waits for a Telegram answer |
 | `POST` | `/api/statements/cc/upload`, `/api/statements/bank/upload` | Upload a statement PDF as a multipart form (`account_id`, `file`, optional `password`, `dry_run`). `dry_run` defaults to `true`: parse and reconcile only. `dry_run=false` stores the statement and imports its missing rows, like the upload form. 404 for an unknown account of that type, 422 when a dry run does not parse |
-| `POST` | `/api/mcp` | MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`), reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`), and card bill tools (`list_card_payments`; the writes `set_card_bill_status` and `settle_card_payment`) |
+| `POST` | `/api/mcp` | MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`), reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`), card bill tools (`list_card_payments`; the writes `set_card_bill_status` and `settle_card_payment`), and self-transfer pair tools (`list_self_transfer_pairs`; the write `pair_self_transfer`) |
 
 All other routes are HTML (Jinja2 templates). Form submissions use POST + redirect (PRG pattern).
