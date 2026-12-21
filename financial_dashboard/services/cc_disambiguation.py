@@ -188,6 +188,20 @@ async def _find_cc_account_by_total_due(
     ``bank`` has an active (unpaid/partially-paid/late) statement whose
     total matches ``amount`` exactly. Returns ``None`` on zero or
     multiple hits (caller falls back to outstanding-based fallbacks).
+
+    Some banks print the total rounded to whole rupees, and the owner pays
+    the exact balance in paise. When no total matches exactly, a whole-rupee
+    total less than one rupee from ``amount`` matches. It must still be the
+    only match.
+
+    Args:
+        session: The database session.
+        bank: The bank of the payment, for the log.
+        amount: The payment amount.
+        candidate_ids: The credit card accounts of the bank.
+
+    Returns:
+        The matched account ID, or None.
     """
     from financial_dashboard.services.reminders import ACTIVE_STATUSES
     from financial_dashboard.services.statements.cc import parse_cc_amount
@@ -209,6 +223,7 @@ async def _find_cc_account_by_total_due(
 
     target = Decimal(str(amount))
     matches: list[int] = []
+    rounded: list[int] = []
     for upload in uploads:
         if upload.total_amount_due is None:
             continue
@@ -224,7 +239,11 @@ async def _find_cc_account_by_total_due(
             continue
         if due == target:
             matches.append(upload.account_id)
+        elif due == due.to_integral_value() and abs(due - target) < 1:
+            rounded.append(upload.account_id)
 
+    if not matches:
+        matches = rounded
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:

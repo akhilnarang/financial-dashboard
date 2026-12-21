@@ -116,6 +116,32 @@ async def test_multiple_matches_returns_none(session):
 
 
 @pytest.mark.anyio
+async def test_rounded_total_matches_a_payment_in_paise(session):
+    """A bank prints 1,617.00 and the owner pays the exact 1,616.76. The
+    rounded total matches when it is the only one. Two totals that round
+    near the payment refuse to guess."""
+    a, b, c = await _seed_three_indusind_ccs(session)
+    session.add_all(
+        [
+            _stmt(account_id=a, total="1,617.00"),
+            _stmt(account_id=b, total="1,616.80"),
+            _stmt(account_id=c, total="500.00"),
+        ]
+    )
+    await session.flush()
+    t = await _txn(session, amount=Decimal("1616.76"))
+    assert await resolve_cc_payment_account(session, t) is None
+    assert t.account_id == a
+
+    session.add(_stmt(account_id=c, total="1,616.00", due_date="20/06/2026"))
+    await session.flush()
+    t = await _txn(session, amount=Decimal("1616.76"))
+    out = await resolve_cc_payment_account(session, t)
+    assert t.account_id is None
+    assert out is not None
+
+
+@pytest.mark.anyio
 async def test_paid_and_undated_statements_are_excluded(session):
     """A PAID statement, one with no due_date and one on another bank are
     not candidates, even when their totals match the payment."""
