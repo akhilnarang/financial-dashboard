@@ -150,22 +150,24 @@ def _missing_statements(
     ]
 
 
-def _unpaired_self_transfers(
-    date_from: datetime.date,
-    date_to: datetime.date,
-    rows: Sequence[TransactionRead],
-) -> UnpairedSelfTransfers:
-    """Pair self-transfer legs and return the in-range legs left over.
+def self_transfer_partners(rows: Sequence[TransactionRead]) -> dict[int, int]:
+    """Pair the self-transfer legs among the rows.
 
     A partner is an opposite leg on another account, within ₹1 and 3 days.
     The first pass pairs legs with the same reference. The second pass pairs
     the nearest partner. Each row pairs once.
+
+    Args:
+        rows: Dated rows. Only the self-transfer rows count.
+
+    Returns:
+        The partner of each paired leg, in both directions.
     """
     legs = sorted(
         (r for r in rows if r.category == SELF_TRANSFER_SLUG),
         key=lambda r: (_day(r), r.id),
     )
-    paired: set[int] = set()
+    partner: dict[int, int] = {}
 
     def partners(leg: TransactionRead) -> list[TransactionRead]:
         """Return unpaired opposite legs on another account that fit the window.
@@ -180,7 +182,7 @@ def _unpaired_self_transfers(
         return [
             r
             for r in legs
-            if r.id not in paired
+            if r.id not in partner
             and r.account_id != leg.account_id
             and r.direction != leg.direction
             and _normalized_currency(r.currency) == _normalized_currency(leg.currency)
@@ -207,7 +209,7 @@ def _unpaired_self_transfers(
     # ponytail: O(n^2) scan; a range holds a few hundred self-transfers at most.
     for by_reference in (True, False):
         for leg in legs:
-            if leg.id in paired:
+            if leg.id in partner:
                 continue
             rivals = [
                 r for r in partners(leg) if not by_reference or shares_reference(leg, r)
@@ -221,10 +223,25 @@ def _unpaired_self_transfers(
                         r.id,
                     ),
                 )
-                paired.update((leg.id, best.id))
+                partner[leg.id], partner[best.id] = best.id, leg.id
+    return partner
+
+
+def _unpaired_self_transfers(
+    date_from: datetime.date,
+    date_to: datetime.date,
+    rows: Sequence[TransactionRead],
+) -> UnpairedSelfTransfers:
+    """Pair self-transfer legs and return the in-range legs left over."""
+    paired = self_transfer_partners(rows)
     orphans = [
-        r for r in legs if r.id not in paired and date_from <= _day(r) <= date_to
+        r
+        for r in rows
+        if r.category == SELF_TRANSFER_SLUG
+        and r.id not in paired
+        and date_from <= _day(r) <= date_to
     ]
+    orphans.sort(key=lambda r: (_day(r), r.id))
     return UnpairedSelfTransfers(
         net=sum((_signed(r) for r in orphans if _is_inr(r)), Decimal(0)),
         items=orphans,

@@ -169,23 +169,25 @@ async def test_transfer_pair_suggested_then_confirmed_once(client, session):
         [leg, near, far, lone, same_account, voided, Category(slug="self_transfer")]
     )
     await session.commit()
+    # A confirm commits on the shared session and expires these objects.
+    leg_id, near_id, far_id, lone_id = leg.id, near.id, far.id, lone.id
 
     body = (await client.get("/api/reconcile/transfer-pairs")).json()
     assert [(s["leg"]["id"], [c["id"] for c in s["candidates"]]) for s in body] == [
-        (leg.id, [near.id, far.id])
+        (leg_id, [near_id, far_id])
     ]
 
     page = (await client.get("/transfer-pairs")).text
-    assert f'action="/transfer-pairs/{leg.id}/{far.id}"' in page
+    assert f'action="/transfer-pairs/{leg_id}/{far_id}"' in page
 
-    url = f"/api/reconcile/transfer-pairs/{leg.id}/{near.id}"
+    url = f"/api/reconcile/transfer-pairs/{leg_id}/{near_id}"
     assert (await client.post(url)).json()["already_paired"] is False
     assert (await client.post(url)).json()["already_paired"] is True
     # The web form repeats it as well, with no error.
-    repeat = await client.post(f"/transfer-pairs/{leg.id}/{near.id}")
+    repeat = await client.post(f"/transfer-pairs/{leg_id}/{near_id}")
     assert repeat.headers["location"] == "/transfer-pairs"
     # The leg is paired now, so the list is stale for the other candidate.
-    stale = await client.post(f"/api/reconcile/transfer-pairs/{leg.id}/{far.id}")
+    stale = await client.post(f"/api/reconcile/transfer-pairs/{leg_id}/{far_id}")
     assert stale.status_code == 409
 
     await session.refresh(near)
@@ -193,4 +195,4 @@ async def test_transfer_pair_suggested_then_confirmed_once(client, session):
     assert (near.category, far.category) == ("self_transfer", None)
     assert (await client.get("/api/reconcile/transfer-pairs")).json() == []
     rows = (await client.get("/api/reconcile", params=RANGE)).json()
-    assert [i["id"] for i in rows["unpaired_self_transfers"]["items"]] == [lone.id]
+    assert [i["id"] for i in rows["unpaired_self_transfers"]["items"]] == [lone_id]

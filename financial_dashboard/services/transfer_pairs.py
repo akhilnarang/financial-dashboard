@@ -6,10 +6,9 @@ are weak evidence, so this module only suggests a candidate. The owner
 confirms one, and the confirm makes the candidate a self-transfer.
 """
 
-import datetime
 from typing import Literal, NamedTuple
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -20,10 +19,11 @@ from financial_dashboard.services.cashflow.buckets import SELF_TRANSFER_SLUG
 from financial_dashboard.services.categorization.manual import (
     assign_category_no_commit,
 )
+from financial_dashboard.services.categorization.rules import is_fd_counterparty
 from financial_dashboard.services.reconcile import (
     PAIR_WINDOW,
     SELF_TRANSFER_AMOUNT_TOLERANCE,
-    _unpaired_self_transfers,
+    self_transfer_partners,
 )
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import _normalized_currency
@@ -55,11 +55,13 @@ def _fits(leg: TransactionRead, other: TransactionRead) -> bool:
 
     Returns:
         True when the row is on another account, in the opposite direction, in
-        the same currency, within the amount tolerance and the pair window.
+        the same currency, within the amount tolerance and the pair window. A
+        fixed deposit is an investment, so it never fits.
     """
     assert leg.transaction_date is not None and other.transaction_date is not None
     return (
-        other.account_id != leg.account_id
+        not is_fd_counterparty(other.counterparty, other.bank)
+        and other.account_id != leg.account_id
         and other.direction != leg.direction
         and _normalized_currency(other.currency) == _normalized_currency(leg.currency)
         and abs(other.amount - leg.amount) <= SELF_TRANSFER_AMOUNT_TOLERANCE
@@ -92,6 +94,19 @@ async def _bank_rows(session: AsyncSession, *where) -> list[TransactionRead]:
     return [transaction_read(t) for t in txns]
 
 
+async def _partners(session: AsyncSession) -> dict[int, int]:
+    """Pair the self-transfer legs over all dates as the reconcile report does.
+
+    Args:
+        session: The request session.
+
+    Returns:
+        The partner of each paired leg, in both directions.
+    """
+    legs = await _bank_rows(session, Transaction.category == SELF_TRANSFER_SLUG)
+    return self_transfer_partners(legs)
+
+
 async def _orphans(session: AsyncSession) -> list[TransactionRead]:
     """Return the self-transfer legs that the reconcile report cannot pair.
 
@@ -99,10 +114,11 @@ async def _orphans(session: AsyncSession) -> list[TransactionRead]:
         session: The request session.
 
     Returns:
-        The unpaired legs over all dates.
+        The unpaired legs over all dates, oldest first.
     """
     legs = await _bank_rows(session, Transaction.category == SELF_TRANSFER_SLUG)
-    return _unpaired_self_transfers(datetime.date.min, datetime.date.max, legs).items
+    partners = self_transfer_partners(legs)
+    return [leg for leg in legs if leg.id not in partners]
 
 
 async def suggest_transfer_pairs(
@@ -166,7 +182,7 @@ async def confirm_transfer_pair(
     adds a row. It refuses when the leg or the candidate changed after the
     list: the leg is paired, a row is voided or the candidate no longer fits.
     A repeat of a confirm that succeeded changes nothing. This function
-    commits.
+    commits, and it rolls back an open transaction of the session first.
 
     Args:
         session: The request session.
@@ -176,6 +192,28 @@ async def confirm_transfer_pair(
     Returns:
         ``paired`` after a change, ``already_paired`` for a repeat,
         ``not_found`` when a row does not exist and ``refused`` otherwise.
+    """
+    # Close the read transaction, then take the write lock first: two
+    # confirms for one leg must not both see it unpaired.
+    await session.rollback()
+    async with session.begin():
+        if session.get_bind().dialect.name == "sqlite":
+            await session.execute(text("BEGIN IMMEDIATE"))
+        return await _confirm_locked(session, leg_id, candidate_id)
+
+
+async def _confirm_locked(
+    session: AsyncSession, leg_id: int, candidate_id: int
+) -> PairResult:
+    """Check and apply one pair confirm inside the write transaction.
+
+    Args:
+        session: The session, in a transaction that holds the write lock.
+        leg_id: The id of the unpaired self-transfer leg.
+        candidate_id: The id of the chosen candidate.
+
+    Returns:
+        The result of the confirm. A refusal changes nothing.
     """
     loaded = {
         row.id: row
@@ -188,12 +226,12 @@ async def confirm_transfer_pair(
         return PairResult("refused", "The leg is not a self-transfer.")
     if not _fits(leg, candidate):
         return PairResult("refused", "The candidate does not fit the leg.")
-    orphan_ids = {row.id for row in await _orphans(session)}
+    partners = await _partners(session)
     if candidate.category == SELF_TRANSFER_SLUG:
-        if leg_id in orphan_ids or candidate_id in orphan_ids:
-            return PairResult("refused", "The candidate is a self-transfer already.")
-        return PairResult("already_paired")
-    if leg_id not in orphan_ids:
+        if partners.get(leg_id) == candidate_id:
+            return PairResult("already_paired")
+        return PairResult("refused", "The candidate is a self-transfer already.")
+    if leg_id in partners:
         return PairResult("refused", "The leg is paired already.")
     savepoint = await session.begin_nested()
     assigned = await assign_category_no_commit(
@@ -203,10 +241,9 @@ async def confirm_transfer_pair(
         await savepoint.rollback()
         return PairResult("refused", "The self_transfer category does not exist.")
     await session.flush()
-    # The report pairs greedily, so the new leg can pair with another orphan.
-    if leg_id in {row.id for row in await _orphans(session)}:
+    # The report pairs greedily, so the candidate can pair with another leg.
+    if (await _partners(session)).get(leg_id) != candidate_id:
         await savepoint.rollback()
         return PairResult("refused", "The candidate pairs with another leg.")
     await savepoint.commit()
-    await session.commit()
     return PairResult("paired")
