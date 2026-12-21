@@ -85,10 +85,23 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 12
+    assert len(tools) == 18
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
-    } == {"set_card_bill_status", "settle_card_payment"}
+    } == {
+        "set_card_bill_status",
+        "settle_card_payment",
+        "create_account",
+        "update_account",
+        "delete_account",
+        "add_card",
+        "update_card",
+        "delete_card",
+    }
+    # No account tool takes the statement password through a model.
+    assert (
+        "statement_password" not in tools["update_account"]["inputSchema"]["properties"]
+    )
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]
@@ -174,6 +187,32 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+    added = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "add_card",
+                "arguments": {
+                    "account_id": card.id,
+                    "card_mask": "XX0009",
+                    "label": "Pat Holder",
+                },
+            },
+        )
+    )["result"]
+    assert [c["label"] for c in json.loads(added["content"][0]["text"])["cards"]] == [
+        "[redacted-name]"
+    ]
+    kept = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "delete_account", "arguments": {"account_id": card.id}},
+        )
+    )["result"]
+    assert json.loads(kept["content"][0]["text"])["deleted"] is False
+    assert await session.get(Account, card.id) is not None
     assert (await rpc(client, "resources/list"))["error"]["code"] == -32601
     # A request id is never null, and a body must be one JSON-RPC object.
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):

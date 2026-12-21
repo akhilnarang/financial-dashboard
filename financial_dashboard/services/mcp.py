@@ -9,8 +9,9 @@ write tools call the same services as the web page and the JSON API.
 """
 
 import html
+import json
 import re
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Literal, TypeAlias, cast
 
 from pydantic import (
     BaseModel,
@@ -21,11 +22,13 @@ from pydantic import (
     ValidationError,
 )
 from pydantic.alias_generators import to_camel
-from pydantic.types import StrictInt, StrictStr
+from pydantic.types import StrictBool, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.db import StatementUpload
+from sqlalchemy.exc import IntegrityError
+
+from financial_dashboard.db import Account, StatementUpload
 
 from financial_dashboard.schemas.receivables import ReceivableRead
 from financial_dashboard.services.assistant.context import ToolResult
@@ -55,6 +58,17 @@ from financial_dashboard.services.categorization.normalize import (
 )
 from financial_dashboard.services.categorization.vocabulary import get_active_slugs
 from financial_dashboard.services.settings import get_redact_name_tokens
+from financial_dashboard.services.account_reads import get_account_detail
+from financial_dashboard.services.account_writes import (
+    AccountChanges,
+    CardChanges,
+    add_card,
+    create_account,
+    delete_account,
+    delete_card,
+    update_account,
+    update_card,
+)
 from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
     settle_provisional_payment,
@@ -69,6 +83,8 @@ SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
 Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
+create_account, update_account, add_card and update_card change accounts and
+cards. delete_account and delete_card are dry runs unless dry_run is false.
 Amounts are in INR unless a row names another currency. Dates are YYYY-MM-DD.
 A financial year (FY) runs from 1 April to 31 March.
 For totals, use a report tool: get_cashflow_summary, get_investment_flows or
@@ -116,6 +132,66 @@ class SettleCardPayment(StrictModel):
     sms_id: StrictInt = Field(gt=0)
 
 
+class CreateAccount(StrictModel):
+    """Create an account, as the accounts page does."""
+
+    name: Literal["create_account"]
+    bank: StrictStr = Field(min_length=1, max_length=64)
+    label: StrictStr = Field(min_length=1, max_length=128)
+    type: Literal["bank_account", "credit_card", "debit_card"]
+    account_number: StrictStr | None = Field(default=None, max_length=64)
+
+
+class UpdateAccount(StrictModel):
+    """Change the bank, label, type or number of an account."""
+
+    name: Literal["update_account"]
+    account_id: StrictInt = Field(gt=0)
+    bank: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    label: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    type: Literal["bank_account", "credit_card", "debit_card"] | None = None
+    account_number: StrictStr | None = Field(default=None, max_length=64)
+
+
+class DeleteAccount(StrictModel):
+    """Delete an account. Its transactions stay."""
+
+    name: Literal["delete_account"]
+    account_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
+class AddCard(StrictModel):
+    """Add a card to an account."""
+
+    name: Literal["add_card"]
+    account_id: StrictInt = Field(gt=0)
+    card_mask: StrictStr = Field(min_length=1, max_length=32)
+    label: StrictStr = Field(default="", max_length=64)
+    is_primary: StrictBool = False
+    is_family: StrictBool = False
+
+
+class UpdateCard(StrictModel):
+    """Change the label or the flags of a card."""
+
+    name: Literal["update_card"]
+    account_id: StrictInt = Field(gt=0)
+    card_id: StrictInt = Field(gt=0)
+    label: StrictStr | None = Field(default=None, max_length=64)
+    is_primary: StrictBool | None = None
+    is_family: StrictBool | None = None
+
+
+class DeleteCard(StrictModel):
+    """Delete a card. Its transactions stay."""
+
+    name: Literal["delete_card"]
+    account_id: StrictInt = Field(gt=0)
+    card_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
 READ_TOOLS = (ListTransactions, ListAccounts, ListReceivables)
 REPORT_TOOLS = (
     ShowTransactions,
@@ -126,6 +202,14 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
+ACCOUNT_TOOLS = (
+    CreateAccount,
+    UpdateAccount,
+    DeleteAccount,
+    AddCard,
+    UpdateCard,
+    DeleteCard,
+)
 McpCall: TypeAlias = Annotated[
     ListTransactions
     | ListAccounts
@@ -138,12 +222,19 @@ McpCall: TypeAlias = Annotated[
     | GetCardDues
     | ListCardPayments
     | SetCardBillStatus
-    | SettleCardPayment,
+    | SettleCardPayment
+    | CreateAccount
+    | UpdateAccount
+    | DeleteAccount
+    | AddCard
+    | UpdateCard
+    | DeleteCard,
     Field(discriminator="name"),
 ]
 CALL_ADAPTER: TypeAdapter[McpCall] = TypeAdapter(McpCall)
 TOOL_MODELS: dict[str, type[StrictModel]] = {
-    tool_name(model): model for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS)
+    tool_name(model): model
+    for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS, *ACCOUNT_TOOLS)
 }
 TOOL_DESCRIPTIONS = {
     "list_transactions": (
@@ -187,6 +278,28 @@ TOOL_DESCRIPTIONS = {
         "Record a provisional payment SMS from list_card_payments as a credit "
         "of the bill, when the bank never sends the settlement message."
     ),
+    "create_account": (
+        "Create a bank, credit card or debit card account. A credit card with "
+        "an account_number gets a primary card. Orphan rows of the bank link "
+        "to it. Returns the account."
+    ),
+    "update_account": (
+        "Change the bank, label, type or account_number of an account. Fields "
+        "that are left out stay. Returns the account."
+    ),
+    "delete_account": (
+        "Delete an account. Its transactions stay but lose the link. By default "
+        "it is a dry run that only counts them; set dry_run false to delete."
+    ),
+    "add_card": "Add a card (masked number) to an account. Returns the account.",
+    "update_card": (
+        "Change the label, primary flag or family flag of a card. Fields that "
+        "are left out stay. Returns the account."
+    ),
+    "delete_card": (
+        "Delete a card. Its transactions stay but lose the link. By default it "
+        "is a dry run that only counts them; set dry_run false to delete."
+    ),
 }
 
 
@@ -221,6 +334,12 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
+    "create_account": ToolAnnotations(read_only_hint=False),
+    "update_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "add_card": ToolAnnotations(read_only_hint=False),
+    "update_card": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_card": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }
 
 
@@ -489,6 +608,15 @@ async def call_tool(
     match call:
         case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
             return await _card_tool(session, call, tokens)
+        case (
+            CreateAccount()
+            | UpdateAccount()
+            | DeleteAccount()
+            | AddCard()
+            | UpdateCard()
+            | DeleteCard()
+        ):
+            return await _account_tool(session, call, tokens)
         case ListTransactions():
             try:
                 rows = await read_transactions(session, call)
@@ -592,6 +720,128 @@ async def _card_tool(
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _account_tool(
+    session: AsyncSession,
+    call: CreateAccount
+    | UpdateAccount
+    | DeleteAccount
+    | AddCard
+    | UpdateCard
+    | DeleteCard,
+    tokens: tuple[str, ...],
+) -> CallToolResult:
+    """Run an account or card tool.
+
+    Args:
+        session: The request session.
+        call: The account or card tool call.
+        tokens: The names to hide.
+
+    Returns:
+        The account after the write, the delete counts, or a tool error.
+    """
+    match call:
+        case DeleteAccount(account_id=account_id, dry_run=dry_run):
+            unlinked = await delete_account(session, account_id, dry_run=dry_run)
+            return _delete_result(unlinked, dry_run, "account")
+        case DeleteCard(account_id=account_id, card_id=card_id, dry_run=dry_run):
+            unlinked = await delete_card(session, account_id, card_id, dry_run=dry_run)
+            return _delete_result(unlinked, dry_run, "card of that account")
+        case _:
+            written = await _write_account(session, call)
+    if isinstance(written, str):
+        return _tool_error(written)
+    account = await get_account_detail(session, written)
+    if account is None:
+        return _tool_error("No account has that account_id.")
+    shown = account.model_copy(
+        update={
+            "cards": [
+                card.model_copy(
+                    update={"label": card.label and _redact(card.label, tokens)}
+                )
+                for card in account.cards
+            ]
+        }
+    )
+    return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _write_account(
+    session: AsyncSession, call: CreateAccount | UpdateAccount | AddCard | UpdateCard
+) -> int | str:
+    """Create or change an account or card.
+
+    Args:
+        session: The request session.
+        call: The write tool call.
+
+    Returns:
+        The ID of the account, or the error for the model.
+    """
+    missing = "No account or card has that id. list_accounts gives the ids."
+    # Null clears only the account number. Elsewhere it keeps the stored value.
+    changes = {
+        key: value
+        for key, value in call.model_dump(
+            exclude_unset=True, exclude={"name", "account_id", "card_id"}
+        ).items()
+        if value is not None or key == "account_number"
+    }
+    match call:
+        case CreateAccount():
+            account = await create_account(
+                session,
+                bank=call.bank,
+                label=call.label,
+                account_type=call.type,
+                account_number=call.account_number,
+            )
+            return account.id
+        case UpdateAccount(account_id=account_id):
+            account = await session.get(Account, account_id)
+            if account is None:
+                return missing
+            await update_account(session, account, cast(AccountChanges, changes))
+            return account_id
+        case AddCard(account_id=account_id):
+            try:
+                card = await add_card(
+                    session,
+                    account_id,
+                    card_mask=call.card_mask,
+                    label=call.label,
+                    is_primary=call.is_primary,
+                    is_family=call.is_family,
+                )
+            except IntegrityError:
+                await session.rollback()
+                return "The account already has a card with that mask."
+            return missing if card is None else account_id
+        case UpdateCard(account_id=account_id, card_id=card_id):
+            card = await update_card(
+                session, account_id, card_id, cast(CardChanges, changes)
+            )
+            return missing if card is None else account_id
+
+
+def _delete_result(unlinked: int | None, dry_run: bool, what: str) -> CallToolResult:
+    """Report a delete, or a tool error when the row does not exist.
+
+    Args:
+        unlinked: The transactions that lose the link, or None.
+        dry_run: True when nothing changed.
+        what: The name of the row for the error.
+
+    Returns:
+        The delete counts as JSON text, or a tool error.
+    """
+    if unlinked is None:
+        return _tool_error(f"No {what} has that id. list_accounts gives the ids.")
+    outcome = {"deleted": not dry_run, "unlinked_transactions": unlinked}
+    return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
 
 
 def _redact(text: str, tokens: tuple[str, ...]) -> str:
