@@ -1,3 +1,8 @@
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from financial_dashboard.config import get_fernet
+from financial_dashboard.db import Setting
 from financial_dashboard.services import settings as settings_mod
 from financial_dashboard.services.settings import (
     get_grouped_settings,
@@ -52,3 +57,63 @@ def test_reasoning_effort_accepts_a_valid_level_or_empty_and_rejects_a_typo():
     updates, errors = parse_form_updates({"openai.reasoning_effort": "meduim"})
     assert errors
     assert "openai.reasoning_effort" not in updates
+
+
+@pytest.mark.anyio
+async def test_api_settings_patch_changes_only_the_sent_keys(
+    client, session, monkeypatch
+):
+    monkeypatch.setattr(
+        settings_mod,
+        "_cache",
+        {"categorization.enabled": "true", "telegram.chat_id": "1"},
+    )
+    monkeypatch.setattr(
+        settings_mod,
+        "async_session",
+        async_sessionmaker(session.bind, class_=AsyncSession, expire_on_commit=False),
+    )
+    restarts = []
+
+    async def _restart():
+        restarts.append(True)
+
+    monkeypatch.setattr(settings_mod, "restart_services", _restart)
+
+    # One bad value saves nothing, and the error never echoes the secret.
+    refused = await client.patch(
+        "/api/settings",
+        json={"values": {"openai.api_key": "sk-new", "categorization.enabled": "yes"}},
+    )
+    assert refused.status_code == 422
+    assert "sk-new" not in refused.text
+    assert "openai.api_key" not in settings_mod._cache
+
+    saved = await client.patch(
+        "/api/settings",
+        json={
+            "values": {
+                "openai.api_key": "sk-new",
+                "telegram.chat_id": 42,
+                "telegram.reminder_days_before": [3, 1],
+            }
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert "sk-new" not in saved.text
+    assert saved.json()["changed"] == [
+        "openai.api_key",
+        "telegram.chat_id",
+        "telegram.reminder_days_before",
+    ]
+    rows = {row["key"]: row for row in saved.json()["settings"]}
+    # A boolean that is not sent keeps its value.
+    assert rows["categorization.enabled"]["value"] == "true"
+    assert (rows["openai.api_key"]["value"], rows["openai.api_key"]["is_set"]) == (
+        None,
+        True,
+    )
+    assert rows["telegram.reminder_days_before"]["value"] == "[3, 1]"
+    stored = await session.get(Setting, "openai.api_key")
+    assert get_fernet().decrypt(stored.value.encode()) == b"sk-new"
+    assert restarts == [True]

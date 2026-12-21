@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Literal, Mapping, NamedTuple
 
+from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -243,6 +244,16 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
 
 
 _cache: dict[str, str] = {}
+TELEGRAM_RESTART_KEYS = frozenset(
+    {"telegram.bot_token", "telegram.chat_id", "telegram.enabled", "telegram.base_url"}
+)
+
+
+class ParsedValue(NamedTuple):
+    """One checked setting value. ``value`` is None when ``error`` is set."""
+
+    value: str | None
+    error: str | None
 
 
 class FormUpdates(NamedTuple):
@@ -539,42 +550,90 @@ def parse_form_updates(
             continue
         if defn.data_type == "bool":
             updates[key] = "true" if form.get(key) else "false"
-        else:
-            raw = form.get(key)
-            if raw is not None:
-                raw = str(raw).strip()
-                if defn.secret and raw == "":
-                    continue
-                if defn.data_type == "int":
-                    if not raw:
-                        raw = defn.default
-                    else:
-                        try:
-                            int(raw)
-                        except ValueError:
-                            errors.append(f"{defn.label}: must be a number")
-                            continue
-                if defn.data_type == "json":
-                    if not raw:
-                        raw = defn.default
-                    else:
-                        try:
-                            parts = [
-                                int(x.strip()) for x in raw.split(",") if x.strip()
-                            ]
-                            raw = json.dumps(parts)
-                        except ValueError, TypeError:
-                            errors.append(
-                                f"{defn.label}: must be comma-separated numbers"
-                            )
-                            continue
-                if defn.choices and raw and raw not in defn.choices:
-                    errors.append(
-                        f"{defn.label}: must be one of {', '.join(defn.choices)}"
-                    )
-                    continue
-                updates[key] = raw
+            continue
+        raw = form.get(key)
+        if raw is None:
+            continue
+        raw = str(raw).strip()
+        if defn.secret and raw == "":
+            continue
+        value, error = _parse_text(defn, raw)
+        if error:
+            errors.append(error)
+        elif value is not None:
+            updates[key] = value
     return FormUpdates(updates, errors)
+
+
+def parse_patch_updates(values: Mapping[str, JsonValue]) -> FormUpdates:
+    """Parse and validate a partial settings update from the JSON API.
+
+    Only the given keys change. A boolean must be a JSON boolean, so an
+    absent boolean is never written false. An empty secret clears it.
+
+    Args:
+        values: The new value for each setting key.
+
+    Returns:
+        The value to store for each given setting, and the validation errors.
+    """
+    updates: dict[str, str] = {}
+    errors: list[str] = []
+    for key, raw in values.items():
+        defn = SETTINGS_REGISTRY.get(key)
+        if defn is None or defn.internal:
+            errors.append(f"{key}: not a setting")
+            continue
+        if defn.data_type == "bool":
+            if isinstance(raw, bool):
+                updates[key] = "true" if raw else "false"
+            else:
+                errors.append(f"{defn.label}: must be true or false")
+            continue
+        if defn.data_type == "json" and isinstance(raw, list):
+            raw = ",".join(str(part) for part in raw)
+        if not isinstance(raw, str | int) or isinstance(raw, bool):
+            errors.append(f"{defn.label}: must be text or a number")
+            continue
+        value, error = _parse_text(defn, str(raw).strip())
+        if error:
+            errors.append(error)
+        elif value is not None:
+            updates[key] = value
+    return FormUpdates(updates, errors)
+
+
+def _parse_text(defn: SettingDef, raw: str) -> ParsedValue:
+    """Check one text, number or list value against its setting.
+
+    Args:
+        defn: The setting.
+        raw: The sent value without its outer spaces.
+
+    Returns:
+        The value to store, and the error. An empty number or list stores the
+        default.
+    """
+    if defn.data_type == "int":
+        if not raw:
+            return ParsedValue(defn.default, None)
+        try:
+            int(raw)
+        except ValueError:
+            return ParsedValue(None, f"{defn.label}: must be a number")
+    if defn.data_type == "json":
+        if not raw:
+            return ParsedValue(defn.default, None)
+        try:
+            parts = [int(x.strip()) for x in raw.split(",") if x.strip()]
+            return ParsedValue(json.dumps(parts), None)
+        except ValueError, TypeError:
+            return ParsedValue(None, f"{defn.label}: must be comma-separated numbers")
+    if defn.choices and raw and raw not in defn.choices:
+        return ParsedValue(
+            None, f"{defn.label}: must be one of {', '.join(defn.choices)}"
+        )
+    return ParsedValue(raw, None)
 
 
 async def assert_master_key_or_no_secrets(session: AsyncSession) -> None:
@@ -722,6 +781,21 @@ async def save_settings(updates: dict[str, str]) -> set[str]:
             _cache.update(changed)
 
     return set(changed)
+
+
+async def apply_settings(updates: dict[str, str]) -> set[str]:
+    """Save settings. A change to a Telegram setting restarts the services.
+
+    Args:
+        updates: The new value for each key.
+
+    Returns:
+        The keys whose value changed.
+    """
+    changed_keys = await save_settings(updates)
+    if changed_keys & TELEGRAM_RESTART_KEYS:
+        await restart_services()
+    return changed_keys
 
 
 async def start_services() -> None:
