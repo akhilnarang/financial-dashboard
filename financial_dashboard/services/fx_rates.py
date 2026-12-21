@@ -34,10 +34,14 @@ LOOKBACK_DAYS = 7
 MAX_RATE = Decimal("1e12")
 # Frankfurter can still add the rate of a day this many days after it.
 SETTLE_DAYS = 2
+# Reuse a rate that can still change for this long before asking again.
+RECENT_SECONDS = 900.0
 # Tests swap in a mock transport. None sends real requests.
 transport: httpx.AsyncBaseTransport | None = None
 # The monotonic time of the last failed fetch of each currency.
 failed_at: dict[str, float] = {}
+# Rates that can still change, with the monotonic time of their fetch.
+recent: dict[tuple[str, datetime.date], tuple[Decimal, float]] = {}
 
 
 class DayRate(NamedTuple):
@@ -163,6 +167,9 @@ async def inr_values(
     }
     missing: defaultdict[str, set[datetime.date]] = defaultdict(set)
     now = time.monotonic()
+    for key in keys - rates.keys():
+        if (seen := recent.get(key)) and now - seen[1] < RECENT_SECONDS:
+            rates[key] = seen[0]
     for currency, day in keys - rates.keys():
         last_failure = failed_at.get(currency)
         if last_failure is None or now - last_failure >= FAILURE_COOLDOWN_SECONDS:
@@ -182,6 +189,8 @@ async def inr_values(
                     new_rows.append(
                         {"currency": currency, "day": day, "inr": day_rate.rate}
                     )
+                else:
+                    recent[currency, day] = (day_rate.rate, now)
         if new_rows:
             await _keep(session, new_rows)
     return {

@@ -316,9 +316,18 @@ async def _transactions(
     if filters.date_from and filters.date_to:
         heading += f", {_period(filters.date_from, filters.date_to)}"
     summary = (
-        f"{count} row{'' if count == 1 else 's'} · Debits: {_money(totals.debits, totals.currency)}"
-        f" · Credits: {_money(totals.credits, totals.currency)}"
+        f"{count} row{'' if count == 1 else 's'}"
+        f" · Debits: {'≈ ' if totals.approx_debits else ''}"
+        f"{_money(totals.debits, totals.currency)}"
+        f" · Credits: {'≈ ' if totals.approx_credits else ''}"
+        f"{_money(totals.credits, totals.currency)}"
     )
+    if totals.approx_count:
+        summary += (
+            f" · approximate: {totals.approx_count} foreign"
+            f" row{'' if totals.approx_count == 1 else 's'} counted"
+            " at the rupee rate of the day"
+        )
     if totals.foreign_count:
         summary += f" · {totals.foreign_count} not in rupees, left out of the sums"
     head = [f"<b>{html.escape(heading)}</b>", summary]

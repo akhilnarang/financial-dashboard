@@ -25,6 +25,7 @@ from financial_dashboard.services.cashflow.report import (
     is_blank_counterparty,
 )
 from financial_dashboard.services.cashflow.scope import Scope, scope_predicate
+from financial_dashboard.services.fx_rates import inr_values
 from financial_dashboard.services.transaction_reads import (
     build_transaction_filter_clauses,
     normalized_currency,
@@ -46,9 +47,9 @@ class TransactionTotals(NamedTuple):
     """The count and the sums of the filtered rows.
 
     The sums are in rupees. When every live row is in one other currency, the
-    sums are in that currency. Otherwise a foreign-currency row is a card alert
-    that no statement converted to rupees yet, so the sums leave it out and
-    count it. A voided row moved no money.
+    sums are in that currency. Otherwise a foreign-currency row adds its
+    approximate rupee value at the ECB rate of its day. A row without a rate
+    is left out and counted. A voided row moved no money.
 
     Attributes:
         count: The number of filtered rows.
@@ -58,6 +59,9 @@ class TransactionTotals(NamedTuple):
         foreign_count: The live rows not in the sum currency, which the sums
             leave out.
         currency: The currency of the sums.
+        approx_credits: The foreign-currency credits that the sums add at
+            their approximate rupee value.
+        approx_debits: The same for the debits.
     """
 
     count: int
@@ -66,6 +70,17 @@ class TransactionTotals(NamedTuple):
     net: Decimal
     foreign_count: int
     currency: str = "INR"
+    approx_credits: int = 0
+    approx_debits: int = 0
+
+    @property
+    def approx_count(self) -> int:
+        """Count the foreign-currency rows that the sums add approximately.
+
+        Returns:
+            The approximate credits plus the approximate debits.
+        """
+        return self.approx_credits + self.approx_debits
 
 
 class TransactionFilters(BaseModel):
@@ -347,6 +362,10 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
     filtered = stmt.subquery()
     count = (await session.execute(select(func.count()).select_from(filtered))).one()[0]
     currency = normalized_currency(filtered.c.currency)
+    live = (
+        filtered.c.voided.is_not(True),
+        filtered.c.direction.in_(("credit", "debit")),
+    )
     sums = {
         code: (Decimal(str(credits or 0)), Decimal(str(debits or 0)), rows)
         for code, credits, debits, rows in await session.execute(
@@ -356,22 +375,42 @@ async def transaction_totals(session: AsyncSession, stmt: Select) -> Transaction
                 func.sum(case((filtered.c.direction == "debit", filtered.c.amount))),
                 func.count(),
             )
-            .where(
-                filtered.c.voided.is_not(True),
-                filtered.c.direction.in_(("credit", "debit")),
-            )
+            .where(*live)
             .group_by(currency)
         )
     }
     code = next(iter(sums)) if len(sums) == 1 else "INR"
     credits, debits, _ = sums.get(code, (Decimal(0), Decimal(0), 0))
+    foreign_count = sum(rows for other, (_, _, rows) in sums.items() if other != code)
+    approx_credits = approx_debits = 0
+    if foreign_count:
+        foreign = (
+            await session.scalars(
+                select(Transaction).where(
+                    Transaction.id.in_(
+                        select(filtered.c.id).where(*live, currency != code)
+                    )
+                )
+            )
+        ).all()
+        foreign_count = len(foreign)
+        values = await inr_values(session, foreign)
+        for txn in foreign:
+            if (value := values.get(txn.id)) is None:
+                continue
+            if txn.direction == "credit":
+                credits += value
+                approx_credits += 1
+            else:
+                debits += value
+                approx_debits += 1
     return TransactionTotals(
         count=count,
         credits=credits,
         debits=debits,
         net=credits - debits,
-        foreign_count=sum(
-            rows for other, (_, _, rows) in sums.items() if other != code
-        ),
+        foreign_count=foreign_count - approx_credits - approx_debits,
         currency=code,
+        approx_credits=approx_credits,
+        approx_debits=approx_debits,
     )
