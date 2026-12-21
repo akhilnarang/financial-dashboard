@@ -715,7 +715,8 @@ async def statement_payments(
         The status, the paying credits and the pending SMS. None when the
         statement does not exist.
     """
-    upload = await session.get(StatementUpload, upload_id)
+    # A settle recomputes the paid state in another session. Read it again.
+    upload = await session.get(StatementUpload, upload_id, populate_existing=True)
     if upload is None:
         return None
     view = await build_payments_view(session, upload)
