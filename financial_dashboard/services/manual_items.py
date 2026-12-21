@@ -15,6 +15,7 @@ from financial_dashboard.db.enums import (
     SnapshotSource,
 )
 from financial_dashboard.db.models import BalanceSnapshot, ManualItem
+from financial_dashboard.schemas.networth import ManualItemRead, ManualValueRead
 from financial_dashboard.services.snapshots import upsert_manual_snapshot
 
 
@@ -194,3 +195,61 @@ async def deactivate(session: AsyncSession, *, item_id: int) -> bool:
     item.active = False
     await session.flush()
     return True
+
+
+async def list_item_views(
+    session: AsyncSession, item_id: int | None = None
+) -> list[ManualItemRead]:
+    """Read the manual items with their values, newest value first.
+
+    Args:
+        session: The database session.
+        item_id: Read only this item. None reads every item.
+
+    Returns:
+        The active items first, then by name.
+    """
+    item_query = select(ManualItem).order_by(ManualItem.active.desc(), ManualItem.name)
+    value_query = (
+        select(BalanceSnapshot)
+        .where(BalanceSnapshot.manual_item_id.is_not(None))
+        .order_by(BalanceSnapshot.as_of_date.desc(), BalanceSnapshot.id.desc())
+    )
+    if item_id is not None:
+        item_query = item_query.where(ManualItem.id == item_id)
+        value_query = value_query.where(BalanceSnapshot.manual_item_id == item_id)
+    values: dict[int, list[ManualValueRead]] = {}
+    for snapshot in await session.scalars(value_query):
+        values.setdefault(snapshot.manual_item_id or 0, []).append(
+            ManualValueRead(
+                snapshot_id=snapshot.id,
+                as_of_date=snapshot.as_of_date,
+                value=snapshot.value,
+            )
+        )
+    return [
+        ManualItemRead(
+            id=item.id,
+            name=item.name,
+            kind=item.kind,
+            category=item.category,
+            notes=item.notes,
+            active=item.active is not False,
+            values=values.get(item.id, []),
+        )
+        for item in await session.scalars(item_query)
+    ]
+
+
+async def is_manual_snapshot(session: AsyncSession, snapshot_id: int) -> bool:
+    """Tell if a snapshot is a value of a manual item.
+
+    Args:
+        session: The database session.
+        snapshot_id: The ID of the snapshot.
+
+    Returns:
+        True when the snapshot exists and belongs to a manual item.
+    """
+    snapshot = await session.get(BalanceSnapshot, snapshot_id)
+    return snapshot is not None and snapshot.manual_item_id is not None
