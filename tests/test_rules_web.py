@@ -102,10 +102,18 @@ async def test_api_rule_and_source_writes_match_the_web_forms(
     }
 
     # A refused write never echoes the credential.
-    for bad in ({"label": None}, {"credential_value": "   "}):
-        refused = await client.patch(
-            f"/api/sources/{source_id}", json={"credential_value": "app-pw-2", **bad}
-        )
+    for method, url, body in (
+        ("PATCH", f"/api/sources/{source_id}", {"label": None}),
+        ("PATCH", f"/api/sources/{source_id}", {"credential_value": "   "}),
+        ("POST", "/api/sources", {"provider": "gmail"}),
+        (
+            "POST",
+            "/api/sources",
+            {"provider": "gmail", "credential_value": ["app-pw-2"]},
+        ),
+    ):
+        body.setdefault("credential_value", "app-pw-2")
+        refused = await client.request(method, url, json=body)
         assert refused.status_code == 422
         assert "app-pw-2" not in refused.text
     # A new mailbox is also the new Gmail login.

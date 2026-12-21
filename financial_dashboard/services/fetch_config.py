@@ -121,7 +121,7 @@ async def create_source(session: AsyncSession, changes: SourceChanges) -> EmailS
         The new source.
     """
     source = EmailSource(credentials="", active=True)
-    _set_source_fields(source, changes, new=True)
+    _set_source_fields(source, changes)
     session.add(source)
     await session.commit()
     await session.refresh(source)
@@ -224,9 +224,7 @@ async def _rule_provider(
     return (changes.get("provider") or "").strip() or rule.provider
 
 
-def _set_source_fields(
-    source: EmailSource, changes: SourceChanges, *, new: bool = False
-) -> None:
+def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
     """Copy the given fields to a source. A new credential is encrypted.
 
     Gmail stores the account identifier with the app password as its login,
@@ -235,7 +233,6 @@ def _set_source_fields(
     Args:
         source: The source to change.
         changes: The fields to set.
-        new: The source is new. Its credential is stored even when blank.
     """
     if "provider" in changes:
         source.provider = changes["provider"].strip()
@@ -248,7 +245,7 @@ def _set_source_fields(
     if "active" in changes:
         source.active = changes["active"]
     secret = changes.get("credential_value", "").strip()
-    if not secret and not new:
+    if not secret:
         if source.provider == "gmail" and "account_identifier" in changes:
             creds = decrypt_credentials(source.credentials)
             creds["user"] = source.account_identifier or ""

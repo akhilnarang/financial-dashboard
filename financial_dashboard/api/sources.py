@@ -7,6 +7,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from financial_dashboard.core.deps import AsyncSessionDep
+from financial_dashboard.core.routing import SecretBodyRoute
 from financial_dashboard.db import EmailSource, FetchRule
 from financial_dashboard.exceptions import (
     NotFoundException,
@@ -31,7 +32,8 @@ from financial_dashboard.services.sources import (
 
 MAX_SECRET_LENGTH = 4096
 
-router = APIRouter()
+# The source routes take mailbox credentials.
+router = APIRouter(route_class=SecretBodyRoute)
 
 
 @router.post("/sources/{source_id}/test")

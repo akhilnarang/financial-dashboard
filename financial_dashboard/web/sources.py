@@ -65,7 +65,7 @@ async def create_source(
     """Create an email source from the form.
 
     The route stores the credentials encrypted. It creates nothing for an unknown
-    provider.
+    provider or a blank credential.
 
     Args:
         request: The incoming request.
@@ -78,7 +78,7 @@ async def create_source(
     Returns:
         A redirect to the sources page.
     """
-    if provider in fetch_config.PROVIDERS:
+    if provider in fetch_config.PROVIDERS and credential_value.strip():
         await fetch_config.create_source(
             session,
             {
