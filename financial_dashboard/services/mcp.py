@@ -103,9 +103,7 @@ ItemName = Annotated[
     StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
 ]
 # A JSON number loses cents, so a value is a decimal string such as "1500.50".
-MoneyText = Annotated[
-    Decimal, Field(max_digits=16, decimal_places=2), Field(strict=False)
-]
+MoneyText = Annotated[StrictStr, StringConstraints(pattern=r"^-?\d{1,14}(\.\d{1,2})?$")]
 
 
 class ListCardPayments(StrictModel):
@@ -747,8 +745,8 @@ async def _manual_tool(
     shown = [
         item.model_copy(
             update={
-                "name": _redact(item.name, tokens),
-                "notes": item.notes and _redact(item.notes, tokens),
+                "name": _redact_lines(item.name, tokens),
+                "notes": item.notes and _redact_lines(item.notes, tokens),
             }
         ).model_dump(mode="json")
         for item in items
@@ -777,13 +775,15 @@ async def _write_manual(session: AsyncSession, call: ManualCall) -> int | None |
             item_id = await _write_manual_value(session, call)
             if isinstance(item_id, str):
                 return item_id
+            if isinstance(call, DeleteManualValue) and call.dry_run:
+                return None
         case CreateManualItem():
             item = await manual_items.create_item(
                 session,
                 name=call.item_name,
                 kind=call.kind,
                 category=call.category,
-                value=call.value,
+                value=Decimal(call.value),
                 as_of_date=call.as_of_date,
                 notes=call.notes,
             )
@@ -793,7 +793,7 @@ async def _write_manual(session: AsyncSession, call: ManualCall) -> int | None |
                 await manual_items.update_value(
                     session,
                     item_id=item_id,
-                    value=call.value,
+                    value=Decimal(call.value),
                     as_of_date=call.as_of_date,
                 )
             except ValueError:
@@ -828,13 +828,26 @@ async def _write_manual_value(
         snapshot = await manual_items.edit_snapshot(
             session,
             snapshot_id=call.snapshot_id,
-            value=call.value,
+            value=Decimal(call.value),
             as_of_date=call.as_of_date,
         )
     except ValueError as exc:
         await session.rollback()
         return str(exc)
     return snapshot.manual_item_id
+
+
+def _redact_lines(text: str, tokens: tuple[str, ...]) -> str:
+    """Hide names and numbers in each line of a text that can span lines.
+
+    Args:
+        text: The text.
+        tokens: The names to hide.
+
+    Returns:
+        The text with the same line breaks.
+    """
+    return "\n".join(_redact(line, tokens) for line in text.splitlines())
 
 
 def _redact(text: str, tokens: tuple[str, ...]) -> str:

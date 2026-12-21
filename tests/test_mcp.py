@@ -193,11 +193,27 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         kind="asset",
         value="1500.50",
         as_of_date="2026-05-01",
+        notes="Pat Holder\nPaid back in May",
     )
-    assert (loan["name"], loan["values"][0]["value"]) == (
+    assert (loan["name"], loan["notes"], loan["values"][0]["value"]) == (
         "Loan to [redacted-name]",
+        "[redacted-name]\nPaid back in May",
         "1500.50",
     )
+    # A JSON number can lose cents, so a value must be a decimal string.
+    as_number = await rpc(
+        client,
+        "tools/call",
+        {
+            "name": "record_manual_value",
+            "arguments": {
+                "item_id": loan["id"],
+                "value": 1500.5,
+                "as_of_date": "2026-06-01",
+            },
+        },
+    )
+    assert as_number["result"]["isError"] is True
     snapshot_id = loan["values"][0]["snapshot_id"]
     assert await _manual_call("delete_manual_value", snapshot_id=snapshot_id) == {
         "deleted": False
