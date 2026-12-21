@@ -39,6 +39,22 @@ from financial_dashboard.services.statements.skip_summary import import_skip_sum
 from financial_dashboard.services.statements.upload_counts import refresh_upload_counts
 
 
+class ManualCcUploadResult(NamedTuple):
+    """Outcome of one manual credit card statement upload.
+
+    Attributes:
+        parsed: The parsed statement. None when the PDF does not parse.
+        recon: The reconciliation. None when the PDF does not parse.
+        upload: The stored statement. None in a dry run.
+        error: The parse error text. None when the PDF parses.
+    """
+
+    parsed: ParsedStatement | None
+    recon: dict | None
+    upload: StatementUpload | None
+    error: str | None
+
+
 def _parse_named_pdf(
     content: bytes, name: str, password: str | None, bank: str
 ) -> ParsedStatement:
@@ -60,22 +76,6 @@ def _parse_named_pdf(
         path = Path(folder) / name
         path.write_bytes(content)
         return parse_statement(path, password, bank)
-
-
-class ManualCcUploadResult(NamedTuple):
-    """Outcome of one manual credit card statement upload.
-
-    Attributes:
-        parsed: The parsed statement. None when the PDF does not parse.
-        recon: The reconciliation. None when the PDF does not parse.
-        upload: The stored statement. None in a dry run.
-        error: The parse error text. None when the PDF parses.
-    """
-
-    parsed: ParsedStatement | None
-    recon: dict | None
-    upload: StatementUpload | None
-    error: str | None
 
 
 async def upload_cc_statement(
