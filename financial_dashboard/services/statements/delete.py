@@ -1,6 +1,8 @@
 """Delete one stored statement and its PDF."""
 
-from sqlalchemy import delete, func, select, update
+from typing import cast
+
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.uploads import unlink_statement_pdf
@@ -46,12 +48,12 @@ async def delete_statement(
     upload = await session.get(model, upload_id)
     if upload is None:
         return None
-    linked = await session.scalar(
-        select(func.count()).select_from(Transaction).where(link == upload_id)
-    )
     if dry_run:
+        linked = await session.scalar(
+            select(func.count()).select_from(Transaction).where(link == upload_id)
+        )
         return linked or 0
-    await session.execute(
+    unlinked = await session.execute(
         update(Transaction).where(link == upload_id).values({link.key: None})
     )
     file_path = upload.file_path
@@ -61,7 +63,7 @@ async def delete_statement(
         await session.delete(upload)
     await session.commit()
     unlink_statement_pdf(file_path)
-    return linked or 0
+    return cast(CursorResult, unlinked).rowcount or 0
 
 
 async def _drop_cc_snapshot(session: AsyncSession, upload: StatementUpload) -> None:

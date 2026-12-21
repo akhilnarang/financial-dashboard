@@ -315,6 +315,21 @@ async def test_api_bank_upload_dry_run_writes_nothing_then_real_run_imports(
     )
     assert len(list(tmp_path.iterdir())) == 1
 
+    # A delete keeps the rows and drops only their link and the PDF.
+    async with AsyncClient(
+        transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
+    ) as client:
+        path = f"/api/statements/bank/{body['upload_id']}"
+        counted = (await client.delete(path)).json()["unlinked_transactions"]
+        gone = await client.delete(path, params={"dry_run": "false"})
+    assert counted > 0
+    assert gone.json()["unlinked_transactions"] == counted
+    assert await _state() == (
+        0,
+        {"KNOWNREF": "Sample Shop", "NEWREF": "UPI-Debit-MERCHANT"},
+    )
+    assert list(tmp_path.iterdir()) == []
+
 
 @pytest.mark.anyio
 async def test_api_cc_upload_dry_run_writes_nothing_then_real_run_imports(
