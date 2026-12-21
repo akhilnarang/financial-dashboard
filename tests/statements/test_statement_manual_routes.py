@@ -379,10 +379,12 @@ async def test_mark_paid_then_unpaid_round_trip(maker):
             upload = await session.get(StatementUpload, upload_id)
             assert upload.payment_paid_at == first_paid_at
 
+        # The JSON API takes the same actions.
         resp = await client.post(
-            f"/statements/{upload_id}/payment", data={"action": "mark_unpaid"}
+            f"/api/statements/cc/{upload_id}/payment", json={"action": "mark_unpaid"}
         )
-        assert resp.status_code == 303
+        assert resp.status_code == 200
+        assert resp.json()["payment_status"] == "unpaid"
 
     async with maker() as session:
         upload = await session.get(StatementUpload, upload_id)

@@ -10,6 +10,8 @@ Provides:
 - init_payment_tracking(): sets payment_status on a StatementUpload with a due date
 - check_and_send_reminders(): poll-loop hook that sends due-date reminders
 - handle_mark_paid_callback(): Telegram inline button handler
+- mark_statement_paid() / mark_statement_unpaid(): the manual status change
+  that the web page, the API, MCP and the Telegram button share
 - check_payment_received(): auto-marks statements paid on incoming credits
 """
 
@@ -355,18 +357,9 @@ async def handle_mark_paid_callback(update, context: ContextTypes.DEFAULT_TYPE) 
             await query.answer("A newer statement replaced this one")
             return
 
-        if upload.payment_status == PaymentStatus.PAID:
+        if not await mark_statement_paid(session, upload):
             await query.answer("Already marked as paid")
             return
-
-        upload.payment_status = PaymentStatus.PAID
-        upload.payment_paid_at = datetime.now(timezone.utc)
-        if upload.total_amount_due:
-            try:
-                upload.payment_paid_amount = parse_cc_amount(upload.total_amount_due)
-            except ValueError, InvalidOperation:
-                pass
-        await emit_cc_snapshot(session, upload)
         await session.commit()
 
     await query.answer("Marked as paid!")
@@ -457,6 +450,63 @@ async def _qualifying_payment_credit_sum(
         if is_cc_payment_received_email(row.email_type):
             total += Decimal(str(row.amount))
     return total.quantize(Decimal("0.01"))
+
+
+async def mark_statement_paid(session: AsyncSession, upload: StatementUpload) -> bool:
+    """Mark a statement paid by hand, with its full amount due.
+
+    A statement that is already paid keeps its paid time. The caller commits.
+
+    Args:
+        session: The database session.
+        upload: The credit card statement.
+
+    Returns:
+        True when the status changed. False when it was paid already.
+    """
+    if upload.payment_status == PaymentStatus.PAID:
+        return False
+    upload.payment_status = PaymentStatus.PAID
+    upload.payment_paid_at = datetime.now(timezone.utc)
+    if upload.total_amount_due:
+        try:
+            upload.payment_paid_amount = parse_cc_amount(upload.total_amount_due)
+        except ValueError, InvalidOperation:
+            pass
+    await emit_cc_snapshot(session, upload)
+    return True
+
+
+async def mark_statement_unpaid(session: AsyncSession, upload: StatementUpload) -> bool:
+    """Undo a manual paid mark and start the reminders again.
+
+    A paid statement loses its manual full amount. A partly paid or late
+    statement keeps the amount that bank credits paid, and stays partly paid
+    when that amount is above zero. The caller commits.
+
+    Args:
+        session: The database session.
+        upload: The credit card statement.
+
+    Returns:
+        True when the status changed. False when the statement has no
+        payment tracking.
+    """
+    if upload.payment_status is None:
+        return False
+    if upload.payment_status == PaymentStatus.PAID:
+        upload.payment_paid_amount = Decimal(0)
+    upload.payment_status = (
+        PaymentStatus.PARTIALLY_PAID
+        if upload.payment_status == PaymentStatus.PARTIALLY_PAID
+        or (upload.payment_paid_amount or 0) > 0
+        else PaymentStatus.UNPAID
+    )
+    upload.payment_paid_at = None
+    upload.payment_sent_offsets = "[]"
+    upload.payment_last_reminded_at = None
+    await emit_cc_snapshot(session, upload)
+    return True
 
 
 async def recompute_cc_payment_state(

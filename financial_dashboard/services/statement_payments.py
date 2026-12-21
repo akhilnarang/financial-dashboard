@@ -40,6 +40,11 @@ from financial_dashboard.services.cc_cycle import (
 from financial_dashboard.services.cc_disambiguation import (
     is_cc_payment_received_email,
 )
+from financial_dashboard.schemas.statements import (
+    CcStatementPaymentsResponse,
+    CcStatementPendingPayment,
+    CcStatementSettledPayment,
+)
 from financial_dashboard.services.sms_pipeline import parsed_sms_to_txn_data
 from financial_dashboard.services.categorization.normalize import normalize_text
 from financial_dashboard.services.categorization.rules import (
@@ -111,6 +116,28 @@ class ProvisionalParse(NamedTuple):
 
     txn_data: dict
     ledger_role: Literal["primary", "provisional", "restatement", "completion"]
+
+
+class SettleResult(NamedTuple):
+    """The result of a manual settle.
+
+    Attributes:
+        status: What happened.
+        transaction_id: The credit that pays the SMS, when there is one.
+        error: Why the settle did not happen, for the user. None on success.
+    """
+
+    status: Literal[
+        "settled",
+        "already_settled",
+        "statement_not_found",
+        "sms_not_found",
+        "replaced",
+        "not_settleable",
+        "parse_error",
+    ]
+    transaction_id: int | None = None
+    error: str | None = None
 
 
 def _fmt_amount(value: Decimal | float | str) -> str:
@@ -526,3 +553,161 @@ async def build_payments_view(
             remaining = _fmt_amount(max(amount_due - paid, Decimal("0")))
 
     return PaymentsView(settled=settled, pending=pending, remaining=remaining)
+
+
+async def settle_provisional_payment(
+    session: AsyncSession, upload_id: int, sms_id: int
+) -> SettleResult:
+    """Make a provisional bill-payment SMS a real credit of a statement.
+
+    Some banks send a "payment received" SMS that the pipeline only notifies.
+    It waits for the settlement message. When that message never comes, the
+    owner settles the payment by hand. The SMS goes through the normal create
+    path, which then recomputes the paid amount of the cycle. A repeated
+    settle adds no second credit.
+
+    Args:
+        session: The request session. This function commits.
+        upload_id: The ID of the credit card statement.
+        sms_id: The ID of the provisional payment SMS.
+
+    Returns:
+        What happened, with the credit ID when the SMS is paid.
+    """
+    from financial_dashboard.services.linker import build_link_context
+    from financial_dashboard.services.reminders import check_payment_received
+    from financial_dashboard.services.settings import get_telegram_chat_id
+    from financial_dashboard.services.sms_pipeline import process_sms_row
+    from financial_dashboard.services.telegram import (
+        send_duplicate_disambiguation_prompt,
+    )
+
+    if await session.get(StatementUpload, upload_id) is None:
+        return SettleResult("statement_not_found", error="Statement not found.")
+    sms = await session.get(SmsMessage, sms_id)
+    if sms is None:
+        return SettleResult("sms_not_found", error="Payment SMS not found.")
+    if sms.transaction_id is not None:
+        return SettleResult("already_settled", sms.transaction_id)
+
+    # Close the read transaction of the get() calls before the write one.
+    await session.rollback()
+    async with session.begin():
+        upload = await session.get(StatementUpload, upload_id)
+        if upload is None:
+            return SettleResult("statement_not_found", error="Statement not found.")
+        if not upload.is_active:
+            return SettleResult(
+                "replaced", error="A newer statement replaced this one."
+            )
+        sms = await session.get(SmsMessage, sms_id)
+        if sms is None:
+            return SettleResult("sms_not_found", error="Payment SMS not found.")
+        # A concurrent settle can link the SMS after the check above.
+        if sms.transaction_id is not None:
+            return SettleResult("already_settled", sms.transaction_id)
+        # The caller gives a raw SMS ID. Only a pending provisional payment of
+        # this statement's card can become a credit.
+        if not await is_settleable_provisional(session, sms, upload):
+            return SettleResult(
+                "not_settleable", error="That SMS is not a settleable pending payment."
+            )
+        link_ctx = await build_link_context(session)
+        outcome = await process_sms_row(session, sms, link_ctx, settle_provisional=True)
+
+    if outcome.status == "error":
+        return SettleResult(
+            "parse_error", error=sms.parse_error or "Could not parse the payment SMS."
+        )
+    if outcome.pending_payment_check is not None:
+        try:
+            await check_payment_received(*outcome.pending_payment_check)
+        except Exception as exc:
+            logger.warning("Settle payment-received check failed: %s", exc)
+    if outcome.pending_duplicate_disambiguation is not None:
+        try:
+            await send_duplicate_disambiguation_prompt(
+                outcome.pending_duplicate_disambiguation, get_telegram_chat_id()
+            )
+        except Exception as exc:
+            logger.warning("Settle duplicate prompt failed: %s", exc)
+    return SettleResult("settled", outcome.transaction_id)
+
+
+async def statement_payments(
+    session: AsyncSession, upload_id: int
+) -> CcStatementPaymentsResponse | None:
+    """Return the payment state of one CC statement.
+
+    Args:
+        session: The database session.
+        upload_id: The ID of the credit card statement.
+
+    Returns:
+        The status, the paying credits and the pending SMS. None when the
+        statement does not exist.
+    """
+    upload = await session.get(StatementUpload, upload_id)
+    if upload is None:
+        return None
+    view = await build_payments_view(session, upload)
+    return CcStatementPaymentsResponse(
+        statement_id=upload.id,
+        account_id=upload.account_id,
+        is_active=bool(upload.is_active),
+        due_date=upload.due_date,
+        total_amount_due=upload.total_amount_due,
+        payment_status=upload.payment_status,
+        payment_paid_amount=upload.payment_paid_amount,
+        payment_paid_at=upload.payment_paid_at,
+        remaining=view.remaining,
+        settled=[
+            CcStatementSettledPayment(
+                transaction_id=row.txn_id,
+                date=row.date,
+                amount=row.amount,
+                counterparty=row.counterparty,
+            )
+            for row in view.settled
+        ],
+        pending=[
+            CcStatementPendingPayment(
+                sms_id=row.sms_id,
+                date=row.date,
+                amount=row.amount,
+                card_mask=row.card_mask,
+                available_limit=row.available_limit,
+            )
+            for row in view.pending
+        ],
+    )
+
+
+async def set_statement_payment_status(
+    session: AsyncSession, upload_id: int, action: Literal["mark_paid", "mark_unpaid"]
+) -> Literal["ok", "not_found", "replaced"]:
+    """Mark a CC statement paid or unpaid by hand, and commit.
+
+    Args:
+        session: The database session.
+        upload_id: The ID of the credit card statement.
+        action: ``mark_paid`` or ``mark_unpaid``.
+
+    Returns:
+        ``ok``, or why nothing changed: the statement does not exist, or a
+        newer statement replaced it.
+    """
+    from financial_dashboard.services.reminders import (
+        mark_statement_paid,
+        mark_statement_unpaid,
+    )
+
+    upload = await session.get(StatementUpload, upload_id)
+    if upload is None:
+        return "not_found"
+    if not upload.is_active:
+        return "replaced"
+    mark = mark_statement_paid if action == "mark_paid" else mark_statement_unpaid
+    if await mark(session, upload):
+        await session.commit()
+    return "ok"

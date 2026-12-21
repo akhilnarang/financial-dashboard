@@ -92,6 +92,59 @@ class BankStatementDetailResponse(BankStatementRead):
     reconciliation: StatementReconciliationSummary
 
 
+class CcStatementPaymentUpdate(BaseModel):
+    """A manual change of the payment status of a CC statement."""
+
+    action: Literal["mark_paid", "mark_unpaid"]
+
+
+class CcStatementSettledPayment(BaseModel):
+    """A credit transaction that pays the statement."""
+
+    transaction_id: int
+    date: str
+    amount: str
+    counterparty: str
+
+
+class CcStatementPendingPayment(BaseModel):
+    """A provisional payment SMS that no credit in the ledger pays yet."""
+
+    sms_id: int
+    date: str
+    amount: str
+    card_mask: str
+    available_limit: str | None
+
+
+class CcStatementPaymentsResponse(BaseModel):
+    """The payment state of one CC statement.
+
+    ``pending`` lists the SMS that the settle route can make credits of.
+    ``is_active`` is False for a statement that a newer one replaced. Only the
+    active statement takes a status change or a settle.
+    """
+
+    statement_id: int
+    account_id: int
+    is_active: bool
+    due_date: str | None
+    total_amount_due: str | None
+    payment_status: str | None
+    payment_paid_amount: Decimal | None
+    payment_paid_at: datetime.datetime | None
+    remaining: str | None
+    settled: list[CcStatementSettledPayment]
+    pending: list[CcStatementPendingPayment]
+
+
+class CcStatementSettleResponse(BaseModel):
+    """The credit that pays a settled SMS."""
+
+    transaction_id: int | None
+    already_settled: bool
+
+
 class StatementBatchRequest(BaseModel):
     ids: DatabaseIdBatch
 

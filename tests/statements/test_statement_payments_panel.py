@@ -17,6 +17,7 @@ import datetime
 from decimal import Decimal
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from financial_dashboard.db import (
@@ -94,33 +95,27 @@ async def test_settle_promotes_provisional_to_real_credit(maker):
     A repeated settle creates no second credit."""
     upload_id, acc_id = await _seed_open_statement(maker)
     sms_id = await _add_provisional_sms(maker, day=7)
+    payments_url = f"/api/statements/cc/{upload_id}/payments"
+    settle_url = f"/api/statements/cc/{upload_id}/settle-sms/{sms_id}"
 
-    # Before settle the SMS shows as pending, not settled.
-    async with maker() as session:
-        view = await build_payments_view(session, await _get_upload(maker, upload_id))
-    assert view.settled == []
-    assert [(p.amount, p.card_mask[-4:]) for p in view.pending] == [
-        ("30,000.00", "1234")
-    ]
+    async with AsyncClient(
+        transport=ASGITransport(app=h.build_app(maker)), base_url="http://test"
+    ) as client:
+        before = (await client.get(payments_url)).json()
+        assert before["settled"] == []
+        assert [(p["sms_id"], p["amount"]) for p in before["pending"]] == [
+            (sms_id, "30,000.00")
+        ]
 
-    async def _settle():
-        async with maker() as session, session.begin():
-            sms = await session.get(SmsMessage, sms_id)
-            link_ctx = await build_link_context(session)
-            return await process_sms_row(
-                session, sms, link_ctx, settle_provisional=True
-            )
+        first = (await client.post(settle_url)).json()
+        assert first["already_settled"] is False
+        again = (await client.post(settle_url)).json()
+        assert again == {
+            "transaction_id": first["transaction_id"],
+            "already_settled": True,
+        }
 
-    outcome = await _settle()
-    assert outcome.transaction_id is not None
-    assert outcome.pending_payment_check is not None
-    # A second settle reuses the same credit.
-    assert (await _settle()).transaction_id == outcome.transaction_id
-
-    # Fire the recompute hook (web handler does this post-commit).
-    from financial_dashboard.services.reminders import check_payment_received
-
-    await check_payment_received(*outcome.pending_payment_check)
+        after = (await client.get(payments_url)).json()
 
     # Exactly one credit row exists, linked to the SMS.
     async with maker() as session:
@@ -136,20 +131,13 @@ async def test_settle_promotes_provisional_to_real_credit(maker):
             .scalars()
             .all()
         )
-        assert len(credits) == 1
+        assert [credit.id for credit in credits] == [first["transaction_id"]]
         sms = await session.get(SmsMessage, sms_id)
-        assert sms.transaction_id == credits[0].id
+        assert sms.transaction_id == first["transaction_id"]
 
-    # Paid amount moved by the settled amount.
-    upload = await _get_upload(maker, upload_id)
-    assert Decimal(str(upload.payment_paid_amount)) == Decimal("30000.00")
-
-    # The settled payment now shows in settled, and pending is empty.
-    async with maker() as session:
-        view = await build_payments_view(session, upload)
-    assert len(view.settled) == 1
-    assert view.settled[0].amount == "30,000.00"
-    assert view.pending == []
+    assert Decimal(after["payment_paid_amount"]) == Decimal("30000.00")
+    assert [p["amount"] for p in after["settled"]] == ["30,000.00"]
+    assert after["pending"] == []
 
 
 async def _add_credit(

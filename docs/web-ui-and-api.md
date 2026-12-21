@@ -33,6 +33,9 @@
 | `PATCH` | `/api/receivables/{id}` | Change `amount`, `note`, `status`, or `person` |
 | `POST`/`DELETE` | `/api/receivables/{id}/links[/{transaction_id}]` | Link a row with a `role`, or unlink it |
 | `GET`/`POST` | `/api/receivables/identifiers` | List person identifiers, or store one (`person`, `kind` = `counterparty`/`vpa`/`phone`, `value`) |
-| `POST` | `/api/mcp` | Read-only MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`) and reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`) |
+| `GET` | `/api/statements/cc/{id}/payments` | Payment state of a CC statement: status, paid amount, remaining, the credits that pay it, and the pending provisional payment SMS (`sms_id`) |
+| `POST` | `/api/statements/cc/{id}/payment` | Mark a CC statement paid or unpaid by hand (`{"action": "mark_paid"}` or `"mark_unpaid"`). 409 when a newer statement replaced it |
+| `POST` | `/api/statements/cc/{id}/settle-sms/{sms_id}` | Record a pending provisional payment SMS as a credit of the statement, when the bank never sends the settlement message. A repeated call adds no second credit |
+| `POST` | `/api/mcp` | MCP server (stateless Streamable HTTP, one JSON-RPC message per POST). Needs an API token (`Authorization: Bearer fd_...`) and no `Origin`; the web session cookie is refused. Tools: the assistant's reads (`list_transactions`, `list_accounts`, `list_receivables`), reports (`show_transactions`, `get_cashflow_summary`, `get_investment_flows`, `get_holdings`, `get_networth`, `get_card_dues`), and card bill tools (`list_card_payments`; the writes `set_card_bill_status` and `settle_card_payment`) |
 
 All other routes are HTML (Jinja2 templates). Form submissions use POST + redirect (PRG pattern).
