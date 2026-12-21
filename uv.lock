@@ -134,7 +134,7 @@ wheels = [
 [[package]]
 name = "cc-parser"
 version = "0.1.0"
-source = { git = "https://github.com/akhilnarang/cc-parser#5e640378c7cfcfa2d99459f62b76edca1c8a70c5" }
+source = { git = "https://github.com/akhilnarang/cc-parser#01ebb61de05ec5593d4e653c8cc4fde8a53cf793" }
 dependencies = [
     { name = "pdfplumber" },
     { name = "pydantic" },
