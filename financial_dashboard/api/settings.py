@@ -57,7 +57,9 @@ async def settings_update(
     response.headers["Cache-Control"] = "no-store"
     updates, errors = parse_patch_updates(payload.values)
     if errors:
-        raise UnprocessableEntityException(detail="; ".join(errors))
+        raise UnprocessableEntityException(
+            detail="; ".join(errors), headers={"Cache-Control": "no-store"}
+        )
     changed = await apply_settings(updates)
     return SettingsPatchResponse(changed=sorted(changed), settings=_setting_rows())
 

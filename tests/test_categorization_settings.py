@@ -86,7 +86,13 @@ async def test_api_settings_patch_changes_only_the_sent_keys(
         json={"values": {"openai.api_key": "sk-new", "categorization.enabled": "yes"}},
     )
     assert refused.status_code == 422
+    assert refused.headers["cache-control"] == "no-store"
     assert "sk-new" not in refused.text
+    # A number is not text, and a list holds only numbers.
+    for bad in ({"openai.model": 0}, {"telegram.reminder_days_before": ["3", "1"]}):
+        assert (
+            await client.patch("/api/settings", json={"values": bad})
+        ).status_code == 422
     assert "openai.api_key" not in settings_mod._cache
 
     saved = await client.patch(

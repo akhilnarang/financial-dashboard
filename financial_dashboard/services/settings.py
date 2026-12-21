@@ -244,6 +244,12 @@ SETTINGS_REGISTRY: dict[str, SettingDef] = {
 
 
 _cache: dict[str, str] = {}
+_JSON_TYPES = {
+    "str": "string",
+    "int": "number or a numeric string",
+    "json": "list of numbers",
+    "bool": "boolean",
+}
 TELEGRAM_RESTART_KEYS = frozenset(
     {"telegram.bot_token", "telegram.chat_id", "telegram.enabled", "telegram.base_url"}
 )
@@ -569,7 +575,9 @@ def parse_patch_updates(values: Mapping[str, JsonValue]) -> FormUpdates:
     """Parse and validate a partial settings update from the JSON API.
 
     Only the given keys change. A boolean must be a JSON boolean, so an
-    absent boolean is never written false. An empty secret clears it.
+    absent boolean is never written false. A text setting takes a string, a
+    number setting a number, and a list setting a list of numbers. An empty
+    secret clears it.
 
     Args:
         values: The new value for each setting key.
@@ -584,23 +592,38 @@ def parse_patch_updates(values: Mapping[str, JsonValue]) -> FormUpdates:
         if defn is None or defn.internal:
             errors.append(f"{key}: not a setting")
             continue
-        if defn.data_type == "bool":
-            if isinstance(raw, bool):
-                updates[key] = "true" if raw else "false"
-            else:
-                errors.append(f"{defn.label}: must be true or false")
-            continue
-        if defn.data_type == "json" and isinstance(raw, list):
-            raw = ",".join(str(part) for part in raw)
-        if not isinstance(raw, str | int) or isinstance(raw, bool):
-            errors.append(f"{defn.label}: must be text or a number")
-            continue
-        value, error = _parse_text(defn, str(raw).strip())
+        value, error = _parse_json_value(defn, raw)
         if error:
             errors.append(error)
         elif value is not None:
             updates[key] = value
     return FormUpdates(updates, errors)
+
+
+def _parse_json_value(defn: SettingDef, raw: JsonValue) -> ParsedValue:
+    """Check one JSON value against the type of its setting.
+
+    Args:
+        defn: The setting.
+        raw: The sent value.
+
+    Returns:
+        The value to store, and the error.
+    """
+    match defn.data_type, raw:
+        case "bool", bool():
+            return ParsedValue("true" if raw else "false", None)
+        case "bool", _:
+            return ParsedValue(None, f"{defn.label}: must be true or false")
+        case "json", list() if all(
+            isinstance(part, int) and not isinstance(part, bool) for part in raw
+        ):
+            return ParsedValue(json.dumps(raw), None)
+        case "int", int() if not isinstance(raw, bool):
+            return ParsedValue(str(raw), None)
+        case _, str():
+            return _parse_text(defn, raw.strip())
+    return ParsedValue(None, f"{defn.label}: must be a {_JSON_TYPES[defn.data_type]}")
 
 
 def _parse_text(defn: SettingDef, raw: str) -> ParsedValue:

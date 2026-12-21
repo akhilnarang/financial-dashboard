@@ -19,8 +19,8 @@ class SettingRead(BaseModel):
 class SettingsPatch(BaseModel):
     """The settings to change. A setting that is not sent stays.
 
-    A boolean is a JSON boolean, a number a number or a numeric string, and a
-    list a list of numbers. An empty secret clears it.
+    A boolean is a JSON boolean, a number a number or a numeric string, a
+    list a list of numbers, and text a string. An empty secret clears it.
     """
 
     model_config = ConfigDict(extra="forbid")
