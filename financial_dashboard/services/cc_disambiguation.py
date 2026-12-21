@@ -180,8 +180,6 @@ async def _find_cc_account_by_total_due(
     bank: str,
     amount: Decimal,
     candidate_ids: list[int],
-    *,
-    rounded: bool = False,
 ) -> int | None:
     """Resolve a maskless CC payment to a single account by matching
     ``amount`` against an active statement's ``total_amount_due``.
@@ -190,22 +188,6 @@ async def _find_cc_account_by_total_due(
     ``bank`` has an active (unpaid/partially-paid/late) statement whose
     total matches ``amount`` exactly. Returns ``None`` on zero or
     multiple hits (caller falls back to outstanding-based fallbacks).
-
-    Some banks print the total rounded to whole rupees, and the owner pays
-    the exact balance in paise. With ``rounded``, a whole-rupee total less
-    than one rupee from ``amount`` matches instead. It must still be the only
-    match. An exact total or a total that does not parse refuses the guess.
-    The caller runs this only when no remaining balance matches.
-
-    Args:
-        session: The database session.
-        bank: The bank of the payment, for the log.
-        amount: The payment amount.
-        candidate_ids: The credit card accounts of the bank.
-        rounded: Match totals rounded to whole rupees, not exact totals.
-
-    Returns:
-        The matched account ID, or None.
     """
     from financial_dashboard.services.reminders import ACTIVE_STATUSES
     from financial_dashboard.services.statements.cc import parse_cc_amount
@@ -227,7 +209,6 @@ async def _find_cc_account_by_total_due(
 
     target = Decimal(str(amount))
     matches: list[int] = []
-    refuse = False
     for upload in uploads:
         if upload.total_amount_due is None:
             continue
@@ -240,18 +221,10 @@ async def _find_cc_account_by_total_due(
                 upload.id,
                 upload.total_amount_due,
             )
-            refuse = True
             continue
-        if rounded:
-            refuse = refuse or due == target
-            hit = due == due.to_integral_value() and 0 < abs(due - target) < 1
-        else:
-            hit = due == target
-        if hit:
+        if due == target:
             matches.append(upload.account_id)
 
-    if rounded and refuse:
-        return None
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
@@ -338,6 +311,8 @@ async def resolve_cc_payment_account(
         await session.flush()
         return None
 
+    from financial_dashboard.services.reminders import ACTIVE_STATUSES
+
     target = Decimal(str(txn_row.amount))
     latest = await _latest_statements(session, candidate_ids)
 
@@ -350,7 +325,8 @@ async def resolve_cc_payment_account(
         )
 
     outstanding_matches: list[int] = []
-    has_untracked = False
+    rounded_matches: list[int] = []
+    has_untracked = exact_total = False
     for upload in latest:
         if upload.payment_status is None:
             has_untracked = True
@@ -361,6 +337,14 @@ async def resolve_cc_payment_account(
             continue
         if remaining == target:
             outstanding_matches.append(upload.account_id)
+        elif remaining + (upload.payment_paid_amount or 0) == target:
+            exact_total = True
+        elif (
+            upload.payment_status in ACTIVE_STATUSES
+            and remaining == remaining.to_integral_value()
+            and abs(remaining - target) < 1
+        ):
+            rounded_matches.append(upload.account_id)
 
     if not has_untracked and len(outstanding_matches) == 1:
         logger.info(
@@ -373,15 +357,12 @@ async def resolve_cc_payment_account(
         await session.flush()
         return None
 
-    # Every candidate has a statement, and no balance matches exactly. A bill
-    # printed in whole rupees can still single out a payment in paise.
-    rounded_match = None
-    if not has_untracked and not outstanding_matches:
-        rounded_match = await _find_cc_account_by_total_due(
-            session, txn_row.bank, txn_row.amount, candidate_ids, rounded=True
-        )
-    if rounded_match is not None:
-        txn_row.account_id = rounded_match
+    # Some banks print the total in whole rupees, and the owner pays the exact
+    # balance in paise. A whole-rupee balance less than one rupee away then
+    # matches, when no total or balance matches exactly.
+    exact = outstanding_matches or exact_total
+    if not has_untracked and not exact and len(rounded_matches) == 1:
+        txn_row.account_id = rounded_matches[0]
         await session.flush()
         return None
 

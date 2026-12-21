@@ -117,9 +117,9 @@ async def test_multiple_matches_returns_none(session):
 
 @pytest.mark.anyio
 async def test_rounded_total_matches_a_payment_in_paise(session):
-    """A bank prints 1,617.00 and the owner pays the exact 1,616.76. The
-    rounded total matches only after the exact tiers, only when it is the
-    one match, and only when every card of the bank has a bill on file."""
+    """A bank prints 1,617.00 and the owner pays the exact 1,616.76. A
+    whole-rupee balance matches only after the exact tiers, only when it is
+    the one match, and only when every card of the bank has a bill on file."""
 
     async def resolve(bank, bills, *, bare_card=False):
         """Seed one card per bill on its own bank and resolve a payment.
@@ -157,6 +157,11 @@ async def test_rounded_total_matches_a_payment_in_paise(session):
     # An exact remaining balance wins over a rounded total.
     exact_left = ("2,116.76", Decimal("500"))
     assert await resolve("b3", [("1,617.00", None), exact_left]) == 1
+    # A part-paid bill matches by what is left, not by its printed total.
+    assert await resolve("b8", [("2,117.00", Decimal("500")), ("1,500.00", None)]) == 0
+    assert (
+        await resolve("b9", [("1,617.00", Decimal("500")), ("1,500.00", None)]) is None
+    )
     # Two rounded totals, a card with no bill, two exact totals or two exact
     # balances next to a rounded total: each refuses to guess.
     assert await resolve("b4", [("1,617.00", None), ("1,616.00", None)]) is None
