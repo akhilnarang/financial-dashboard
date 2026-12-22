@@ -18,9 +18,9 @@ _AFFIRMATIVE = re.compile(
 )
 # A reply that only answers yes or no to the bot. Match on normalized text.
 _CONFIRMATION_ONLY = re.compile(
-    r"(?:(?:no|ok|okay|yes|yeah|yep|yup|sure) )?"
+    r"(?:(?:no|ok|okay|yes|yeah|yep|yup|sure) )?(?:actually )?"
     r"(?:correct|right|exactly|same|that one"
-    r"|(?:it|this|that)(?: is| s| was) (?:it|that|right|correct|the one))"
+    r"|(?:it|this|that)(?: is| s| was) (?:it|that|that one|right|correct|the one))"
     r"|no|ok|okay|yes|yeah|yep|yup|sure"
 )
 _REFERENCE_DIGITS = re.compile(r"\d{7,}")
@@ -336,6 +336,8 @@ def _parse_note_shorthand(text: str) -> InstructionParts | None:
     )
     if direct_context is not None:
         payload = direct_context.group("payload").strip()
+        if is_confirmation_only(payload):
+            return None
         if _safe_shorthand_note(payload):
             return InstructionParts(text, payload, False, True)
 
