@@ -513,16 +513,18 @@ async def test_cashflow_summary_rejects_a_bad_range_or_mixed_calls(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("message", "note"),
+    ("message", "note", "saved"),
     [
-        ("This was lunch with a friend", "lunch with a friend"),
+        ("This was lunch with a friend", "lunch with a friend", True),
         # A bare reply is the note itself.
-        ("Snickers in train", "Snickers in train"),
+        ("Snickers in train", "Snickers in train", True),
         # A category-only guess writes nothing and still offers the button.
-        ("Auto rickshaw", None),
+        ("Auto rickshaw", None, False),
+        # A reply that only confirms the guess is not a note.
+        ("it is that.", "it is that.", False),
     ],
 )
-async def test_unnamed_category_is_offered_as_a_button(session, message, note):
+async def test_unnamed_category_is_offered_as_a_button(session, message, note, saved):
     await ensure_category(session, "food")
     txn = Transaction(bank="test", email_type="test", direction="debit", amount=10)
     session.add(txn)
@@ -551,9 +553,9 @@ async def test_unnamed_category_is_offered_as_a_button(session, message, note):
 
     # A reply to a transaction gets the edit tools and no others.
     assert sent_tools(provider.context) == EDIT_TOOLS
-    assert txn.note == note
+    assert txn.note == (note if saved else None)
     assert txn.category is None
-    assert (result.mutation is not None) == (note is not None)
+    assert (result.mutation is not None) == saved
     assert isinstance(result.response, CategoryProposal)
     assert [c.slug for c in result.response.candidates] == ["food"]
     assert result.decision_id is not None

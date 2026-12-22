@@ -16,6 +16,11 @@ _AFFIRMATIVE = re.compile(
     r"(?:\s*,?\s*(?:create|do)\s+it)?[.! ]*$",
     re.IGNORECASE,
 )
+# A reply that only answers yes or no to the bot. Match on normalized text.
+_CONFIRMATION_ONLY = re.compile(
+    r"no|ok|okay|yes|yeah|yep|yup|sure|correct|right|exactly|same|that one"
+    r"|(?:it|this|that)(?: is| s)? (?:it|that|right|correct|the one)"
+)
 _REFERENCE_DIGITS = re.compile(r"\d{7,}")
 _ASSISTANT_WRITE_CUE = re.compile(
     r"\b(?:create|make|add|record|log|track|link|settle|settled|mark|write\s+off|"
@@ -261,12 +266,24 @@ def has_non_mutating_intent(text: str) -> bool:
     return bool(_NON_MUTATING_START.search(normalize_text(text).strip()))
 
 
+def is_confirmation_only(text: str) -> bool:
+    """Tell if a reply only answers yes or no, such as "it is that.".
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        True when the reply holds no other words.
+    """
+    return bool(_CONFIRMATION_ONLY.fullmatch(normalize_text(text)))
+
+
 def _safe_shorthand_note(payload: str) -> bool:
     """Accept plain note text only; directive-like shorthand must clarify."""
     normalized = normalize_text(payload).strip()
     return bool(
         normalized
-        and normalized not in {"no", "ok", "okay", "yes", "yeah", "sure"}
+        and not is_confirmation_only(payload)
         and "?" not in payload
         and not _NEGATION_CUE.search(payload)
         and not _DURABLE_RULE_CUE.search(payload)
