@@ -874,6 +874,19 @@ async def handle_polled_email(
                                     ):
                                         link_transaction(link_context, txn_row)
                                         await session.flush()
+                                        # The first alert named no card, so no bill
+                                        # counted this payment until now.
+                                        if (
+                                            should_auto_reconcile_statement(txn_row)
+                                            and txn_row.account_id is not None
+                                        ):
+                                            pending_payment_checks.append(
+                                                (
+                                                    txn_row.id,
+                                                    txn_row.account_id,
+                                                    txn_row.amount,
+                                                )
+                                            )
                                     # Queue an enrichment notification when this email
                                     # added or overwrote fields on an existing row. The
                                     # bulk dispatcher below drops these when one poll
