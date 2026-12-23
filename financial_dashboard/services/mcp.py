@@ -298,8 +298,9 @@ TOOL_DESCRIPTIONS = {
         "that are left out stay. Returns the account."
     ),
     "delete_account": (
-        "Delete an account. Its transactions stay but lose the link. By default "
-        "it is a dry run that only counts them; set dry_run false to delete."
+        "Delete an account. Its transactions stay but lose the link. An account "
+        "with statements or balance snapshots stays. By default it is a dry run "
+        "that only counts those rows; set dry_run false to delete."
     ),
     "add_card": "Add a card (masked number) to an account. Returns the account.",
     "update_card": (
@@ -344,7 +345,7 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
-    "create_account": ToolAnnotations(read_only_hint=False),
+    "create_account": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "update_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "add_card": ToolAnnotations(read_only_hint=False),
@@ -754,11 +755,16 @@ async def _account_tool(
     """
     match call:
         case DeleteAccount(account_id=account_id, dry_run=dry_run):
-            unlinked = await delete_account(session, account_id, dry_run=dry_run)
-            return _delete_result(unlinked, dry_run, "account")
+            links = await delete_account(session, account_id, dry_run=dry_run)
+            if links and links.blocks_delete and not dry_run:
+                return _tool_error(
+                    "The account has statements or balance snapshots. It stays."
+                )
+            return _delete_result(links and links._asdict(), dry_run, "account")
         case DeleteCard(account_id=account_id, card_id=card_id, dry_run=dry_run):
             unlinked = await delete_card(session, account_id, card_id, dry_run=dry_run)
-            return _delete_result(unlinked, dry_run, "card of that account")
+            counts = None if unlinked is None else {"unlinked_transactions": unlinked}
+            return _delete_result(counts, dry_run, "card of that account")
         case _:
             written = await _write_account(session, call)
     if isinstance(written, str):
@@ -838,20 +844,22 @@ async def _write_account(
             return missing if card is None else account_id
 
 
-def _delete_result(unlinked: int | None, dry_run: bool, what: str) -> CallToolResult:
+def _delete_result(
+    counts: dict[str, int] | None, dry_run: bool, what: str
+) -> CallToolResult:
     """Report a delete, or a tool error when the row does not exist.
 
     Args:
-        unlinked: The transactions that lose the link, or None.
+        counts: The rows that point at the deleted row, or None.
         dry_run: True when nothing changed.
         what: The name of the row for the error.
 
     Returns:
         The delete counts as JSON text, or a tool error.
     """
-    if unlinked is None:
+    if counts is None:
         return _tool_error(f"No {what} has that id. list_accounts gives the ids.")
-    outcome = {"deleted": not dry_run, "unlinked_transactions": unlinked}
+    outcome = {"deleted": not dry_run, **counts}
     return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
 
 

@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.db import Account, Transaction
+from financial_dashboard.db import Account, StatementUpload, Transaction
 
 pytestmark = pytest.mark.anyio
 
@@ -102,14 +102,27 @@ async def test_api_account_and_card_writes_match_the_web_forms(client, session):
     await session.refresh(card_rows[0])
     assert card_rows[0].card_id is None
     path = f"/api/accounts/{account_id}"
+    statement = StatementUpload(
+        account_id=account_id, bank="synthbank", filename="s.pdf", file_path="s.pdf"
+    )
+    session.add(statement)
+    await session.commit()
     preview = await client.delete(path)
     # The orphan row links to the account, the other row only to its card.
     assert preview.json() == {
         "dry_run": True,
         "deleted": False,
         "unlinked_transactions": 2,
+        "statements": 1,
+        "bank_statements": 0,
+        "balance_snapshots": 0,
     }
+    # A statement keeps the account, because its bill would stay behind.
+    refused = await client.delete(path, params={"dry_run": "false"})
+    assert refused.status_code == 409
     assert (await client.get(path)).status_code == 200
+    await session.delete(statement)
+    await session.commit()
     gone = await client.delete(path, params={"dry_run": "false"})
     assert gone.json()["deleted"] is True
     assert gone.headers["cache-control"] == "no-store"

@@ -6,14 +6,21 @@ transactions, and the retry of statements that wait for a password.
 """
 
 import logging
-from typing import Literal, TypedDict, cast
+from typing import Literal, NamedTuple, TypedDict, cast
 
 from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from financial_dashboard.config import get_fernet
-from financial_dashboard.db import Account, Card, Transaction
+from financial_dashboard.db import (
+    Account,
+    BalanceSnapshot,
+    BankStatementUpload,
+    Card,
+    StatementUpload,
+    Transaction,
+)
 from financial_dashboard.services.accounts import (
     auto_link_account,
     ensure_default_primary_card,
@@ -35,6 +42,32 @@ class AccountChanges(TypedDict, total=False):
     account_number: str | None
     statement_password: str | None
     statement_password_hint: str | None
+
+
+class AccountLinks(NamedTuple):
+    """The rows that point at an account.
+
+    Attributes:
+        unlinked_transactions: The transactions of the account or of its
+            cards. A delete keeps them and removes the link.
+        statements: The card statements of the account.
+        bank_statements: The bank statements of the account.
+        balance_snapshots: The balance snapshots of the account.
+    """
+
+    unlinked_transactions: int
+    statements: int
+    bank_statements: int
+    balance_snapshots: int
+
+    @property
+    def blocks_delete(self) -> bool:
+        """Tell if the account must stay.
+
+        Returns:
+            True when a statement or a balance snapshot points at the account.
+        """
+        return bool(self.statements or self.bank_statements or self.balance_snapshots)
 
 
 class CardChanges(TypedDict, total=False):
@@ -111,17 +144,20 @@ async def update_account(
 
 async def delete_account(
     session: AsyncSession, account_id: int, *, dry_run: bool = False
-) -> int | None:
+) -> AccountLinks | None:
     """Delete an account and its cards. Its transactions stay, without the link.
+
+    An account with a statement or a balance snapshot stays. Those rows would
+    keep a bill and a balance for an account that is gone.
 
     Args:
         session: The database session. A real delete commits it.
         account_id: The ID of the account.
-        dry_run: Count the linked transactions and change nothing.
+        dry_run: Count the linked rows and change nothing.
 
     Returns:
-        The number of transactions that lose the link to the account or to one
-        of its cards, or None when no account has the ID.
+        The rows that point at the account, or None when no account has the
+        ID. Nothing changes when ``blocks_delete`` is true.
     """
     account = await session.get(Account, account_id)
     if account is None:
@@ -137,8 +173,18 @@ async def delete_account(
             )
         )
     )
-    if dry_run:
-        return linked or 0
+    statements, bank_statements, snapshots = [
+        await session.scalar(
+            select(func.count())
+            .select_from(model)
+            .where(model.account_id == account_id)
+        )
+        or 0
+        for model in (StatementUpload, BankStatementUpload, BalanceSnapshot)
+    ]
+    links = AccountLinks(linked or 0, statements, bank_statements, snapshots)
+    if dry_run or links.blocks_delete:
+        return links
     # A card cannot exist without its account.
     await session.execute(
         update(Transaction)
@@ -154,7 +200,7 @@ async def delete_account(
     session.expire(account, ["cards"])
     await session.delete(account)
     await session.commit()
-    return linked or 0
+    return links
 
 
 async def add_card(

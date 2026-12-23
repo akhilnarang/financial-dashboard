@@ -164,7 +164,7 @@ async def account_delete(
     response: Response,
     session: AsyncSessionDep,
     dry_run: Annotated[bool, Query()] = True,
-) -> account_schemas.RowDeleteResponse:
+) -> account_schemas.AccountDeleteResponse:
     """Delete an account. Its transactions stay and lose the link.
 
     Args:
@@ -174,17 +174,22 @@ async def account_delete(
         dry_run: Count only. Set false to delete.
 
     Returns:
-        Whether the account is gone and how many transactions lose the link.
+        Whether the account is gone and how many rows point at it.
 
     Raises:
         NotFoundException: No account has the ID.
+        ConflictException: The account has a statement or a balance snapshot.
     """
     response.headers["Cache-Control"] = "no-store"
-    unlinked = await delete_account(session, account_id, dry_run=dry_run)
-    if unlinked is None:
+    links = await delete_account(session, account_id, dry_run=dry_run)
+    if links is None:
         raise NotFoundException(detail="Account not found")
-    return account_schemas.RowDeleteResponse(
-        dry_run=dry_run, deleted=not dry_run, unlinked_transactions=unlinked
+    if not dry_run and links.blocks_delete:
+        raise ConflictException(
+            detail="The account has statements or balance snapshots"
+        )
+    return account_schemas.AccountDeleteResponse(
+        dry_run=dry_run, deleted=not dry_run, **links._asdict()
     )
 
 

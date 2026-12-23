@@ -154,3 +154,17 @@ class RowDeleteResponse(BaseModel):
     dry_run: bool
     deleted: bool
     unlinked_transactions: Annotated[int, Field(ge=0)]
+
+
+class AccountDeleteResponse(RowDeleteResponse):
+    """The result of an account delete.
+
+    Attributes:
+        statements: The card statements of the account. One refuses the delete.
+        bank_statements: The bank statements. One refuses the delete.
+        balance_snapshots: The balance snapshots. One refuses the delete.
+    """
+
+    statements: Annotated[int, Field(ge=0)]
+    bank_statements: Annotated[int, Field(ge=0)]
+    balance_snapshots: Annotated[int, Field(ge=0)]
