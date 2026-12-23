@@ -81,7 +81,8 @@ async def settings_update(
 
     Unlike the web form, a boolean that is not sent keeps its value. Nothing
     is saved when one value is invalid. A change to a Telegram setting
-    restarts the background services.
+    restarts the background services. The Telegram base URL, the Telegram
+    chat ID and the OpenAI base URL change only on the settings page.
 
     Args:
         payload: The new value for each setting key.
@@ -91,7 +92,8 @@ async def settings_update(
         The keys whose value changed, and the settings after the change.
 
     Raises:
-        UnprocessableEntityException: A key is unknown or a value is invalid.
+        UnprocessableEntityException: A key is unknown or web-only, or a value
+            is invalid.
     """
     response.headers["Cache-Control"] = "no-store"
     updates, errors = parse_patch_updates(payload.values)
@@ -104,7 +106,7 @@ async def settings_update(
 
 
 def _setting_rows() -> list[SettingRead]:
-    """Build the settings that a client may read and change.
+    """Build the settings that a client may read.
 
     Returns:
         Every setting except the internal ones. A secret has no value.

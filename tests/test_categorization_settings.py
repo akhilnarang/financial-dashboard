@@ -94,6 +94,8 @@ async def test_api_settings_patch_changes_only_the_sent_keys(
         {"values": {"telegram.reminder_days_before": ["3", "1"]}},
         {"values": {"telegram.reminder_days_before": ""}},
         {"values": ["sk-new"]},
+        # An API token must not send the LLM key to another host.
+        {"values": {"openai.base_url": "https://llm.example"}},
     ):
         refused = await client.patch("/api/settings", json=bad)
         assert refused.status_code == 422
@@ -106,7 +108,7 @@ async def test_api_settings_patch_changes_only_the_sent_keys(
         json={
             "values": {
                 "openai.api_key": "sk-new",
-                "telegram.chat_id": 42,
+                "telegram.enabled": True,
                 "telegram.reminder_days_before": [3, 1],
             }
         },
@@ -115,7 +117,7 @@ async def test_api_settings_patch_changes_only_the_sent_keys(
     assert "sk-new" not in saved.text
     assert saved.json()["changed"] == [
         "openai.api_key",
-        "telegram.chat_id",
+        "telegram.enabled",
         "telegram.reminder_days_before",
     ]
     rows = {row["key"]: row for row in saved.json()["settings"]}

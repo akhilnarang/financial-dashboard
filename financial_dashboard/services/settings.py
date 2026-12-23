@@ -250,6 +250,9 @@ _JSON_TYPES = {
     "json": "list of numbers",
     "bool": "boolean",
 }
+# These keys choose where the bot token and the LLM key go, and who controls
+# the bot. An API token must not change them.
+WEB_ONLY_KEYS = frozenset({"telegram.base_url", "telegram.chat_id", "openai.base_url"})
 TELEGRAM_RESTART_KEYS = frozenset(
     {"telegram.bot_token", "telegram.chat_id", "telegram.enabled", "telegram.base_url"}
 )
@@ -577,7 +580,7 @@ def parse_patch_updates(values: Mapping[str, JsonValue]) -> FormUpdates:
     Only the given keys change. A boolean must be a JSON boolean, so an
     absent boolean is never written false. A text setting takes a string, a
     number setting a number, and a list setting a list of numbers. An empty
-    secret clears it.
+    secret clears it. The keys in ``WEB_ONLY_KEYS`` are refused.
 
     Args:
         values: The new value for each setting key.
@@ -591,6 +594,9 @@ def parse_patch_updates(values: Mapping[str, JsonValue]) -> FormUpdates:
         defn = SETTINGS_REGISTRY.get(key)
         if defn is None or defn.internal:
             errors.append(f"{key}: not a setting")
+            continue
+        if key in WEB_ONLY_KEYS:
+            errors.append(f"{key}: change it on the settings page")
             continue
         value, error = _parse_json_value(defn, raw)
         if error:
