@@ -5,6 +5,7 @@
 """
 
 import datetime
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -167,6 +168,7 @@ def self_transfer_partners(rows: Sequence[TransactionRead]) -> dict[int, int]:
         (r for r in rows if r.category == SELF_TRANSFER_SLUG),
         key=lambda r: (_day(r), r.id),
     )
+    days = [_day(r) for r in legs]
     partner: dict[int, int] = {}
 
     def partners(leg: TransactionRead) -> list[TransactionRead]:
@@ -181,13 +183,16 @@ def self_transfer_partners(rows: Sequence[TransactionRead]) -> dict[int, int]:
         """
         return [
             r
-            for r in legs
+            for r in legs[
+                bisect_left(days, _day(leg) - PAIR_WINDOW) : bisect_right(
+                    days, _day(leg) + PAIR_WINDOW
+                )
+            ]
             if r.id not in partner
             and r.account_id != leg.account_id
             and r.direction != leg.direction
             and _normalized_currency(r.currency) == _normalized_currency(leg.currency)
             and abs(r.amount - leg.amount) <= SELF_TRANSFER_AMOUNT_TOLERANCE
-            and abs(_day(r) - _day(leg)) <= PAIR_WINDOW
         ]
 
     def shares_reference(leg: TransactionRead, rival: TransactionRead) -> bool:
@@ -206,7 +211,6 @@ def self_transfer_partners(rows: Sequence[TransactionRead]) -> dict[int, int]:
 
     # A shared reference is the strongest evidence, so those pairs go first. A
     # duplicate leg without the reference then stays unpaired.
-    # ponytail: O(n^2) scan; a range holds a few hundred self-transfers at most.
     for by_reference in (True, False):
         for leg in legs:
             if leg.id in partner:

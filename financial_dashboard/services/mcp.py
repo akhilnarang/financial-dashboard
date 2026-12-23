@@ -276,7 +276,7 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
-    "pair_self_transfer": ToolAnnotations(read_only_hint=False),
+    "pair_self_transfer": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }
 
 

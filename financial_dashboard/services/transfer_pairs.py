@@ -6,6 +6,7 @@ are weak evidence, so this module only suggests a candidate. The owner
 confirms one, and the confirm makes the candidate a self-transfer.
 """
 
+from itertools import batched
 from typing import Literal, NamedTuple
 
 from sqlalchemy import and_, or_, select, text
@@ -27,6 +28,9 @@ from financial_dashboard.services.reconcile import (
 )
 from financial_dashboard.services.transaction_reads import transaction_read
 from financial_dashboard.services.txn_merge import _normalized_currency
+
+# SQLite limits the depth of one expression, so the legs go in chunks.
+_LEG_CHUNK = 200
 
 PairStatus = Literal["paired", "already_paired", "not_found", "refused"]
 
@@ -152,20 +156,23 @@ async def suggest_transfer_pairs(
         for leg in orphans
         if leg.transaction_date is not None
     ]
-    others = await _bank_rows(
-        session,
-        or_(
-            Transaction.category.is_(None),
-            Transaction.category != SELF_TRANSFER_SLUG,
-        ),
-        or_(*near),
-    )
+    others: dict[int, TransactionRead] = {}
+    for chunk in batched(near, _LEG_CHUNK):
+        rows = await _bank_rows(
+            session,
+            or_(
+                Transaction.category.is_(None),
+                Transaction.category != SELF_TRANSFER_SLUG,
+            ),
+            or_(*chunk),
+        )
+        others.update((row.id, row) for row in rows)
     suggestions = []
     for leg in orphans:
         assert leg.transaction_date is not None
         day = leg.transaction_date
         candidates = sorted(
-            (row for row in others if _fits(leg, row)),
+            (row for row in others.values() if _fits(leg, row)),
             key=lambda row: (abs((row.transaction_date or day) - day), row.id),
         )
         if candidates:
@@ -241,8 +248,9 @@ async def _confirm_locked(
         await savepoint.rollback()
         return PairResult("refused", "The self_transfer category does not exist.")
     await session.flush()
-    # The report pairs greedily, so the candidate can pair with another leg.
-    if (await _partners(session)).get(leg_id) != candidate_id:
+    # The report pairs greedily, so another leg can take the candidate. Twin
+    # transfers can swap partners, so any partner for the leg is a success.
+    if leg_id not in await _partners(session):
         await savepoint.rollback()
         return PairResult("refused", "The candidate pairs with another leg.")
     await savepoint.commit()

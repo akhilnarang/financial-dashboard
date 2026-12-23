@@ -196,3 +196,14 @@ async def test_transfer_pair_suggested_then_confirmed_once(client, session):
     assert (await client.get("/api/reconcile/transfer-pairs")).json() == []
     rows = (await client.get("/api/reconcile", params=RANGE)).json()
     assert [i["id"] for i in rows["unpaired_self_transfers"]["items"]] == [lone_id]
+
+    # Twin transfers pair in either order of the candidates.
+    twins = [_txn(first, 12, "debit", "700", category="self_transfer") for _ in "ab"]
+    credits = [_txn(second, 12, "credit", "700") for _ in "ab"]
+    session.add_all(twins + credits)
+    await session.commit()
+    crossed = [(twins[0].id, credits[1].id), (twins[1].id, credits[0].id)]
+    for twin_id, credit_id in crossed:
+        url = f"/api/reconcile/transfer-pairs/{twin_id}/{credit_id}"
+        assert (await client.post(url)).status_code == 200
+    assert (await client.get("/api/reconcile/transfer-pairs")).json() == []
