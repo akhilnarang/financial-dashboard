@@ -19,6 +19,7 @@ from bank_sms_parser.exceptions import ParseError, UnsupportedSmsTypeError
 from bank_sms_parser.models import ParsedSms
 
 from financial_dashboard.core.dates import IST
+from financial_dashboard.core.masks import is_usable_mask, mask_matches, normalize_mask
 from financial_dashboard.db import SmsMessage, Transaction
 from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.linker import LinkContext, link_transaction
@@ -191,6 +192,203 @@ async def _find_completion_primary(
     if len(candidates) != 1:
         return CompletionMatch(None, len(candidates))
     return CompletionMatch(candidates[0], 1)
+
+
+# A parser sets `ledger_role="settlement"` on the bank's later message when it
+# posts the event to the account, for example a card refund a day after the
+# merchant's reversal alert. The earlier alert may have recorded the event.
+SETTLEMENT_ROLE = "settlement"
+_SETTLEMENT_LOOKBACK_DAYS = 3
+# Shorter bank names are too common to tell two merchants apart.
+_MIN_PAYEE_LETTERS = 5
+
+
+def _letters(name: str | None) -> str:
+    """Return the letters of a name in upper case.
+
+    Args:
+        name: A counterparty, or None.
+
+    Returns:
+        The letters only, for example "SAMPLESHOPVIAPAYGATE".
+    """
+    return "".join(ch for ch in (name or "").upper() if ch.isalpha())
+
+
+def _same_event(row: Transaction, txn_data: dict) -> bool:
+    """Tell if a row and a settlement name the same event.
+
+    The proof is an equal reference, or the same merchant. The two alerts
+    write one merchant differently: "SHOPSVIASMAR" and "SHOPS VIA SMARTBUY
+    MUMBAI IND". So compare the letters: one must start the other, and the shorter
+    must have at least five letters. A missing name or reference proves nothing.
+
+    Args:
+        row: The candidate row.
+        txn_data: The transaction fields of the settlement SMS.
+
+    Returns:
+        True when the reference or the merchant shows the same event.
+    """
+    reference = (txn_data.get("reference_number") or "").strip()
+    stored = (row.reference_number or "").strip()
+    if reference and stored:
+        return reference == stored
+    if reference:
+        return False
+    a, b = _letters(row.counterparty), _letters(txn_data.get("counterparty"))
+    shorter, longer = sorted((a, b), key=len)
+    return len(shorter) >= _MIN_PAYEE_LETTERS and longer.startswith(shorter)
+
+
+async def _rows_with_settlement(
+    session: AsyncSession, row_ids: list[int], sms_row: SmsMessage
+) -> set[int]:
+    """Return the rows that another settlement message already posted to.
+
+    A linked SMS that no longer parses counts as a settlement. The row is then
+    not taken, which can add a row but never hides a refund.
+
+    Args:
+        session: The database session.
+        row_ids: The candidate rows.
+        sms_row: The incoming SMS, which does not count.
+
+    Returns:
+        The ids of the rows that are taken.
+    """
+    from sqlalchemy import select
+
+    linked = (
+        await session.execute(
+            select(SmsMessage).where(
+                SmsMessage.transaction_id.in_(row_ids),
+                SmsMessage.id != sms_row.id,
+                SmsMessage.status.in_(("parsed", "enriched")),
+            )
+        )
+    ).scalars()
+    taken: set[int] = set()
+    for other in linked:
+        received_at = other.received_at
+        if received_at is not None and received_at.tzinfo is None:
+            received_at = received_at.replace(tzinfo=datetime.UTC)
+        try:
+            parsed = parse_sms(
+                other.bank, other.body, sender=other.sender, received_at=received_at
+            )
+        except ParseError, UnsupportedSmsTypeError:
+            parsed = None
+        if other.transaction_id is not None and (
+            parsed is None
+            or (
+                parsed.ledger_role == SETTLEMENT_ROLE and parsed.transaction is not None
+            )
+        ):
+            taken.add(other.transaction_id)
+    return taken
+
+
+async def find_settled_row(
+    session: AsyncSession, sms_row: SmsMessage, txn_data: dict
+) -> Transaction | None:
+    """Return the earlier row that a settlement message posts, or None.
+
+    An SMS linked to another kind of row keeps that row, so a reparse never
+    moves it. An SMS that made its own row goes back to the matcher, which keeps
+    that row too. Otherwise the row has the same bank, direction, channel,
+    amount and currency, a usable card mask that matches, and the same
+    reference or merchant. Its date is at most three days before the
+    settlement date. It came from a different kind of message, it is not void,
+    and no other settlement message posted to it yet. The earliest row wins,
+    so settlements pair with alerts in order. Each pair is the same money, so
+    the totals stay right when two rows could take the message.
+
+    Args:
+        session: The database session.
+        sms_row: The settlement SMS.
+        txn_data: The transaction fields of the settlement SMS.
+
+    Returns:
+        The row to link the SMS to. None when the SMS goes to the matcher.
+    """
+    from sqlalchemy import func as sa_func, select
+
+    if sms_row.transaction_id is not None:
+        linked = await session.get(Transaction, sms_row.transaction_id)
+        if linked is None or linked.email_type == txn_data["email_type"]:
+            return None
+        return linked
+
+    card = normalize_mask(txn_data.get("card_mask"))
+    settled_on = txn_data.get("transaction_date")
+    channel = txn_data.get("channel")
+    if not is_usable_mask(card) or settled_on is None or not channel:
+        return None
+    coarse = (
+        await session.execute(
+            select(Transaction)
+            .where(
+                Transaction.bank == txn_data["bank"],
+                Transaction.direction == txn_data["direction"],
+                Transaction.channel == channel,
+                Transaction.amount == txn_data["amount"],
+                sa_func.coalesce(Transaction.currency, "INR")
+                == (txn_data.get("currency") or "INR"),
+                Transaction.transaction_date
+                >= settled_on - datetime.timedelta(days=_SETTLEMENT_LOOKBACK_DAYS),
+                Transaction.transaction_date <= settled_on,
+                Transaction.email_type != txn_data["email_type"],
+                Transaction.voided.is_(False),
+            )
+            .order_by(
+                Transaction.transaction_date,
+                Transaction.transaction_time,
+                Transaction.id,
+            )
+        )
+    ).scalars()
+    candidates = [
+        row
+        for row in coarse
+        if is_usable_mask(stored := normalize_mask(row.card_mask))
+        and mask_matches(card, stored)
+        and _same_event(row, txn_data)
+    ]
+    if not candidates:
+        return None
+    taken = await _rows_with_settlement(session, [r.id for r in candidates], sms_row)
+    return next((row for row in candidates if row.id not in taken), None)
+
+
+def _attach_settlement(
+    sms_row: SmsMessage, row: Transaction, txn_data: dict
+) -> ProcessSmsOutcome:
+    """Link a settlement SMS to the row that already holds its event.
+
+    The SMS adds no row and changes no field of the row. It does not take the
+    SMS slot of the row, so a later alert SMS can still merge into the row.
+    The first link sends a notification that names the row, because the
+    message could be separate money. A reparse of the link sends nothing.
+
+    Args:
+        sms_row: The settlement SMS.
+        row: The row that holds the event.
+        txn_data: The transaction fields of the settlement SMS.
+
+    Returns:
+        The enriched status, the row id and the notification of a new link.
+    """
+    is_new_link = sms_row.transaction_id is None
+    sms_row.status = "enriched"
+    sms_row.transaction_id = row.id
+    return ProcessSmsOutcome(
+        status="enriched",
+        transaction_id=row.id,
+        primary_notification=(
+            {**txn_data, "_ledger_role": SETTLEMENT_ROLE} if is_new_link else None
+        ),
+    )
 
 
 async def _complete_reference(
@@ -373,6 +571,15 @@ async def process_sms_row(
     # transaction never reaches the matcher.
     if parsed.ledger_role == COMPLETION_ROLE:
         return await _complete_reference(session, sms_row, txn_data)
+
+    # A settlement message posts an event that an earlier alert may hold. Link
+    # it to that row. With no such row, it records the event through the merge.
+    if (
+        parsed.ledger_role == SETTLEMENT_ROLE
+        and not force_new
+        and (settled := await find_settled_row(session, sms_row, txn_data))
+    ):
+        return _attach_settlement(sms_row, settled, txn_data)
 
     # 3. Merge.
     outcome, txn_row, diff = await merge_transaction(
