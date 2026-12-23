@@ -18,8 +18,8 @@ _AFFIRMATIVE = re.compile(
 )
 # A reply that only answers yes or no to the bot. Match on normalized text.
 _CONFIRMATION_ONLY = re.compile(
-    r"(?:(?:no|ok|okay|yes|yeah|yep|yup|sure) )?(?:actually )?"
-    r"(?:(?:it|this|that)(?: is| s| was) )?(?:actually )?"
+    r"(?:(?:no|ok|okay|yes|yeah|yep|yup|sure|correct|right|exactly) )?(?:actually )?"
+    r"(?:(?:(?:it|this|that)(?: is| s| was)|its|thats) )?(?:actually )?"
     r"(?:no|ok|okay|yes|yeah|yep|yup|sure|correct|right|exactly|same"
     r"|it|that|that one|the one)"
 )

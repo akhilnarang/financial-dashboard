@@ -522,6 +522,11 @@ async def test_cashflow_summary_rejects_a_bad_range_or_mixed_calls(
         ("Auto rickshaw", None, False),
         # A reply that only confirms the guess is not a note.
         ("it is that.", "it is that.", False),
+        ("right, that", "right, that", False),
+        ("exactly, that's it", "exactly, that's it", False),
+        ("thats it", "thats it", False),
+        ("its that", "its that", False),
+        ("that cafe", "that cafe", True),
     ],
 )
 async def test_unnamed_category_is_offered_as_a_button(session, message, note, saved):
