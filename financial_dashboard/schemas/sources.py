@@ -130,8 +130,6 @@ class SourceUpdate(_Patch):
     replaces the stored credentials.
     """
 
-    _nullable = frozenset({"account_identifier"})
-
     label: Name | None = None
     account_identifier: ShortText | None = None
     credential_value: SecretStr | None = None

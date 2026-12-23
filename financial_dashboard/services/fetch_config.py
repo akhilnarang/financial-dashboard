@@ -228,7 +228,8 @@ def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
     """Copy the given fields to a source. A new credential is encrypted.
 
     Gmail stores the account identifier with the app password as its login,
-    so a new identifier also changes the stored login.
+    so a new identifier also changes the stored login. An identifier that
+    stays the same or becomes empty leaves the credentials alone.
 
     Args:
         source: The source to change.
@@ -238,6 +239,7 @@ def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
         source.provider = changes["provider"].strip()
     if "label" in changes:
         source.label = changes["label"].strip()
+    old_identifier = source.account_identifier
     if "account_identifier" in changes:
         source.account_identifier = (
             changes["account_identifier"] or ""
@@ -246,9 +248,14 @@ def _set_source_fields(source: EmailSource, changes: SourceChanges) -> None:
         source.active = changes["active"]
     secret = changes.get("credential_value", "").strip()
     if not secret:
-        if source.provider == "gmail" and "account_identifier" in changes:
+        new_identifier = source.account_identifier
+        if (
+            source.provider == "gmail"
+            and new_identifier
+            and new_identifier != old_identifier
+        ):
             creds = decrypt_credentials(source.credentials)
-            creds["user"] = source.account_identifier or ""
+            creds["user"] = new_identifier
             source.credentials = encrypt_credentials(creds)
         return
     if source.provider == "gmail":

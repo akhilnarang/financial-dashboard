@@ -298,7 +298,7 @@ TOOL_ANNOTATIONS = {
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
     "list_fetch_rules": ToolAnnotations(read_only_hint=True),
-    "create_fetch_rule": ToolAnnotations(read_only_hint=False),
+    "create_fetch_rule": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "update_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }

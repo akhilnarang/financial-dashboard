@@ -104,6 +104,7 @@ async def test_api_rule_and_source_writes_match_the_web_forms(
     # A refused write never echoes the credential.
     for method, url, body in (
         ("PATCH", f"/api/sources/{source_id}", {"label": None}),
+        ("PATCH", f"/api/sources/{source_id}", {"account_identifier": None}),
         ("PATCH", f"/api/sources/{source_id}", {"credential_value": "   "}),
         ("POST", "/api/sources", {"provider": "gmail"}),
         (
@@ -125,6 +126,14 @@ async def test_api_rule_and_source_writes_match_the_web_forms(
         "user": "new@example.com",
         "app_password": "app-pw-1",
     }
+    # A rename does not read the credentials, so a lost key does not stop it.
+    stored.credentials = "not-a-token"
+    await session.commit()
+    renamed = await client.patch(
+        f"/api/sources/{source_id}",
+        json={"label": "Renamed", "account_identifier": "new@example.com"},
+    )
+    assert (renamed.status_code, renamed.json()["label"]) == (200, "Renamed")
 
     rule = await client.post(
         "/api/rules",
