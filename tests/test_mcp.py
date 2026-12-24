@@ -39,7 +39,7 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         )
         for amount, counterparty in ((250, "FOOD APP"), (9000, "PAT HOLDER RENT"))
     )
-    card = Account(bank="testbank", type="credit_card", label="Test card")
+    card = Account(bank="testbank", type="credit_card", label="Holder card")
     session.add_all([food, rent, card, Receivable(person="Pat Holder", amount=500)])
     await session.flush()
     bill = StatementUpload(
@@ -85,12 +85,18 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 25
+    assert len(tools) == 31
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     } == {
         "set_card_bill_status",
         "settle_card_payment",
+        "create_account",
+        "update_account",
+        "delete_account",
+        "add_card",
+        "update_card",
+        "delete_card",
         "create_fetch_rule",
         "update_fetch_rule",
         "delete_fetch_rule",
@@ -103,6 +109,10 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         "delete_manual_value",
         "delete_statement",
     }
+    # No account tool takes the statement password through a model.
+    assert (
+        "statement_password" not in tools["update_account"]["inputSchema"]["properties"]
+    )
     assert tools["delete_statement"]["annotations"]["destructiveHint"] is True
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
@@ -189,6 +199,45 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+    added = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "add_card",
+                "arguments": {
+                    "account_id": card.id,
+                    "card_mask": "XX0009",
+                    "label": "Pat Holder",
+                },
+            },
+        )
+    )["result"]
+    shown = json.loads(added["content"][0]["text"])
+    assert [shown["label"], *(c["label"] for c in shown["cards"])] == [
+        "[redacted-name] card",
+        "[redacted-name]",
+    ]
+    cleared = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "update_account",
+                "arguments": {"account_id": card.id, "bank": None},
+            },
+        )
+    )["result"]
+    assert cleared["isError"] is True
+    kept = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "delete_account", "arguments": {"account_id": card.id}},
+        )
+    )["result"]
+    assert json.loads(kept["content"][0]["text"])["deleted"] is False
+    assert await session.get(Account, card.id) is not None
 
     async def _rule_call(name, **arguments):
         reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
