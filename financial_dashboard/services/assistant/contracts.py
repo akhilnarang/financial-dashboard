@@ -360,6 +360,18 @@ class MergeTransactions(StrictModel):
     duplicate_id: StrictInt = Field(gt=0)
 
 
+class AttachTransactionImage(StrictModel):
+    """Ask the user to send the image of one transaction.
+
+    Attributes:
+        name: The tool name.
+        transaction_id: The row that gets the image.
+    """
+
+    name: Literal["attach_transaction_image"]
+    transaction_id: StrictInt = Field(gt=0)
+
+
 AssistantWriteCall = (
     CreateReceivable
     | LinkReceivable
@@ -396,7 +408,8 @@ ToolCall: TypeAlias = Annotated[
     | AddPersonIdentifier
     | CreateCategory
     | VoidTransaction
-    | MergeTransactions,
+    | MergeTransactions
+    | AttachTransactionImage,
     Field(discriminator="name"),
 ]
 

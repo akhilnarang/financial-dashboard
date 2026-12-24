@@ -23,6 +23,7 @@ from financial_dashboard.services import telegram
 from financial_dashboard.services.assistant.contracts import (
     Answer,
     Clarification,
+    ScreenshotTransaction,
     ToolCalls,
 )
 from financial_dashboard.services.assistant.orchestrator import (
@@ -1007,7 +1008,7 @@ async def test_ask_runs_only_when_enabled_for_the_authorized_chat(session, monke
         update = SimpleNamespace(
             update_id=update_id, message=message, callback_query=None
         )
-        await telegram._handle_ask(update, SimpleNamespace(args=["x"]))
+        await telegram._handle_ask(update, SimpleNamespace(bot=None, args=["x"]))
         return message
 
     settings_service._cache.update(
@@ -1028,6 +1029,213 @@ async def test_ask_runs_only_when_enabled_for_the_authorized_chat(session, monke
     assert interactions[0].status == "ready_to_send"
     assert interactions[0].assistant_text == "No matches."
     assert interactions[0].output_mode == "json_schema"
+
+
+@pytest.mark.anyio
+async def test_ask_to_attach_an_image_then_image_reply_attaches_it(
+    session, monkeypatch, tmp_path
+):
+    import financial_dashboard.services.transaction_attachments as attachments
+
+    monkeypatch.setattr(
+        "financial_dashboard.config.settings.transaction_attachment_root",
+        str(tmp_path),
+    )
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nreceipt")
+    transaction = Transaction(
+        bank="hdfc",
+        email_type="purchase",
+        direction="debit",
+        amount="10.00",
+        counterparty="Cafe",
+    )
+    session.add(transaction)
+    await session.commit()
+    maker = async_sessionmaker(
+        session.bind, class_=AsyncSession, expire_on_commit=False
+    )
+    monkeypatch.setattr(db_package, "async_session", maker)
+    monkeypatch.setattr(telegram, "async_session", maker)
+    monkeypatch.setattr(
+        "financial_dashboard.services.assistant.orchestrator._provider_from_application_settings",
+        lambda: SequenceProvider(
+            ToolCalls(
+                outcome="tool_calls",
+                calls=[
+                    {
+                        "name": "attach_transaction_image",
+                        "transaction_id": transaction.id,
+                    }
+                ],
+            )
+        ),
+    )
+
+    async def fake_download(*args, **kwargs):
+        return attachments.StoredAttachment("shot.png", image, "image/png")
+
+    async def fake_dispatch(delivery_id):
+        return True
+
+    async def get_file(file_id):
+        return SimpleNamespace(file_path="https://api.telegram.org/file/botTOKEN/path")
+
+    monkeypatch.setattr(attachments, "download_attachment", fake_download)
+    monkeypatch.setattr(telegram, "dispatch_saved_delivery", fake_dispatch)
+    settings_service._cache.update(
+        {"telegram.chat_id": "77", "telegram.assistant_enabled": "true"}
+    )
+    bot = SimpleNamespace(id=900, get_file=get_file)
+    words = ["attach", "a", "screenshot", "to", f"#{transaction.id}"]
+    ask = FakeMessage(message_id=60, chat_id=77, text="/ask " + " ".join(words))
+    await telegram._handle_ask(
+        SimpleNamespace(update_id=9101, message=ask, callback_query=None),
+        SimpleNamespace(bot=bot, args=words),
+    )
+
+    async with maker() as verification:
+        request = await verification.scalar(
+            select(TelegramOutboundDelivery).order_by(TelegramOutboundDelivery.id)
+        )
+    assert request.text.startswith(
+        f"Reply to this message with the image for #{transaction.id} · "
+    )
+    assert (await session.get(Transaction, transaction.id)).attachment_path is None
+
+    sent = FakeMessage(message_id=61, chat_id=77, text=request.text)
+    sent.from_user = SimpleNamespace(id=900)
+    reply = FakeMessage(message_id=62, chat_id=77, text=None, reply_to_message=sent)
+    reply.photo = [
+        SimpleNamespace(file_id="file-id", file_unique_id="unique", file_size=15)
+    ]
+    await telegram._handle_attachment_reply(
+        SimpleNamespace(update_id=9102, message=reply, callback_query=None),
+        SimpleNamespace(bot=bot, args=[]),
+    )
+
+    async with maker() as verification:
+        saved = await verification.get(Transaction, transaction.id)
+    assert saved.attachment_path == "shot.png"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("channel", "answer"),
+    [
+        ("card", "This card screenshot is not a refund."),
+        ("upi", "UPI screenshot (gpay): paid"),
+    ],
+    ids=["refused", "question_open"],
+)
+async def test_attach_reply_uses_the_screenshot_already_sent(
+    session, monkeypatch, tmp_path, channel, answer
+):
+    """The owner sends a screenshot first, then replies "Attach it to #N"."""
+    import financial_dashboard.services.transaction_attachments as attachments
+    from financial_dashboard.services.categorization import openai_provider
+
+    monkeypatch.setattr(
+        "financial_dashboard.config.settings.transaction_attachment_root",
+        str(tmp_path),
+    )
+    transaction = Transaction(
+        bank="onecard",
+        email_type="purchase",
+        direction="debit",
+        amount="10.00",
+        note="Snacks",
+    )
+    session.add(transaction)
+    await session.commit()
+    maker = async_sessionmaker(
+        session.bind, class_=AsyncSession, expire_on_commit=False
+    )
+    monkeypatch.setattr(db_package, "async_session", maker)
+    monkeypatch.setattr(telegram, "async_session", maker)
+    monkeypatch.setattr(
+        "financial_dashboard.services.assistant.orchestrator._provider_from_application_settings",
+        lambda: SequenceProvider(
+            ToolCalls(
+                outcome="tool_calls",
+                calls=[
+                    {
+                        "name": "attach_transaction_image",
+                        "transaction_id": transaction.id,
+                    }
+                ],
+            )
+        ),
+    )
+    downloads = []
+
+    async def fake_download(url, **kwargs):
+        image = tmp_path / f"shot{len(downloads)}.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\nreceipt")
+        downloads.append(url)
+        return attachments.StoredAttachment(image.name, image, "image/png")
+
+    async def fake_read(**kwargs):
+        return ScreenshotTransaction(
+            status="success",
+            direction="debit",
+            amount="10.00",
+            counterparty="Shop",
+            vpa=None,
+            utr=None,
+            occurred_at="2026-10-20T14:05:00",
+            app="gpay",
+            channel=channel,
+            account_hint=None,
+        )
+
+    async def fake_dispatch(delivery_id):
+        return True
+
+    async def get_file(file_id):
+        return SimpleNamespace(file_path=f"https://api.telegram.org/file/bot/{file_id}")
+
+    monkeypatch.setattr(attachments, "download_attachment", fake_download)
+    monkeypatch.setattr(openai_provider, "read_screenshot", fake_read)
+    monkeypatch.setattr(telegram, "dispatch_saved_delivery", fake_dispatch)
+    settings_service._cache.update(
+        {"telegram.chat_id": "77", "telegram.assistant_enabled": "true"}
+    )
+    context = SimpleNamespace(bot=SimpleNamespace(id=900, get_file=get_file), args=[])
+    shot = FakeMessage(message_id=70, chat_id=77, text=None)
+    shot.caption = "from the shop"
+    shot.photo = [
+        SimpleNamespace(file_id="sent-first", file_unique_id="u", file_size=15)
+    ]
+    await telegram._handle_screenshot(
+        SimpleNamespace(update_id=9201, message=shot, callback_query=None), context
+    )
+    async with maker() as verification:
+        question = await verification.scalar(select(TelegramOutboundDelivery))
+    assert question.text.startswith(answer)
+
+    sent = FakeMessage(message_id=71, chat_id=77, text=question.text)
+    sent.from_user = SimpleNamespace(id=900)
+    reply = FakeMessage(
+        message_id=72,
+        chat_id=77,
+        text=f"Attach it to #{transaction.id}",
+        reply_to_message=sent,
+    )
+    await telegram._handle_reply(
+        SimpleNamespace(update_id=9202, message=reply, callback_query=None), context
+    )
+
+    async with maker() as verification:
+        saved = await verification.get(Transaction, transaction.id)
+        last = await verification.scalar(
+            select(TelegramOutboundDelivery).order_by(
+                TelegramOutboundDelivery.id.desc()
+            )
+        )
+    assert last.text.startswith(f"Attached receipt to #{transaction.id}.")
+    assert (saved.attachment_path, saved.note) == ("shot1.png", "Snacks")
+    assert downloads == ["https://api.telegram.org/file/bot/sent-first"] * 2
 
 
 @pytest.mark.anyio

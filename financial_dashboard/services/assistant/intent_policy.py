@@ -33,7 +33,8 @@ _ASSISTANT_WRITE_CUE = re.compile(
 )
 _EDIT_CUE = re.compile(
     r"\b(?:exclude|include|cash\s*flow|notes?|categor(?:y|ies|i[sz]e)|mark|void|"
-    r"merge|duplicate|same\s+payment|failed|reversed|never\s+happened|rule)\b",
+    r"merge|duplicate|same\s+payment|failed|reversed|never\s+happened|rule|"
+    r"attach|screenshots?|receipts?|images?|photos?)\b",
     re.IGNORECASE,
 )
 _RECEIVABLE_CUE = re.compile(
