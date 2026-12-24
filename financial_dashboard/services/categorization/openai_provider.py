@@ -39,6 +39,8 @@ REASONING_EFFORTS: dict[str, ReasoningEffort] = {
     "high": "high",
 }
 
+# The largest lead that the clock of another country can have over India.
+MAX_CLOCK_LEAD = datetime.timedelta(hours=8, minutes=30)
 SCREENSHOT_PROMPT = (
     "Read this payment screenshot or notification. It can come from a UPI app, "
     "a bank app or a card app. Return only what the screen shows. "
@@ -51,8 +53,8 @@ SCREENSHOT_PROMPT = (
     "the screen shows: the 12-digit UPI transaction ID, UTR, RRN or UPI "
     "reference ID, the 12-digit IMPS reference, or the NEFT or RTGS UTR. "
     "occurred_at is the date "
-    "and time shown, in IST. When the date shows no year, occurred_at is the "
-    "latest such date on or before {today}. payer is the From block and payee "
+    "and time shown. It is now {now} in India. When the date shows no year, "
+    "occurred_at is the latest such date on or before today. payer is the From block and payee "
     "is the To block of a receipt, each with its name, VPA and bank_text, the "
     "bank name or account text in that block. When a block shows no bank but "
     "a UPI narration such as 'UPI/<name>/<IFSC>/<utr>/<note>' names that "
@@ -68,7 +70,9 @@ SCREENSHOT_PROMPT = (
     "'OneCard' or 'SBI 1234'. Use null for a field the screen does not show. "
     "Never guess. The owner can add notes. Use them to fill what the screen "
     "does not show or does not make clear. Where a note and the screen "
-    "disagree, the screen wins. The screen does not show which party is the "
+    "disagree, the screen wins, but a date or time in a note always replaces "
+    "that part of occurred_at: the phone can show the time of another country, "
+    "and the note gives the time in India. The screen does not show which party is the "
     "owner, so a note can tell. In a note, I means the owner. In a message "
     "forwarded from the other party, you means the owner."
 )
@@ -321,9 +325,8 @@ async def read_screenshot(
         api_key=api_key, base_url=base_url or None, timeout=LLM_TIMEOUT_MS / 1000
     )
     data_url = f"data:{media_type};base64,{base64.b64encode(image).decode()}"
-    prompt = SCREENSHOT_PROMPT.format(
-        today=datetime.datetime.now(IST).date().isoformat()
-    )
+    now = datetime.datetime.now(IST).replace(second=0, microsecond=0, tzinfo=None)
+    prompt = SCREENSHOT_PROMPT.format(now=now.isoformat(" ", "minutes"))
     messages: list[ChatCompletionMessageParam] = [
         {
             "role": "user",
@@ -351,6 +354,10 @@ async def read_screenshot(
         ),
         store=False,
     )
-    return ScreenshotTransaction.model_validate_json(
+    read = ScreenshotTransaction.model_validate_json(
         response.choices[0].message.content or "{}"
     )
+    # A phone in a country ahead of India shows a time that is still to come.
+    if read.occurred_at is not None and now < read.occurred_at <= now + MAX_CLOCK_LEAD:
+        return read.model_copy(update={"occurred_at": now})
+    return read

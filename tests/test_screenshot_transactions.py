@@ -797,6 +797,17 @@ async def test_payee_receipt_saves_a_credit_on_the_named_bank(
     assert "Did you receive or pay this?" not in own.text
     assert "Save this as a provisional transaction?" in own.text
 
+    # A phone in Bangkok shows a time that is still to come in India. The read
+    # takes the current time, so the owner can save it.
+    now = datetime.datetime.now(screenshot_transactions.IST).replace(tzinfo=None)
+    abroad = both.model_copy(
+        update={"occurred_at": now + datetime.timedelta(minutes=90)}
+    )
+    create.return_value.choices[0].message.content = abroad.model_dump_json()
+    ahead = await _reply(shot, asked.conversation_id, "ok")
+    assert "Missing or not valid" not in ahead.text
+    assert "Save this as a provisional transaction?" in ahead.text
+
     # A reread that flips the receipt back to the owner's payment is
     # oriented again by the receipt blocks.
     flipped = receipt.model_copy(update={"utr": UTR, "account_hint": "SBI savings"})
