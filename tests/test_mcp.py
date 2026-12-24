@@ -85,10 +85,11 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 12
+    assert len(tools) == 13
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
-    } == {"set_card_bill_status", "settle_card_payment"}
+    } == {"set_card_bill_status", "settle_card_payment", "delete_statement"}
+    assert tools["delete_statement"]["annotations"]["destructiveHint"] is True
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]
@@ -174,6 +175,19 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+    # A delete is a dry run unless the call says otherwise.
+    preview = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "delete_statement",
+                "arguments": {"kind": "cc", "statement_id": bill.id},
+            },
+        )
+    )["result"]
+    assert json.loads(preview["content"][0]["text"])["deleted"] is False
+    assert await session.get(StatementUpload, bill.id) is not None
     assert (await rpc(client, "resources/list"))["error"]["code"] == -32601
     # A request id is never null, and a body must be one JSON-RPC object.
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):
