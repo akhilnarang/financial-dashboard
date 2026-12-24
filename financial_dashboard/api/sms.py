@@ -33,7 +33,11 @@ from financial_dashboard.services.telegram import (
     send_enrichment_notification,
     send_transaction_notification,
 )
-from financial_dashboard.web.sms import reparse_sms as reparse_sms_service
+from financial_dashboard.web.sms import (
+    ReparseAllSmsResponse,
+    reparse_all_failed_sms,
+    reparse_sms as reparse_sms_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +151,23 @@ async def sms_parse_preview(
         return preview
 
     raise NotFoundException(detail="SMS not found")
+
+
+@router.post("/sms/reparse-all-failed")
+async def sms_reparse_all_failed(
+    response: Response, session: AsyncSessionDep
+) -> ReparseAllSmsResponse:
+    """Reparse every SMS that is pending or in error, as the web button does.
+
+    Args:
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The counts of SMS that were processed, enriched, skipped or still fail.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return await reparse_all_failed_sms(session)
 
 
 @router.post("/sms/{sms_id}/reparse")
