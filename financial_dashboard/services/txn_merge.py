@@ -711,6 +711,35 @@ def _is_source_row(
     return candidate.email_id == source_id
 
 
+def _states_another_time(candidate: Transaction, txn_data: dict) -> bool:
+    """Tell if the stored row and the incoming message state different times.
+
+    A reversal puts the available limit back. A charge and its retry then state
+    the same limit, and only their times differ.
+
+    Args:
+        candidate: The stored transaction to compare with.
+        txn_data: The incoming transaction fields.
+
+    Returns:
+        True when the two stated times are more than one minute apart. A time
+        that the arrival of a message supplied proves nothing.
+    """
+    incoming_date = txn_data.get("transaction_date")
+    incoming_time = txn_data.get("transaction_time")
+    if (
+        candidate.transaction_time_is_received_time
+        or txn_data.get("transaction_time_is_received_time")
+        or not (candidate.transaction_date and incoming_date)
+        or candidate.transaction_time is None
+        or incoming_time is None
+    ):
+        return False
+    stored = datetime.combine(candidate.transaction_date, candidate.transaction_time)
+    gap = abs(datetime.combine(incoming_date, incoming_time) - stored)
+    return gap > timedelta(minutes=_RECEIVED_TIME_WINDOW_MINUTES)
+
+
 def _decide(
     candidates: list[Transaction],
     txn_data: dict,
@@ -724,7 +753,8 @@ def _decide(
     0. Reparse — the row the message already owns is its event. Match it,
        whatever the balance, reference or other candidates say.
     1. Authoritative split — drop candidates with a different *known*
-       balance; if that empties the set, the incoming is a new event.
+       balance, and a charge that already has a message on this channel with
+       another stated time; if that empties the set, the incoming is a new event.
     2. Positive confirmation — a single equal known balance is the same
        event (a legit pair or a bank's duplicate notification).
     3. Incoming has no balance — merge only the clean balance-less 1+1
@@ -758,7 +788,8 @@ def _decide(
         candidates = [
             c
             for c in candidates
-            if c.balance is None or _quantize_balance(c.balance) == incoming_balance
+            if (c.balance is None or _quantize_balance(c.balance) == incoming_balance)
+            and (_slot_open(c, channel) or not _states_another_time(c, txn_data))
         ]
         if not candidates:
             return MatchDecision("insert")  # ← THE FIX
@@ -772,6 +803,8 @@ def _decide(
             if c.balance is not None
             and _quantize_balance(c.balance) == incoming_balance
         ]
+        if len(eq) > 1:
+            eq = [c for c in eq if not _states_another_time(c, txn_data)]
         if len(eq) == 1:
             return MatchDecision("match", eq[0], "standard")
         # eq>1 (two stored rows same balance) or survivors all balance-None
