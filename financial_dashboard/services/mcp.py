@@ -8,9 +8,11 @@ contracts, so an MCP client and the Telegram assistant see the same data. The
 write tools call the same services as the web page and the JSON API.
 """
 
+import datetime
 import html
 import json
 import re
+from decimal import Decimal
 from typing import Annotated, Literal, TypeAlias
 
 from pydantic import (
@@ -18,6 +20,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
 )
@@ -27,8 +30,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload
+from financial_dashboard.db.enums import ManualCategory, ManualKind
 
 from financial_dashboard.schemas.receivables import ReceivableRead
+from financial_dashboard.services import manual_items
 from financial_dashboard.services.assistant.context import ToolResult
 from financial_dashboard.services.assistant.contracts import (
     Answer,
@@ -71,6 +76,8 @@ SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
 Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
+The manual item tools change the manual assets and liabilities of the net
+worth. delete_manual_value is a dry run unless dry_run is false.
 delete_statement deletes a stored statement; it is a dry run unless dry_run
 is false.
 Amounts are in INR unless a row names another currency. Dates are YYYY-MM-DD.
@@ -95,6 +102,11 @@ INVALID_PARAMS = -32602
 # An Indian PAN, which a CAS snapshot label can hold.
 PAN = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^>]+>")
+ItemName = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+# A JSON number loses cents, so a value is a decimal string such as "1500.50".
+MoneyText = Annotated[StrictStr, StringConstraints(pattern=r"^-?\d{1,14}(\.\d{1,2})?$")]
 
 
 class ListCardPayments(StrictModel):
@@ -120,6 +132,57 @@ class SettleCardPayment(StrictModel):
     sms_id: StrictInt = Field(gt=0)
 
 
+class ListManualItems(StrictModel):
+    """Read the manual assets and liabilities with their values."""
+
+    name: Literal["list_manual_items"]
+
+
+class CreateManualItem(StrictModel):
+    """Create a manual asset or liability with its first value."""
+
+    name: Literal["create_manual_item"]
+    item_name: ItemName
+    kind: ManualKind
+    category: ManualCategory = ManualCategory.other
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+    notes: StrictStr | None = Field(default=None, max_length=2000)
+
+
+class RecordManualValue(StrictModel):
+    """Record the value of a manual item on a date."""
+
+    name: Literal["record_manual_value"]
+    item_id: StrictInt = Field(gt=0)
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+
+
+class DeactivateManualItem(StrictModel):
+    """Hide a manual item from the net worth."""
+
+    name: Literal["deactivate_manual_item"]
+    item_id: StrictInt = Field(gt=0)
+
+
+class EditManualValue(StrictModel):
+    """Change the value and the date of one recorded value."""
+
+    name: Literal["edit_manual_value"]
+    snapshot_id: StrictInt = Field(gt=0)
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+
+
+class DeleteManualValue(StrictModel):
+    """Delete one recorded value of a manual item."""
+
+    name: Literal["delete_manual_value"]
+    snapshot_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
 class DeleteStatement(StrictModel):
     """Delete one stored statement and its PDF. Its transactions stay."""
 
@@ -139,6 +202,22 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
+MANUAL_TOOLS = (
+    ListManualItems,
+    CreateManualItem,
+    RecordManualValue,
+    DeactivateManualItem,
+    EditManualValue,
+    DeleteManualValue,
+)
+ManualCall: TypeAlias = (
+    ListManualItems
+    | CreateManualItem
+    | RecordManualValue
+    | DeactivateManualItem
+    | EditManualValue
+    | DeleteManualValue
+)
 STATEMENT_TOOLS = (DeleteStatement,)
 McpCall: TypeAlias = Annotated[
     ListTransactions
@@ -153,13 +232,25 @@ McpCall: TypeAlias = Annotated[
     | ListCardPayments
     | SetCardBillStatus
     | SettleCardPayment
+    | ListManualItems
+    | CreateManualItem
+    | RecordManualValue
+    | DeactivateManualItem
+    | EditManualValue
+    | DeleteManualValue
     | DeleteStatement,
     Field(discriminator="name"),
 ]
 CALL_ADAPTER: TypeAdapter[McpCall] = TypeAdapter(McpCall)
 TOOL_MODELS: dict[str, type[StrictModel]] = {
     tool_name(model): model
-    for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS, *STATEMENT_TOOLS)
+    for model in (
+        *READ_TOOLS,
+        *REPORT_TOOLS,
+        *CARD_TOOLS,
+        *MANUAL_TOOLS,
+        *STATEMENT_TOOLS,
+    )
 }
 TOOL_DESCRIPTIONS = {
     "list_transactions": (
@@ -203,6 +294,30 @@ TOOL_DESCRIPTIONS = {
         "Record a provisional payment SMS from list_card_payments as a credit "
         "of the bill, when the bank never sends the settlement message."
     ),
+    "list_manual_items": (
+        "List the manual assets and liabilities (property, EPF/PPF, gold, cash, "
+        "loans) with their dated values, newest first. Each value has a "
+        "snapshot_id."
+    ),
+    "create_manual_item": (
+        "Create a manual asset or liability with its first value. value is a "
+        'decimal string in INR, such as "150000.00".'
+    ),
+    "record_manual_value": (
+        "Record the value of a manual item on a date. A value on the same date "
+        "is replaced."
+    ),
+    "deactivate_manual_item": (
+        "Hide a manual item from the net worth. Its values stay."
+    ),
+    "edit_manual_value": (
+        "Change the value and the date of one recorded value (snapshot_id). "
+        "A date that already has a value is refused."
+    ),
+    "delete_manual_value": (
+        "Delete one recorded value (snapshot_id). By default it is a dry run "
+        "that only checks the id; set dry_run false to delete."
+    ),
     "delete_statement": (
         "Delete one stored cc or bank statement and its PDF, for example a "
         "duplicate copy. Its transactions stay but lose the link. By default "
@@ -242,6 +357,14 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
+    "list_manual_items": ToolAnnotations(read_only_hint=True),
+    "create_manual_item": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
+    "record_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "deactivate_manual_item": ToolAnnotations(
+        read_only_hint=False, destructive_hint=True
+    ),
+    "edit_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_statement": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }
 
@@ -511,6 +634,15 @@ async def call_tool(
     match call:
         case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
             return await _card_tool(session, call, tokens)
+        case (
+            ListManualItems()
+            | CreateManualItem()
+            | RecordManualValue()
+            | DeactivateManualItem()
+            | EditManualValue()
+            | DeleteManualValue()
+        ):
+            return await _manual_tool(session, call, tokens)
         case DeleteStatement(kind=kind, statement_id=statement_id, dry_run=dry_run):
             unlinked = await delete_statement(
                 session, kind, statement_id, dry_run=dry_run
@@ -622,6 +754,134 @@ async def _card_tool(
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _manual_tool(
+    session: AsyncSession, call: ManualCall, tokens: tuple[str, ...]
+) -> CallToolResult:
+    """Run a manual item tool. The session commits after a write.
+
+    Args:
+        session: The request session.
+        call: The manual item tool call.
+        tokens: The names to hide.
+
+    Returns:
+        The items, the item after the write, the delete result, or a tool error.
+    """
+    item_id = await _write_manual(session, call)
+    if isinstance(item_id, str):
+        return _tool_error(item_id)
+    if isinstance(call, DeleteManualValue):
+        outcome = {"deleted": not call.dry_run}
+        return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
+    items = await manual_items.list_item_views(session, item_id)
+    shown = [
+        item.model_copy(
+            update={
+                "name": _redact_lines(item.name, tokens),
+                "notes": item.notes and _redact_lines(item.notes, tokens),
+            }
+        ).model_dump(mode="json")
+        for item in items
+    ]
+    if isinstance(call, ListManualItems):
+        return CallToolResult(content=[TextContent(text=json.dumps({"items": shown}))])
+    return CallToolResult(content=[TextContent(text=json.dumps(shown[0]))])
+
+
+async def _write_manual(session: AsyncSession, call: ManualCall) -> int | None | str:
+    """Run the write of a manual item tool and commit it.
+
+    Args:
+        session: The request session.
+        call: The manual item tool call.
+
+    Returns:
+        The ID of the item to show, None to show every item, or the error for
+        the model.
+    """
+    missing_item = "No manual item has that item_id. list_manual_items gives them."
+    match call:
+        case ListManualItems():
+            return None
+        case EditManualValue() | DeleteManualValue():
+            item_id = await _write_manual_value(session, call)
+            if isinstance(item_id, str):
+                return item_id
+            if isinstance(call, DeleteManualValue) and call.dry_run:
+                return None
+        case CreateManualItem():
+            item = await manual_items.create_item(
+                session,
+                name=call.item_name,
+                kind=call.kind,
+                category=call.category,
+                value=Decimal(call.value),
+                as_of_date=call.as_of_date,
+                notes=call.notes,
+            )
+            item_id = item.id
+        case RecordManualValue(item_id=item_id):
+            try:
+                await manual_items.update_value(
+                    session,
+                    item_id=item_id,
+                    value=Decimal(call.value),
+                    as_of_date=call.as_of_date,
+                )
+            except ValueError:
+                return missing_item
+        case DeactivateManualItem(item_id=item_id):
+            if not await manual_items.deactivate(session, item_id=item_id):
+                return missing_item
+    await session.commit()
+    return item_id
+
+
+async def _write_manual_value(
+    session: AsyncSession, call: EditManualValue | DeleteManualValue
+) -> int | None | str:
+    """Change or delete one recorded value. The caller commits.
+
+    Args:
+        session: The request session.
+        call: The edit or delete tool call.
+
+    Returns:
+        The ID of the item after an edit, None after a delete, or the error for
+        the model.
+    """
+    if not await manual_items.is_manual_snapshot(session, call.snapshot_id):
+        return "No manual value has that snapshot_id. list_manual_items gives them."
+    if isinstance(call, DeleteManualValue):
+        if not call.dry_run:
+            await manual_items.delete_snapshot(session, snapshot_id=call.snapshot_id)
+        return None
+    try:
+        snapshot = await manual_items.edit_snapshot(
+            session,
+            snapshot_id=call.snapshot_id,
+            value=Decimal(call.value),
+            as_of_date=call.as_of_date,
+        )
+    except ValueError as exc:
+        await session.rollback()
+        return str(exc)
+    return snapshot.manual_item_id
+
+
+def _redact_lines(text: str, tokens: tuple[str, ...]) -> str:
+    """Hide names and numbers in each line of a text that can span lines.
+
+    Args:
+        text: The text.
+        tokens: The names to hide.
+
+    Returns:
+        The text with the same line breaks.
+    """
+    return "\n".join(_redact(line, tokens) for line in text.splitlines())
 
 
 def _redact(text: str, tokens: tuple[str, ...]) -> str:

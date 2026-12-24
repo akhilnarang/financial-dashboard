@@ -187,3 +187,48 @@ async def test_manual_page_lists_history_newest_first_read_only_when_inactive(
     # The history stays visible, with no forms that change it.
     assert "01 Apr 2026" in body
     assert "/snapshot/" not in body
+
+
+async def test_api_manual_item_writes_match_the_web_forms(client, session):
+    created = await client.post(
+        "/api/networth/manual",
+        json={
+            "name": "Gold coins",
+            "kind": "asset",
+            "category": "gold",
+            "value": "5000.00",
+            "as_of_date": "2026-04-01",
+        },
+    )
+    assert created.status_code == 201, created.text
+    item_id = created.json()["id"]
+    recorded = await client.post(
+        f"/api/networth/manual/{item_id}/values",
+        json={"value": "7000.00", "as_of_date": "2026-05-01"},
+    )
+    may, april = recorded.json()["values"]
+    assert (may["value"], april["value"]) == ("7000.00", "5000.00")
+
+    # A move onto a date that has a value is refused and changes nothing.
+    clash = await client.put(
+        f"/api/networth/manual/values/{april['snapshot_id']}",
+        json={"value": "1.00", "as_of_date": "2026-05-01"},
+    )
+    assert clash.status_code == 409
+    edited = await client.put(
+        f"/api/networth/manual/values/{april['snapshot_id']}",
+        json={"value": "5500.00", "as_of_date": "2026-04-02"},
+    )
+    assert [v["value"] for v in edited.json()["values"]] == ["7000.00", "5500.00"]
+
+    # A delete is a dry run by default.
+    path = f"/api/networth/manual/values/{april['snapshot_id']}"
+    assert (await client.delete(path)).json()["deleted"] is False
+    gone = await client.delete(path, params={"dry_run": "false"})
+    assert gone.headers["cache-control"] == "no-store"
+    assert (await client.delete(path)).status_code == 404
+
+    hidden = await client.post(f"/api/networth/manual/{item_id}/deactivate")
+    assert hidden.json()["active"] is False
+    listed = (await client.get("/api/networth/manual")).json()
+    assert [(i["name"], len(i["values"])) for i in listed] == [("Gold coins", 1)]

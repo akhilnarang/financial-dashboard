@@ -85,10 +85,19 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 13
+    assert len(tools) == 19
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
-    } == {"set_card_bill_status", "settle_card_payment", "delete_statement"}
+    } == {
+        "set_card_bill_status",
+        "settle_card_payment",
+        "create_manual_item",
+        "record_manual_value",
+        "deactivate_manual_item",
+        "edit_manual_value",
+        "delete_manual_value",
+        "delete_statement",
+    }
     assert tools["delete_statement"]["annotations"]["destructiveHint"] is True
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
@@ -175,6 +184,44 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+
+    async def _manual_call(name, **arguments):
+        reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    loan = await _manual_call(
+        "create_manual_item",
+        item_name="Loan to Pat Holder",
+        kind="asset",
+        value="1500.50",
+        as_of_date="2026-05-01",
+        notes="Pat Holder\nPaid back in May",
+    )
+    assert (loan["name"], loan["notes"], loan["values"][0]["value"]) == (
+        "Loan to [redacted-name]",
+        "[redacted-name]\nPaid back in May",
+        "1500.50",
+    )
+    # A JSON number can lose cents, so a value must be a decimal string.
+    as_number = await rpc(
+        client,
+        "tools/call",
+        {
+            "name": "record_manual_value",
+            "arguments": {
+                "item_id": loan["id"],
+                "value": 1500.5,
+                "as_of_date": "2026-06-01",
+            },
+        },
+    )
+    assert as_number["result"]["isError"] is True
+    snapshot_id = loan["values"][0]["snapshot_id"]
+    assert await _manual_call("delete_manual_value", snapshot_id=snapshot_id) == {
+        "deleted": False
+    }
+    listed = await _manual_call("list_manual_items")
+    assert [len(item["values"]) for item in listed["items"]] == [1]
     # A delete is a dry run unless the call says otherwise.
     preview = (
         await rpc(
