@@ -300,6 +300,16 @@ class StatementReconciliationPreviewResponse(StatementReconciliationLists):
     extra_transaction_ids_truncated: bool
 
 
+class StatementReprocessFailedResponse(BaseModel):
+    """Result of reading the failed emails again as statements.
+
+    Attributes:
+        processed: The number of emails that gave a statement.
+    """
+
+    processed: Annotated[int, Field(ge=0)]
+
+
 class CcStatementUploadResponse(StatementReconciliationLists):
     """Result of one credit card statement upload. A dry run writes nothing."""
 

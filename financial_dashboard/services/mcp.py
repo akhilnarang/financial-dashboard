@@ -13,7 +13,7 @@ import html
 import json
 import re
 from decimal import Decimal
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Literal, Protocol, TypeAlias
 
 from pydantic import (
     BaseModel,
@@ -61,6 +61,9 @@ from financial_dashboard.services.categorization.normalize import (
 )
 from financial_dashboard.services.categorization.vocabulary import get_active_slugs
 from financial_dashboard.services.settings import get_redact_name_tokens
+from financial_dashboard.services.statements.reprocess_failed import (
+    reprocess_failed_statement_emails,
+)
 from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
@@ -76,6 +79,8 @@ SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
 Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
+start_email_poll fetches new mail now, and reparse_failed reads the failed
+emails, SMS or statement emails again.
 The manual item tools change the manual assets and liabilities of the net
 worth. delete_manual_value is a dry run unless dry_run is false.
 delete_statement deletes a stored statement; it is a dry run unless dry_run
@@ -130,6 +135,31 @@ class SettleCardPayment(StrictModel):
     name: Literal["settle_card_payment"]
     statement_id: StrictInt = Field(gt=0)
     sms_id: StrictInt = Field(gt=0)
+
+
+class StartEmailPoll(StrictModel):
+    """Start an email poll now, as the poll button on the dashboard does."""
+
+    name: Literal["start_email_poll"]
+
+
+class ReparseFailed(StrictModel):
+    """Read every failed email, SMS or statement email again."""
+
+    name: Literal["reparse_failed"]
+    source: Literal["emails", "sms", "statements"]
+
+
+class PollTrigger(Protocol):
+    """The part of the fetch service that starts a poll."""
+
+    async def trigger_poll(self) -> bool:
+        """Start a poll in the background.
+
+        Returns:
+            True when this call started a poll.
+        """
+        ...
 
 
 class ListManualItems(StrictModel):
@@ -202,6 +232,7 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
+OPS_TOOLS = (StartEmailPoll, ReparseFailed)
 MANUAL_TOOLS = (
     ListManualItems,
     CreateManualItem,
@@ -232,6 +263,8 @@ McpCall: TypeAlias = Annotated[
     | ListCardPayments
     | SetCardBillStatus
     | SettleCardPayment
+    | StartEmailPoll
+    | ReparseFailed
     | ListManualItems
     | CreateManualItem
     | RecordManualValue
@@ -248,6 +281,7 @@ TOOL_MODELS: dict[str, type[StrictModel]] = {
         *READ_TOOLS,
         *REPORT_TOOLS,
         *CARD_TOOLS,
+        *OPS_TOOLS,
         *MANUAL_TOOLS,
         *STATEMENT_TOOLS,
     )
@@ -293,6 +327,15 @@ TOOL_DESCRIPTIONS = {
     "settle_card_payment": (
         "Record a provisional payment SMS from list_card_payments as a credit "
         "of the bill, when the bank never sends the settlement message."
+    ),
+    "start_email_poll": (
+        "Fetch new bank emails now instead of at the next scheduled poll. "
+        "started is false when a poll already runs."
+    ),
+    "reparse_failed": (
+        "Read every failed item of one source again with the current parsers: "
+        "emails, sms, or statements (failed emails with a statement PDF). "
+        "Returns the counts."
     ),
     "list_manual_items": (
         "List the manual assets and liabilities (property, EPF/PPF, gold, cash, "
@@ -357,6 +400,8 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
+    "start_email_poll": ToolAnnotations(read_only_hint=False),
+    "reparse_failed": ToolAnnotations(read_only_hint=False),
     "list_manual_items": ToolAnnotations(read_only_hint=True),
     "create_manual_item": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "record_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
@@ -518,13 +563,17 @@ class JsonRpcResponse(BaseModel):
 
 
 async def handle_message(
-    session: AsyncSession, message: JsonValue
+    session: AsyncSession,
+    message: JsonValue,
+    *,
+    fetch_service: PollTrigger | None = None,
 ) -> JsonRpcResponse | None:
     """Answer one JSON-RPC message.
 
     Args:
         session: The request session. A write tool commits on it.
         message: The decoded request body.
+        fetch_service: The email fetch service, or None when it does not run.
 
     Returns:
         The reply, or None for a notification or a client response, which
@@ -579,7 +628,10 @@ async def handle_message(
                     request.id, INVALID_PARAMS, f"unknown tool: {call_params.name}"
                 )
             result = await call_tool(
-                session, call_params.name, call_params.arguments or {}
+                session,
+                call_params.name,
+                call_params.arguments or {},
+                fetch_service=fetch_service,
             )
         case _:
             return error_response(
@@ -607,7 +659,11 @@ def error_response(
 
 
 async def call_tool(
-    session: AsyncSession, name: str, arguments: dict[str, JsonValue]
+    session: AsyncSession,
+    name: str,
+    arguments: dict[str, JsonValue],
+    *,
+    fetch_service: PollTrigger | None = None,
 ) -> CallToolResult:
     """Run one tool. Bad arguments are a tool error that the model can fix.
 
@@ -615,6 +671,7 @@ async def call_tool(
         session: The request session.
         name: A tool name from ``TOOL_MODELS``.
         arguments: The tool arguments, without the tool name.
+        fetch_service: The email fetch service, or None when it does not run.
 
     Returns:
         The tool result: the redacted rows of a read, the text of a report, or
@@ -634,6 +691,8 @@ async def call_tool(
     match call:
         case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
             return await _card_tool(session, call, tokens)
+        case StartEmailPoll() | ReparseFailed():
+            return await _ops_tool(session, call, fetch_service)
         case (
             ListManualItems()
             | CreateManualItem()
@@ -754,6 +813,40 @@ async def _card_tool(
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _ops_tool(
+    session: AsyncSession,
+    call: StartEmailPoll | ReparseFailed,
+    fetch_service: PollTrigger | None,
+) -> CallToolResult:
+    """Start a poll or reparse the failed items of one source.
+
+    Args:
+        session: The request session.
+        call: The ops tool call.
+        fetch_service: The email fetch service, or None when it does not run.
+
+    Returns:
+        The outcome as JSON text: whether a poll started, or the counts.
+    """
+    # The bulk reparse lives in the web routes. A top-level import would
+    # load the web package with this module.
+    from financial_dashboard.web.emails import reparse_all_failed
+    from financial_dashboard.web.sms import reparse_all_failed_sms
+
+    match call:
+        case StartEmailPoll():
+            started = fetch_service is not None and await fetch_service.trigger_poll()
+            text = json.dumps({"started": started})
+        case ReparseFailed(source="emails"):
+            text = (await reparse_all_failed(session)).model_dump_json()
+        case ReparseFailed(source="sms"):
+            text = (await reparse_all_failed_sms(session)).model_dump_json()
+        case ReparseFailed():
+            processed = await reprocess_failed_statement_emails(session)
+            text = json.dumps({"processed": processed})
+    return CallToolResult(content=[TextContent(text=text)])
 
 
 async def _manual_tool(

@@ -85,12 +85,14 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 19
+    assert len(tools) == 21
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     } == {
         "set_card_bill_status",
         "settle_card_payment",
+        "start_email_poll",
+        "reparse_failed",
         "create_manual_item",
         "record_manual_value",
         "deactivate_manual_item",
@@ -246,6 +248,19 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         assert refused.status_code == 400
     stream = await client.get("/api/mcp")
     assert (stream.status_code, stream.headers["allow"]) == (405, "POST")
+    # The test app runs no fetch service, so no poll starts.
+    poll = (
+        await rpc(client, "tools/call", {"name": "start_email_poll", "arguments": {}})
+    )["result"]
+    assert json.loads(poll["content"][0]["text"]) == {"started": False}
+    reparsed = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "reparse_failed", "arguments": {"source": "sms"}},
+        )
+    )["result"]
+    assert json.loads(reparsed["content"][0]["text"])["processed"] == 0
 
 
 @pytest.mark.anyio

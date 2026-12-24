@@ -39,6 +39,9 @@ from financial_dashboard.services.statement_reads import (
 )
 from financial_dashboard.services.statements.bank import upload_bank_statement
 from financial_dashboard.services.statements.cc_upload import upload_cc_statement
+from financial_dashboard.services.statements.reprocess_failed import (
+    reprocess_failed_statement_emails,
+)
 from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statements.held_row_review import (
     HeldRowChoice,
@@ -53,6 +56,24 @@ from financial_dashboard.services.statements.shared import (
 )
 
 router = APIRouter()
+
+
+@router.post("/statements/reprocess-failed")
+async def statements_reprocess_failed(
+    response: Response, session: AsyncSessionDep
+) -> statement_schemas.StatementReprocessFailedResponse:
+    """Read each failed email with a PDF again as a CC or bank statement.
+
+    Args:
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+
+    Returns:
+        The number of emails that gave a statement.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    processed = await reprocess_failed_statement_emails(session)
+    return statement_schemas.StatementReprocessFailedResponse(processed=processed)
 
 
 @router.post("/statements/cc/upload")
