@@ -119,7 +119,9 @@ class ProvisionalParse(NamedTuple):
     """Today's parse of an SMS that can be a pending payment."""
 
     txn_data: dict
-    ledger_role: Literal["primary", "provisional", "restatement", "completion"]
+    ledger_role: Literal[
+        "primary", "provisional", "restatement", "completion", "settlement"
+    ]
 
 
 class SettleResult(NamedTuple):

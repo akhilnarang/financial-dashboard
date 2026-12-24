@@ -184,6 +184,24 @@ class HeldRowRead(BaseModel):
     transaction_id: int | None
 
 
+class StatementDeleteResponse(BaseModel):
+    """Result of a statement delete. A dry run changes nothing.
+
+    Attributes:
+        dry_run: True when nothing changed.
+        kind: The statement kind: cc or bank.
+        statement_id: The ID of the statement.
+        deleted: True when the statement and its PDF are gone.
+        unlinked_transactions: The transactions that lose the link. They stay.
+    """
+
+    dry_run: bool
+    kind: Literal["cc", "bank"]
+    statement_id: int
+    deleted: bool
+    unlinked_transactions: Annotated[int, Field(ge=0)]
+
+
 class HeldRowsResponse(BaseModel):
     """Review state of the new rows of one statement.
 

@@ -376,63 +376,67 @@ async def test_cc_payment_created_only_reconciles_enriched_does_not(
 
 @pytest.mark.anyio
 async def test_email_enriched_relinks_when_mask_filled(session_maker, monkeypatch):
-    """An existing row whose card the first source couldn't see gets re-linked
-    when the email fills card_mask and the linker can now resolve it."""
-    rule_id = await _seed_rule(session_maker, bank="hdfc")
+    """An IndusInd payment SMS names no card, so its row has no account. The
+    email twin names the card. The row links to it, and the payment counts
+    toward the bill of that card."""
+    rule_id = await _seed_rule(session_maker, bank="indusind")
+    day = datetime.date(2026, 6, 2)
 
     async with session_maker() as s:
-        acct = Account(
-            bank="hdfc",
-            type="bank_account",
-            label="HDFC Savings",
-            account_number="000000001111",
-        )
-        s.add(acct)
-        await s.flush()
-        card = Card(account_id=acct.id, card_mask="1111", label="HDFC Debit")
-        s.add(card)
-        # Pre-existing row from SMS: ref present but card_mask NULL → unlinked.
+        for last4 in ("1111", "2222"):
+            acct = Account(
+                bank="indusind",
+                type="credit_card",
+                label=f"IndusInd {last4}",
+                account_number=last4,
+            )
+            s.add(acct)
+            await s.flush()
+            s.add(Card(account_id=acct.id, card_mask=last4, label=last4))
         s.add(
             Transaction(
-                bank="hdfc",
-                email_type="hdfc_dc_transaction_alert",
-                direction="debit",
+                bank="indusind",
+                email_type="indusind_cc_payment_received_alert",
+                direction="credit",
                 amount=Decimal("500"),
                 currency="INR",
-                transaction_date=datetime.date(2026, 6, 2),
-                reference_number="RELINK-EMAIL-1",
+                transaction_date=day,
+                counterparty="Payment received",
                 source="sms",
-                card_mask=None,
-                account_id=None,
             )
         )
         await s.commit()
         txn_id = (await s.execute(select(Transaction))).scalar_one().id
 
-    txn_data = _txn_data(
-        bank="hdfc",
-        email_type="hdfc_dc_transaction_alert",
-        reference_number="RELINK-EMAIL-1",
-        card_mask="1111",  # the mask the SMS row lacked
-    )
+    check = AsyncMock()
+    monkeypatch.setattr(emails_mod, "check_payment_received", check)
 
     await _run_handle_polled_email(
         session_maker,
         monkeypatch,
         rule_id=rule_id,
-        txn_data=txn_data,
+        txn_data=_txn_data(
+            bank="indusind",
+            email_type="indusind_cc_payment_alert",
+            direction="credit",
+            transaction_date=day,
+            transaction_time=None,
+            counterparty="Payment received",
+            card_mask="1111",
+            channel="card",
+            identifies_by="none",
+        ),
         msg_id="relink-email-1",
         should_notify=False,
     )
 
     async with session_maker() as s:
-        row = await s.get(Transaction, txn_id)
+        row = (await s.execute(select(Transaction))).scalar_one()
+        assert row.id == txn_id
         assert row.card_mask == "1111"
-        assert row.account_id is not None
-        assert row.card_id is not None
-        # Still a single row, now cross-channel.
-        rows = (await s.execute(select(Transaction))).scalars().all()
-        assert len(rows) == 1
+        card = await s.get(Card, row.card_id)
+        assert (card.card_mask, card.account_id) == ("1111", row.account_id)
+    check.assert_awaited_once_with(txn_id, row.account_id, Decimal("500"))
 
 
 @pytest.mark.anyio

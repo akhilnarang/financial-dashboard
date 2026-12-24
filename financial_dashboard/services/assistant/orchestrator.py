@@ -88,8 +88,9 @@ from financial_dashboard.services.assistant.intent_policy import (
     has_ambiguous_intent,
     has_global_no_change,
     has_non_mutating_intent,
-    is_direct_affirmative,
     is_assistant_write_request,
+    is_confirmation_only,
+    is_direct_affirmative,
     parse_instruction,
 )
 from financial_dashboard.services.assistant.mutations import (
@@ -950,6 +951,13 @@ async def run_turn(
                                 chain=chain,
                             )
                         )
+                    if (
+                        call.changes.note is not None
+                        and call.changes.category is not None
+                        and is_confirmation_only(user_message)
+                    ):
+                        # A reply that only confirms the guess is not a note.
+                        call = _without(call, "note")
                     note = call.changes.note
                     category = call.changes.category
                     if (

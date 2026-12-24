@@ -42,6 +42,7 @@ from financial_dashboard.services.statements.cc_upload import upload_cc_statemen
 from financial_dashboard.services.statements.reprocess_failed import (
     reprocess_failed_statement_emails,
 )
+from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statements.held_row_review import (
     HeldRowChoice,
     StatementKind,
@@ -731,6 +732,45 @@ async def statement_held_rows(
     response.headers["Cache-Control"] = "no-store"
     recon = await stored_reconciliation(session, kind, statement_id)
     return _held_rows_response(kind, statement_id, recon)
+
+
+@router.delete("/statements/{kind}/{statement_id}")
+async def statement_delete(
+    kind: Annotated[StatementKind, Path()],
+    statement_id: Annotated[DatabaseId, Path()],
+    response: Response,
+    session: AsyncSessionDep,
+    dry_run: Annotated[bool, Query()] = True,
+) -> statement_schemas.StatementDeleteResponse:
+    """Delete one statement and its PDF, as the web delete button does.
+
+    The transactions of the statement stay and lose the link. ``dry_run``
+    defaults to true: it counts those transactions and changes nothing.
+
+    Args:
+        kind: The statement kind: credit card or bank.
+        statement_id: The ID of the statement.
+        response: The outgoing response. The route sets its cache headers.
+        session: The database session of the request.
+        dry_run: Count only. Set false to delete.
+
+    Returns:
+        Whether the statement is gone and how many transactions lose the link.
+
+    Raises:
+        NotFoundException: No statement of that kind has the ID.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    unlinked = await delete_statement(session, kind, statement_id, dry_run=dry_run)
+    if unlinked is None:
+        raise NotFoundException(detail="Statement not found")
+    return statement_schemas.StatementDeleteResponse(
+        dry_run=dry_run,
+        kind=kind,
+        statement_id=statement_id,
+        deleted=not dry_run,
+        unlinked_transactions=unlinked,
+    )
 
 
 @router.post("/statements/{kind}/{statement_id}/held-rows")
