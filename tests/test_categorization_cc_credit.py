@@ -54,6 +54,12 @@ def test_card_credit_leading_payment_label_is_identified():
 def test_card_credit_refund_narration():
     r = match_rules(_f(cp="DINERCO", raw="Refund for order 991"), CFG)
     assert r is not None and r.slug == "refund"
+    # A reversal SMS has no narration. Its message type is the evidence.
+    reversal = {**_f(cp="DINERCO"), "email_type": "idfc_cc_reversal_alert"}
+    r = match_rules(reversal, CFG)
+    assert r is not None and r.slug == "refund"
+    r = match_rules({**reversal, "family_card": True}, CFG)
+    assert r is not None and r.slug == "family"
 
 
 def test_card_credit_unexplained_is_card_payment_never_repayment():

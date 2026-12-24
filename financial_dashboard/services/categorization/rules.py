@@ -207,6 +207,7 @@ def match_rules(fields: dict, config: RuleConfig) -> RuleResult | None:
     if fields.get("family_card") and (
         direction == "debit"
         or "cc_refund" in email_type
+        or "cc_reversal" in email_type
         or has_marker(text_norm, (*CARD_REFUND_MARKERS, "cashback"))
     ):
         return RuleResult(FAMILY_SLUG, 1.0)
@@ -258,7 +259,8 @@ def match_rules(fields: dict, config: RuleConfig) -> RuleResult | None:
         direction == "credit" and fields.get("account_type") == CREDIT_CARD_ACCOUNT_TYPE
     )
     if is_card_credit:
-        if has_marker(text_norm, CARD_REFUND_MARKERS):
+        # An SMS has no narration, so its message type is the evidence.
+        if "cc_reversal" in email_type or has_marker(text_norm, CARD_REFUND_MARKERS):
             return RuleResult(REFUND_SLUG, 0.9)
         # A leading "Payment/..." is the bank's own label for a card bill payment.
         if has_marker(text_norm, CARD_BILL_PAYMENT_MARKERS) or text_norm.startswith(

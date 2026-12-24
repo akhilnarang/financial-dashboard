@@ -4,13 +4,18 @@ import datetime
 from decimal import Decimal
 
 import pytest
+from bank_sms_parser import parse_sms
 from bank_sms_parser.models import Money, ParsedSms, SmsTransactionAlert
 from sqlalchemy import select
 
 from financial_dashboard.db import SmsMessage, Transaction
 from financial_dashboard.services.linker import build_link_context
 from financial_dashboard.services.parse_previews import preview_sms_parse
-from financial_dashboard.services.sms_pipeline import process_sms_row
+from financial_dashboard.services.sms_pipeline import (
+    parsed_sms_to_txn_data,
+    process_sms_row,
+)
+from financial_dashboard.services.txn_merge import merge_transaction
 
 
 async def _process(session, sms):
@@ -425,6 +430,58 @@ async def test_card_refund_settlement_joins_its_reversal_row(session, monkeypatc
     lone = await _process(session, _hdfc_refund_sms(8, amount="50"))
     assert lone.status == "parsed"
     assert await rows() == 6
+
+
+def _idfc_spend_sms(sms_id: int, minute: int) -> SmsMessage:
+    """Build an IDFC foreign spend SMS in the form the bank sends.
+
+    Args:
+        sms_id: The id of the SMS row.
+        minute: The minute after 9 PM that the bank states for the charge.
+
+    Returns:
+        The SMS row, not yet added to the session.
+    """
+    return SmsMessage(
+        id=sms_id,
+        bank="idfc",
+        sender="JM-IDFCFB-S",
+        body=(
+            "Congratulations, Zero Forex Markup availed! THB 150.00 spent on your"
+            " IDFC FIRST Bank Credit Card ending XX0000 at WWW 2C2P COM*2C2P BOLT (M"
+            f" on 24 DEC 2026 at 09:{minute} PM. Avbl Limit: INR 100000.6. If not"
+            " done by you, call 180010888 for dispute or to block your card SMS"
+            " CCBLOCK 0000 to 5676732."
+        ),
+        received_at=datetime.datetime(
+            2026, 12, 24, 15, minute + 30, sms_id, tzinfo=datetime.UTC
+        ),
+    )
+
+
+@pytest.mark.anyio
+async def test_retry_of_a_reversed_charge_makes_its_own_row(session):
+    """A reversal puts the limit back, so a charge and its retry state the same
+    limit. The retry makes a row, a second copy of its SMS does not, and the
+    email of each charge joins the row of that charge."""
+    charge = await _process(session, _idfc_spend_sms(1, 15))
+    retry = await _process(session, _idfc_spend_sms(2, 25))
+    copy = await _process(session, _idfc_spend_sms(3, 25))
+
+    assert (charge.status, retry.status) == ("parsed", "parsed")
+    assert (copy.status, copy.transaction_id) == ("enriched", retry.transaction_id)
+
+    # The email states the same fields as the SMS.
+    for email_id, minute, owner in ((1, 15, charge), (2, 25, retry)):
+        sms = _idfc_spend_sms(9, minute)
+        parsed = parse_sms(sms.bank, sms.body, received_at=sms.received_at)
+        _, row, _ = await merge_transaction(
+            session, "email", parsed_sms_to_txn_data(parsed, sms), email_id=email_id
+        )
+        assert row is not None and row.id == owner.transaction_id
+
+    rows = (await session.execute(select(Transaction))).scalars().all()
+    assert [(r.sms_message_id, r.email_id) for r in rows] == [(1, 1), (2, 2)]
 
 
 @pytest.mark.anyio
