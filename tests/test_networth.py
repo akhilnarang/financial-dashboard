@@ -2,6 +2,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from financial_dashboard.db.enums import (
     SnapshotCategory,
@@ -13,6 +14,7 @@ from financial_dashboard.db.models import (
     BalanceSnapshot,
     CasUpload,
     ManualItem,
+    Transaction,
 )
 from financial_dashboard.services import networth
 
@@ -241,3 +243,82 @@ async def test_staleness_boundary_exact_threshold_fresh_next_day_stale(session):
     assert rows[Decimal("1000.00")].stale is False
     assert rows[Decimal("2000.00")].stale is True
     assert summary.has_stale is True
+
+
+async def test_bank_balance_follows_the_transactions_after_a_statement(session):
+    """The latest balance that the bank states wins, and later transactions
+    change it. The next statement replaces the result."""
+    saved = await _account(session)
+    # No statement yet: the account starts at its first alert with a balance.
+    new = await _account(session)
+    # The bank sent no alert for a credit, so the sum goes below zero.
+    short = await _account(session)
+    await _bank(session, saved.id, dt.date(2026, 4, 30), "1000.00")
+    await _bank(session, saved.id, dt.date(2026, 5, 31), "9999.00")
+    await _bank(session, short.id, dt.date(2026, 4, 30), "100.00")
+    session.add_all(
+        [
+            Transaction(
+                bank="Example Bank",
+                email_type="example_alert",
+                account_id=account.id,
+                transaction_date=day,
+                transaction_time=time,
+                direction=direction,
+                amount=Decimal(amount),
+                balance=Decimal(balance) if balance else None,
+                **extra,
+            )
+            for account, day, time, direction, amount, balance, extra in (
+                # The statement of 30 April already has this row.
+                (saved, dt.date(2026, 4, 30), dt.time(9), "debit", "7", None, {}),
+                (saved, dt.date(2026, 5, 2), dt.time(9), "debit", "300", None, {}),
+                # 50 came in with no alert before this one.
+                (saved, dt.date(2026, 5, 3), dt.time(9), "credit", "200", "950", {}),
+                (saved, dt.date(2026, 5, 3), dt.time(10), "debit", "100", None, {}),
+                (
+                    saved,
+                    dt.date(2026, 5, 4),
+                    None,
+                    "debit",
+                    "1",
+                    None,
+                    {"voided": True},
+                ),
+                (
+                    saved,
+                    dt.date(2026, 5, 4),
+                    None,
+                    "debit",
+                    "1",
+                    None,
+                    {"currency": "USD"},
+                ),
+                (new, dt.date(2026, 5, 2), None, "debit", "10", None, {}),
+                (new, dt.date(2026, 5, 3), None, "credit", "500", "500", {}),
+                (short, dt.date(2026, 5, 3), None, "debit", "150", None, {}),
+            )
+        ]
+    )
+    await session.flush()
+
+    async def lines(today: dt.date) -> list[tuple[Decimal, dt.date]]:
+        """Read the balance and the date of each bank line, smallest first."""
+        summary = await networth.current_networth(session, today=today)
+        trend = await networth.monthly_trend(session, today=today)
+        assert trend[-1].value == summary.net_worth
+        return sorted((r.value, r.as_of_date) for g in summary.groups for r in g.rows)
+
+    may_3 = dt.date(2026, 5, 3)
+    others = [(Decimal("0.00"), may_3), (Decimal("500.00"), may_3)]
+    assert await lines(dt.date(2026, 5, 2)) == [
+        (Decimal("100.00"), dt.date(2026, 4, 30)),
+        (Decimal("700.00"), dt.date(2026, 5, 2)),
+    ]
+    assert await lines(dt.date(2026, 5, 5)) == [*others, (Decimal("850.00"), may_3)]
+    assert await lines(dt.date(2026, 5, 31)) == [
+        *others,
+        (Decimal("9999.00"), dt.date(2026, 5, 31)),
+    ]
+    # The computed balances are not stored.
+    assert len((await session.scalars(select(BalanceSnapshot))).all()) == 3

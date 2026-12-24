@@ -1,10 +1,10 @@
 """Net-worth aggregation over balance snapshots."""
 
 import datetime
-from collections import defaultdict
+from collections import defaultdict, deque
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.dates import month_end
@@ -17,6 +17,7 @@ from financial_dashboard.db.models import (
     ManualItem,
     SnapshotHolding,
     StatementUpload,
+    Transaction,
 )
 from financial_dashboard.schemas.networth import (
     CategoryGroup,
@@ -25,6 +26,7 @@ from financial_dashboard.schemas.networth import (
     SourceBalance,
     TrendPoint,
 )
+from financial_dashboard.services.cashflow.scope import BANK_ACCOUNT_TYPES
 
 STALE_DAYS = {
     SnapshotCategory.bank_balance.value: 45,
@@ -58,6 +60,86 @@ def _latest_per_source(
         ):
             best[key] = snapshot
     return list(best.values())
+
+
+async def _with_alert_balances(
+    session: AsyncSession, snapshots: list[BalanceSnapshot]
+) -> list[BalanceSnapshot]:
+    """Add the bank balances that the transactions give between statements.
+
+    A bank states a balance in a statement and in some alerts. The latest one
+    counts, and each later transaction changes it by its amount. An account
+    with no statement starts at its first alert that states a balance.
+
+    An alert states the available balance, so money on hold for an IPO is
+    missing from it until the bank releases or takes the money.
+
+    Args:
+        session: The database session to read from.
+        snapshots: The stored snapshots, oldest first.
+
+    Returns:
+        The snapshots and one more for each day with transactions, oldest
+        first. The new ones are not in the session. Their id is 0, so a
+        statement of the same day wins.
+    """
+    statements: dict[int, deque[BalanceSnapshot]] = defaultdict(deque)
+    for snapshot in snapshots:
+        if (
+            snapshot.category == SnapshotCategory.bank_balance.value
+            and snapshot.account_id is not None
+        ):
+            statements[snapshot.account_id].append(snapshot)
+    rows = await session.execute(
+        select(
+            Account,
+            Transaction.transaction_date,
+            Transaction.direction,
+            Transaction.amount,
+            Transaction.balance,
+        )
+        .join(Account, Transaction.account_id == Account.id)
+        .where(
+            Account.type.in_(BANK_ACCOUNT_TYPES),
+            Account.active.is_not(False),
+            Transaction.transaction_date.is_not(None),
+            Transaction.voided.is_(False),
+            func.coalesce(Transaction.currency, "INR") == "INR",
+        )
+        # A row without a time comes first on its day.
+        .order_by(
+            Transaction.transaction_date, Transaction.transaction_time, Transaction.id
+        )
+    )
+    balances: dict[int, Decimal] = {}
+    by_day: dict[tuple[Account, datetime.date], Decimal] = {}
+    for account, day, direction, amount, stated in rows:
+        assert day is not None  # The query drops a row without a date.
+        earlier = statements[account.id]
+        while earlier and earlier[0].as_of_date < day:
+            balances[account.id] = Decimal(earlier.popleft().value)
+        if stated is not None:
+            balances[account.id] = stated
+        elif account.id in balances:
+            balances[account.id] += amount if direction == "credit" else -amount
+        else:
+            continue
+        by_day[account, day] = balances[account.id]
+    computed = [
+        BalanceSnapshot(
+            id=0,
+            account_id=account.id,
+            account=account,
+            kind=SnapshotKind.asset.value,
+            category=SnapshotCategory.bank_balance.value,
+            as_of_date=day,
+            # Below zero, a credit such as a cashback sent no alert.
+            value=max(balance, Decimal("0.00")),
+            currency="INR",
+        )
+        for (account, day), balance in by_day.items()
+    ]
+    return sorted([*snapshots, *computed], key=lambda s: (s.as_of_date, s.id))
 
 
 async def _card_nothing_due_from(
@@ -132,8 +214,9 @@ async def current_networth(
     """Compute the net worth as of a date.
 
     Take the latest snapshot of each source on or before the date, and add the
-    assets and subtract the liabilities. Snapshots of inactive accounts and
-    inactive manual items do not count.
+    assets and subtract the liabilities. The transactions after a bank
+    statement keep the bank balance current. Snapshots of inactive accounts
+    and inactive manual items do not count.
 
     Args:
         session: The database session to read from.
@@ -169,7 +252,9 @@ async def current_networth(
         .all()
     )
 
-    current = _latest_per_source(list(snapshots), as_of)
+    current = _latest_per_source(
+        await _with_alert_balances(session, list(snapshots)), as_of
+    )
     nothing_due = await _card_nothing_due_from(session, current)
     total_assets = Decimal("0.00")
     total_liabilities = Decimal("0.00")
@@ -320,6 +405,7 @@ async def monthly_trend(
     # current month. Treat that as "no history yet".
     if earliest > as_of_today:
         return []
+    snapshots = await _with_alert_balances(session, snapshots)
 
     # Single-pass bucketing: snapshots are sorted by (as_of_date, id) ASC, so
     # we walk a pointer forward through the list and maintain `best` per source
