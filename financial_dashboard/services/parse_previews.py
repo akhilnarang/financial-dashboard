@@ -27,7 +27,9 @@ from financial_dashboard.services.emails import _process_email_full
 from financial_dashboard.services.ledger_gate import non_ledger_kind
 from financial_dashboard.services.sms_pipeline import (
     COMPLETION_ROLE,
+    SETTLEMENT_ROLE,
     _find_completion_primary,
+    find_settled_row,
     parsed_sms_to_txn_data,
 )
 from financial_dashboard.services.txn_merge import (
@@ -52,6 +54,23 @@ MergePreviewAction = Literal[
     "defer",
     "completion",
 ]
+
+
+async def _settled_row_preview(
+    session: AsyncSession, sms: SmsMessage, txn_data: dict
+) -> Transaction | None:
+    """Find the row a settlement SMS would link to, without writes.
+
+    Args:
+        session: The database session.
+        sms: The settlement SMS.
+        txn_data: The transaction fields of the SMS.
+
+    Returns:
+        The row, or None when the SMS would go to the matcher.
+    """
+    with session.no_autoflush:
+        return await find_settled_row(session, sms, txn_data)
 
 
 def _error_text(error: Exception) -> str:
@@ -283,6 +302,19 @@ async def preview_sms_parse(
                 identity_conflicts=[],
                 match_evidence=None,
             )
+    elif parsed.ledger_role == SETTLEMENT_ROLE and (
+        settled := await _settled_row_preview(session, sms, txn_data)
+    ):
+        # A settlement links to the row of its earlier alert and changes no
+        # field. Execution does the same.
+        merge = sms_schemas.SmsMergePreview(
+            action="match",
+            target_transaction_id=settled.id,
+            match_kind=SETTLEMENT_ROLE,
+            changed_fields=[],
+            identity_conflicts=[],
+            match_evidence=None,
+        )
     else:
         conflicts = _identity_conflicts(linked, txn_data) if linked is not None else []
         evidence = MatchEvidence()
