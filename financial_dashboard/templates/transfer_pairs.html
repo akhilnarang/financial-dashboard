@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Transfer pairs - Ledger{% endblock %}
+{% block content %}
+<div class="section-header"><h2>Unpaired self-transfers</h2></div>
+<p class="text-sm text-muted">Each leg has no other leg on your bank accounts. A candidate has the same amount, the opposite direction and a date within 3 days. Pair makes the candidate a self-transfer.</p>
+
+{% if error %}
+<article class="card" style="margin-bottom: 1.5rem; border-left: 3px solid var(--clr-debit);">
+    <strong>Pair failed:</strong> {{ error }}
+</article>
+{% endif %}
+
+<div class="table" style="overflow-x:auto;">
+<table>
+    <thead><tr><th>Date</th><th>Row</th><th>Account</th><th>Direction</th><th>Amount</th><th>Category</th><th>Counterparty</th><th></th></tr></thead>
+    <tbody>
+    {% for s in suggestions %}
+    <tr>
+        <td>{{ s.leg.transaction_date }}</td>
+        <td><a href="/transactions/{{ s.leg.id }}">#{{ s.leg.id }}</a></td>
+        <td>{{ accounts.get(s.leg.account_id, '') }}</td>
+        <td>{{ s.leg.direction }}</td>
+        <td class="amt">{{ s.leg.amount|inr_exact }}</td>
+        <td>{{ s.leg.category }}</td>
+        <td style="white-space:normal; min-width:10rem;">{{ s.leg.counterparty or '' }}</td>
+        <td></td>
+    </tr>
+    {% for c in s.candidates %}
+    <tr class="text-muted">
+        <td>{{ c.transaction_date }}</td>
+        <td>↳ <a href="/transactions/{{ c.id }}">#{{ c.id }}</a></td>
+        <td>{{ accounts.get(c.account_id, '') }}</td>
+        <td>{{ c.direction }}</td>
+        <td class="amt">{{ c.amount|inr_exact }}</td>
+        <td>{{ c.category or '' }}</td>
+        <td style="white-space:normal; min-width:10rem;">{{ c.counterparty or '' }}</td>
+        <td>
+            <form method="post" action="/transfer-pairs/{{ s.leg.id }}/{{ c.id }}"
+                  onsubmit="return confirm('Make #{{ c.id }} a self-transfer?')" style="margin:0">
+                <button type="submit">Pair</button>
+            </form>
+        </td>
+    </tr>
+    {% endfor %}
+    {% else %}
+    <tr><td colspan="8">No unpaired self-transfer has a candidate.</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endblock %}

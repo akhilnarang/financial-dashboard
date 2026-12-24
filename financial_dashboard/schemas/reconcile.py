@@ -74,3 +74,22 @@ class ReconcileReport(BaseModel):
     missing_statements: list[MissingStatementMonths]
     unpaired_self_transfers: UnpairedSelfTransfers
     duplicate_candidates: list[DuplicateCandidate]
+
+
+class TransferPairSuggestion(BaseModel):
+    """An unpaired self-transfer leg and the rows that can be its other leg."""
+
+    leg: TransactionRead
+    candidates: list[TransactionRead] = Field(
+        description="Rows of another category on another bank account, nearest first.",
+    )
+
+
+class TransferPairConfirmed(BaseModel):
+    """The result of a confirmed self-transfer pair."""
+
+    leg_id: int
+    candidate_id: int
+    already_paired: bool = Field(
+        description="True when an earlier confirm paired the rows. Nothing changed.",
+    )

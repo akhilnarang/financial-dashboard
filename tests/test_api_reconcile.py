@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import Account, BankStatementUpload, Transaction
+from financial_dashboard.db.models import Category
 
 pytestmark = pytest.mark.anyio
 
@@ -152,3 +153,57 @@ async def test_duplicate_candidate_flagged_and_distinct_refs_not(client, session
         (p["statement_txn"]["id"], p["alert_txn"]["id"])
         for p in body["duplicate_candidates"]
     ] == [(stmt_dup.id, alert_dup.id), (stmt_dup.id, short_ref.id)]
+
+
+async def test_transfer_pair_suggested_then_confirmed_once(client, session):
+    first, second = await _accounts(session)
+    leg = _txn(first, 5, "debit", "1000", category="self_transfer")
+    near = _txn(second, 6, "credit", "1000", category="income")
+    far = _txn(second, 8, "credit", "1000.50")
+    # A leg with no candidate is not listed: the rows on the same account or
+    # voided do not count.
+    lone = _txn(first, 20, "debit", "5000", category="self_transfer")
+    same_account = _txn(first, 20, "credit", "5000", category="refund")
+    voided = _txn(second, 20, "credit", "5000", voided=True)
+    session.add_all(
+        [leg, near, far, lone, same_account, voided, Category(slug="self_transfer")]
+    )
+    await session.commit()
+    # A confirm commits on the shared session and expires these objects.
+    leg_id, near_id, far_id, lone_id = leg.id, near.id, far.id, lone.id
+
+    body = (await client.get("/api/reconcile/transfer-pairs")).json()
+    assert [(s["leg"]["id"], [c["id"] for c in s["candidates"]]) for s in body] == [
+        (leg_id, [near_id, far_id])
+    ]
+
+    page = (await client.get("/transfer-pairs")).text
+    assert f'action="/transfer-pairs/{leg_id}/{far_id}"' in page
+
+    url = f"/api/reconcile/transfer-pairs/{leg_id}/{near_id}"
+    assert (await client.post(url)).json()["already_paired"] is False
+    assert (await client.post(url)).json()["already_paired"] is True
+    # The web form repeats it as well, with no error.
+    repeat = await client.post(f"/transfer-pairs/{leg_id}/{near_id}")
+    assert repeat.headers["location"] == "/transfer-pairs"
+    # The leg is paired now, so the list is stale for the other candidate.
+    stale = await client.post(f"/api/reconcile/transfer-pairs/{leg_id}/{far_id}")
+    assert stale.status_code == 409
+
+    await session.refresh(near)
+    await session.refresh(far)
+    assert (near.category, far.category) == ("self_transfer", None)
+    assert (await client.get("/api/reconcile/transfer-pairs")).json() == []
+    rows = (await client.get("/api/reconcile", params=RANGE)).json()
+    assert [i["id"] for i in rows["unpaired_self_transfers"]["items"]] == [lone_id]
+
+    # Twin transfers pair in either order of the candidates.
+    twins = [_txn(first, 12, "debit", "700", category="self_transfer") for _ in "ab"]
+    credits = [_txn(second, 12, "credit", "700") for _ in "ab"]
+    session.add_all(twins + credits)
+    await session.commit()
+    crossed = [(twins[0].id, credits[1].id), (twins[1].id, credits[0].id)]
+    for twin_id, credit_id in crossed:
+        url = f"/api/reconcile/transfer-pairs/{twin_id}/{credit_id}"
+        assert (await client.post(url)).status_code == 200
+    assert (await client.get("/api/reconcile/transfer-pairs")).json() == []

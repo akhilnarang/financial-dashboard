@@ -85,6 +85,11 @@ from financial_dashboard.services.statement_payments import (
     settle_provisional_payment,
     statement_payments,
 )
+from financial_dashboard.schemas.transactions import TransactionRead
+from financial_dashboard.services.transfer_pairs import (
+    confirm_transfer_pair,
+    suggest_transfer_pairs,
+)
 
 # The newest version first. A client that asks for another gets the newest.
 # 2025-03-26 is left out: it allows batches, which this server does not take.
@@ -94,6 +99,7 @@ SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
 Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
+pair_self_transfer makes a row from list_self_transfer_pairs a self-transfer.
 create_account, update_account, add_card and update_card change accounts and
 cards. delete_account and delete_card are dry runs unless dry_run is false.
 create_fetch_rule, update_fetch_rule and delete_fetch_rule change the email
@@ -166,6 +172,40 @@ class SettleCardPayment(StrictModel):
     name: Literal["settle_card_payment"]
     statement_id: StrictInt = Field(gt=0)
     sms_id: StrictInt = Field(gt=0)
+
+
+class ListSelfTransferPairs(StrictModel):
+    """List unpaired self-transfer legs with the rows that can pair them."""
+
+    name: Literal["list_self_transfer_pairs"]
+
+
+class PairSelfTransfer(StrictModel):
+    """Make one candidate the other leg of an unpaired self-transfer."""
+
+    name: Literal["pair_self_transfer"]
+    leg_id: StrictInt = Field(gt=0)
+    candidate_id: StrictInt = Field(gt=0)
+
+
+class PairRow(BaseModel):
+    """One leg or candidate of a self-transfer pair, with names hidden."""
+
+    id: int
+    transaction_date: datetime.date | None
+    account_id: int | None
+    direction: str
+    amount: Decimal
+    currency: str | None
+    category: str | None
+    counterparty: str | None
+
+
+class PairSuggestion(BaseModel):
+    """An unpaired self-transfer leg and its candidates, nearest first."""
+
+    leg: PairRow
+    candidates: list[PairRow]
 
 
 class CreateAccount(StrictModel):
@@ -363,6 +403,7 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
+PAIR_TOOLS = (ListSelfTransferPairs, PairSelfTransfer)
 ACCOUNT_TOOLS = (
     CreateAccount,
     UpdateAccount,
@@ -406,6 +447,8 @@ McpCall: TypeAlias = Annotated[
     | ListCardPayments
     | SetCardBillStatus
     | SettleCardPayment
+    | ListSelfTransferPairs
+    | PairSelfTransfer
     | CreateAccount
     | UpdateAccount
     | DeleteAccount
@@ -434,6 +477,7 @@ TOOL_MODELS: dict[str, type[StrictModel]] = {
         *READ_TOOLS,
         *REPORT_TOOLS,
         *CARD_TOOLS,
+        *PAIR_TOOLS,
         *ACCOUNT_TOOLS,
         *RULE_TOOLS,
         *OPS_TOOLS,
@@ -482,6 +526,15 @@ TOOL_DESCRIPTIONS = {
     "settle_card_payment": (
         "Record a provisional payment SMS from list_card_payments as a credit "
         "of the bill, when the bank never sends the settlement message."
+    ),
+    "list_self_transfer_pairs": (
+        "List self-transfer legs with no other leg, each with the rows on "
+        "another bank account that can be the other leg. Amount and date are "
+        "weak evidence: ask the owner before a pair."
+    ),
+    "pair_self_transfer": (
+        "Make one candidate from list_self_transfer_pairs a self-transfer, so it "
+        "pairs with the leg. Adds no row. Refused when the rows changed."
     ),
     "create_account": (
         "Create a bank, credit card or debit card account. A credit card with "
@@ -595,6 +648,7 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
+    "pair_self_transfer": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "create_account": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "update_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_account": ToolAnnotations(read_only_hint=False, destructive_hint=True),
@@ -896,6 +950,13 @@ async def call_tool(
     match call:
         case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
             return await _card_tool(session, call, tokens)
+        case ListSelfTransferPairs():
+            return await _pair_list(session, tokens)
+        case PairSelfTransfer(leg_id=leg_id, candidate_id=candidate_id):
+            result = await confirm_transfer_pair(session, leg_id, candidate_id)
+            if result.error:
+                return _tool_error(result.error)
+            return CallToolResult(content=[TextContent(text=result.status)])
         case (
             CreateAccount()
             | UpdateAccount()
@@ -1031,6 +1092,46 @@ async def _card_tool(
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _pair_list(session: AsyncSession, tokens: tuple[str, ...]) -> CallToolResult:
+    """List the self-transfer pair suggestions with names hidden.
+
+    Args:
+        session: The request session.
+        tokens: The names to hide.
+
+    Returns:
+        The suggestions as JSON text.
+    """
+
+    def row(txn: TransactionRead) -> PairRow:
+        """Project one row and hide the names in its counterparty.
+
+        Args:
+            txn: The row to project.
+
+        Returns:
+            The row with only the fields that the tool shows.
+        """
+        return PairRow.model_validate(
+            {
+                **txn.model_dump(include=set(PairRow.model_fields)),
+                "counterparty": txn.counterparty and _redact(txn.counterparty, tokens),
+            }
+        )
+
+    shown = [
+        PairSuggestion(leg=row(s.leg), candidates=[row(c) for c in s.candidates])
+        for s in await suggest_transfer_pairs(session)
+    ]
+    return CallToolResult(
+        content=[
+            TextContent(
+                text=TypeAdapter(list[PairSuggestion]).dump_json(shown).decode()
+            )
+        ]
+    )
 
 
 async def _account_tool(

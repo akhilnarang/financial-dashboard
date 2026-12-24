@@ -85,12 +85,13 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 31
+    assert len(tools) == 33
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     } == {
         "set_card_bill_status",
         "settle_card_payment",
+        "pair_self_transfer",
         "create_account",
         "update_account",
         "delete_account",
