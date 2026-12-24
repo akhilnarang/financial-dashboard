@@ -13,7 +13,6 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
@@ -22,9 +21,8 @@ from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     Account,
     BankStatementUpload,
-    Transaction,
 )
-from financial_dashboard.core.uploads import unlink_statement_pdf
+from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.accounts import (
     retry_password_required_statements as accounts_retry_password_required_statements,
 )
@@ -230,17 +228,5 @@ async def bank_statement_delete(
     Returns:
         A redirect to the statements page.
     """
-    upload = await session.get(BankStatementUpload, upload_id)
-    if not upload:
-        return RedirectResponse(url="/statements", status_code=303)
-    await session.execute(
-        update(Transaction)
-        .where(Transaction.bank_statement_upload_id == upload_id)
-        .values(bank_statement_upload_id=None)
-    )
-    file_path = upload.file_path
-    await session.delete(upload)
-    await session.commit()
-    unlink_statement_pdf(file_path)
-
+    await delete_statement(session, "bank", upload_id)
     return RedirectResponse(url="/statements", status_code=303)

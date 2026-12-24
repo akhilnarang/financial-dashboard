@@ -21,7 +21,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.config import get_fernet
@@ -30,17 +30,11 @@ from financial_dashboard.core.deps import get_session
 from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     Account,
-    BalanceSnapshot,
     BankStatementUpload,
     Email,
     EmailSource,
-    FetchRule,
-    SnapshotCategory,
     StatementUpload,
     Transaction,
-)
-from financial_dashboard.integrations.email.body import (
-    load_or_fetch_raw_email,
 )
 from financial_dashboard.integrations.email.imap_gmail import _fetch_gmail_single_sync
 from financial_dashboard.integrations.email.jmap_fastmail import (
@@ -57,8 +51,11 @@ from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
     settle_provisional_payment,
 )
-from financial_dashboard.services.snapshots import emit_cc_snapshot, refresh_cc_snapshot
-from financial_dashboard.services.statements.bank import process_bank_statement_email
+from financial_dashboard.services.snapshots import emit_cc_snapshot
+from financial_dashboard.services.statements.delete import delete_statement
+from financial_dashboard.services.statements.reprocess_failed import (
+    reprocess_failed_statement_emails,
+)
 from financial_dashboard.services.statement_settlement import (
     ask_about_held_rows,
 )
@@ -70,7 +67,6 @@ from financial_dashboard.services.statements.cc import (
     import_missing_cc_txns,
     load_account_card_masks,
     parse_statement,
-    process_statement_email,
     reconcile_statement,
     reconciliation_from_json as cc_reconciliation_from_json,
     reconciliation_to_json,
@@ -536,29 +532,7 @@ async def statement_delete(
     Returns:
         A redirect to the statements page.
     """
-    upload = await session.get(StatementUpload, upload_id)
-    if not upload:
-        return RedirectResponse(url="/statements", status_code=303)
-    await session.execute(
-        update(Transaction)
-        .where(Transaction.statement_upload_id == upload_id)
-        .values(statement_upload_id=None)
-    )
-    file_path = upload.file_path
-    if upload.created_at is not None:
-        await session.execute(
-            delete(BalanceSnapshot).where(
-                BalanceSnapshot.account_id == upload.account_id,
-                BalanceSnapshot.category == SnapshotCategory.cc_outstanding.value,
-                BalanceSnapshot.as_of_date == upload.created_at.date(),
-            )
-        )
-    await session.delete(upload)
-    await session.flush()
-    await refresh_cc_snapshot(session, upload.account_id)
-    await session.commit()
-    unlink_statement_pdf(file_path)
-
+    await delete_statement(session, "cc", upload_id)
     return RedirectResponse(url="/statements", status_code=303)
 
 
@@ -783,71 +757,5 @@ async def statements_reprocess_failed(
     Returns:
         A redirect to the statements page.
     """
-    failed_emails = (
-        await session.execute(
-            select(Email, FetchRule)
-            .join(FetchRule, Email.rule_id == FetchRule.id)
-            .where(Email.status == "failed")
-        )
-    ).all()
-
-    processed = 0
-    for email_row, rule in failed_emails:
-        raw_email_result = await load_or_fetch_raw_email(email_row)
-        if raw_email_result.raw_bytes is None:
-            continue
-        raw_bytes = raw_email_result.raw_bytes
-
-        pdfs = extract_pdf_from_email(raw_bytes)
-        if not pdfs:
-            continue
-
-        # Try CC statement first, then bank account statement
-        result = None
-        try:
-            result = await process_statement_email(
-                rule.bank,
-                raw_bytes,
-                email_row.subject or "",
-                source_id=email_row.source_id,
-            )
-        except Exception as e:
-            logger.warning(
-                "Failed to reprocess email %s as CC statement: %s", email_row.id, e
-            )
-
-        if result is None:
-            try:
-                result = await process_bank_statement_email(
-                    rule.bank,
-                    raw_bytes,
-                    email_row.subject or "",
-                    source_id=email_row.source_id,
-                )
-            except Exception as e:
-                logger.warning(
-                    "Failed to reprocess email %s as bank statement: %s",
-                    email_row.id,
-                    e,
-                )
-
-        if result:
-            em = await session.get(Email, email_row.id)
-            if em:
-                em.status = "parsed"
-                em.error = None
-            if result.get("statement_upload_id"):
-                su = await session.get(StatementUpload, result["statement_upload_id"])
-                if su:
-                    su.email_id = email_row.id
-            elif result.get("bank_statement_upload_id"):
-                su = await session.get(
-                    BankStatementUpload, result["bank_statement_upload_id"]
-                )
-                if su:
-                    su.email_id = email_row.id
-            await session.commit()
-            processed += 1
-
-    logger.info("Reprocessed %d failed emails as statements", processed)
+    await reprocess_failed_statement_emails(session)
     return RedirectResponse(url="/statements", status_code=303)

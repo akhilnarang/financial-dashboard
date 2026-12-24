@@ -190,7 +190,10 @@ async def test_reparse_force_new_creates_row_for_deferred_sms(session, client):
 
 
 @pytest.mark.anyio
-async def test_reparse_all_pending_and_error(session, client):
+@pytest.mark.parametrize(
+    "path", ["/sms/reparse-all-failed", "/api/sms/reparse-all-failed"]
+)
+async def test_reparse_all_pending_and_error(session, client, path):
     good = SmsMessage(
         bank="hdfc",
         sender="VK-HDFCBK",
@@ -216,7 +219,7 @@ async def test_reparse_all_pending_and_error(session, client):
     session.add_all([good, bad, skipped])
     await session.commit()
 
-    resp = await client.post("/sms/reparse-all-failed")
+    resp = await client.post(path)
     assert resp.status_code == 200
     data = resp.json()
     # good → processed; bad → still_error; skipped is not in the target set.
