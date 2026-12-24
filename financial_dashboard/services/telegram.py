@@ -403,6 +403,11 @@ async def send_transaction_notification(
             # earlier one — the gate that sets this makes no row for it.
             direction_emoji = "\U0001f501"  # repeat
             direction_label = "PAYMENT CONFIRMED — ALREADY RECORDED"
+        elif ledger_role == "settlement":
+            # The message joined the row of an earlier alert. The row id is
+            # in the header.
+            direction_emoji = "\U0001f517"  # link
+            direction_label = "REFUND POSTED — JOINED TO EARLIER ALERT"
         elif direction == "debit":
             direction_emoji = "\U0001f534"
             direction_label = "DEBIT"

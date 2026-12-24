@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from financial_dashboard.db import SmsMessage, Transaction
 from financial_dashboard.services.linker import build_link_context
+from financial_dashboard.services.parse_previews import preview_sms_parse
 from financial_dashboard.services.sms_pipeline import process_sms_row
 
 
@@ -277,6 +278,153 @@ async def test_process_sms_row_completion_matches_truncated_primary(
     assert len(rows) == 1  # no new row
     stamped = await session.get(Transaction, primary.id)
     assert stamped.reference_number == full_ref
+
+
+def _hdfc_sms(sms_id: int, body: str) -> SmsMessage:
+    """Build an HDFC SMS row.
+
+    Args:
+        sms_id: The id of the SMS row.
+        body: The text of the SMS.
+
+    Returns:
+        The SMS row, not yet added to the session.
+    """
+    return SmsMessage(
+        id=sms_id,
+        bank="hdfc",
+        sender="VM-HDFCBK-S",
+        body=body,
+        received_at=datetime.datetime(2026, 12, 7, 3, 50, tzinfo=datetime.UTC),
+    )
+
+
+def _hdfc_reversal_sms(sms_id: int, time: str) -> SmsMessage:
+    """Build an HDFC card reversal SMS in the form the bank sends.
+
+    Args:
+        sms_id: The id of the SMS row.
+        time: The time of the reversal, as the bank writes it.
+
+    Returns:
+        The SMS row, not yet added to the session.
+    """
+    return _hdfc_sms(
+        sms_id,
+        "Transaction Reversed!On HDFC Bank CREDIT Card xx0000 Amt: Rs.1234.56"
+        f" By SHOPSVIASMAR On 2026-12-05:{time}",
+    )
+
+
+def _hdfc_refund_sms(
+    sms_id: int,
+    amount: str = "1234.56",
+    merchant: str = "SHOPS VIA SMARTBUY     MUMBAI       IND",
+    card: str = "0000",
+    day: str = "06",
+) -> SmsMessage:
+    """Build an HDFC card refund SMS in the form the bank sends.
+
+    Args:
+        sms_id: The id of the SMS row.
+        amount: The refund amount, as the bank writes it.
+        merchant: The merchant field, as the bank writes it.
+        card: The last four digits of the card.
+        day: The day of December that the bank posts the refund on.
+
+    Returns:
+        The SMS row, not yet added to the session.
+    """
+    return _hdfc_sms(
+        sms_id,
+        f"Alert! Rs. {amount} refunded by {merchant} on {day}/DEC/2026 & adjusted"
+        f" against HDFC Bank Credit Card {card} View updated balance"
+        f" here:https://1.hdfc.bank.in/HDFCBK/s/{sms_id:07d}",
+    )
+
+
+@pytest.mark.anyio
+async def test_card_refund_settlement_joins_its_reversal_row(session, monkeypatch):
+    """HDFC alerts a merchant reversal, then a day later posts the refund to the
+    card. Each posting SMS joins one reversal row, the earliest first, and the
+    first link sends a notification that names the row. A posting of another
+    merchant or another card, a third refund of the same amount, and a refund
+    with no reversal each still make their own row."""
+    from financial_dashboard.services import telegram
+
+    later = await _process(session, _hdfc_reversal_sms(1, "16:40:05"))
+    earlier = await _process(session, _hdfc_reversal_sms(2, "10:15:20"))
+
+    async def rows() -> int:
+        """Count the ledger rows.
+
+        Returns:
+            The number of transactions.
+        """
+        return len((await session.execute(select(Transaction))).scalars().all())
+
+    assert (later.status, earlier.status, await rows()) == ("parsed", "parsed", 2)
+
+    # Each is in the date window of the reversals, on a day of its own.
+    other_merchant = await _process(
+        session,
+        _hdfc_refund_sms(
+            3, merchant="OTHER STORE            MUMBAI       IND", day="07"
+        ),
+    )
+    other_card = await _process(session, _hdfc_refund_sms(4, card="1111", day="08"))
+    assert (other_merchant.status, other_card.status) == ("parsed", "parsed")
+    assert await rows() == 4
+
+    posting = _hdfc_refund_sms(5)
+    session.add(posting)
+    await session.flush()
+    preview = await preview_sms_parse(session, posting.id)
+    assert preview is not None
+    merge = preview.merge
+    assert (merge.action, merge.match_kind, merge.target_transaction_id) == (
+        "match",
+        "settlement",
+        earlier.transaction_id,
+    )
+    outcome = await _process(session, posting)
+    assert (outcome.status, outcome.transaction_id) == (
+        "enriched",
+        earlier.transaction_id,
+    )
+    assert await rows() == 4
+
+    sent = {}
+
+    async def fake_send(app, *, chat_id, text):
+        sent["text"] = text
+
+    monkeypatch.setattr(telegram, "tg_app", object())
+    monkeypatch.setattr(telegram, "_send_with_retry", fake_send)
+    assert outcome.primary_notification is not None
+    await telegram.send_transaction_notification(
+        outcome.transaction_id, outcome.primary_notification, 1, source="sms"
+    )
+    assert "JOINED" in sent["text"]
+    assert f"#{earlier.transaction_id}" in sent["text"]
+
+    # A reparse keeps the link, adds no row and sends nothing.
+    link_ctx = await build_link_context(session)
+    async with session.begin_nested():
+        again = await process_sms_row(session, posting, link_ctx)
+    assert (again.transaction_id, await rows()) == (earlier.transaction_id, 4)
+    assert again.primary_notification is None
+
+    # The next posting of the same amount joins the other reversal.
+    second = await _process(session, _hdfc_refund_sms(6))
+    assert (second.transaction_id, await rows()) == (later.transaction_id, 4)
+    # Both reversals have their posting: a third refund is new money.
+    third = await _process(session, _hdfc_refund_sms(7))
+    assert third.status == "parsed"
+    # No reversal alert for this refund: it makes its own row.
+    lone = await _process(session, _hdfc_refund_sms(8, amount="50"))
+    assert lone.status == "parsed"
+    assert await rows() == 6
 
 
 @pytest.mark.anyio

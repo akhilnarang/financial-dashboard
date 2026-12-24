@@ -188,8 +188,11 @@ async def test_single_reparse_refuses_existing_ledger_state(
     assert transaction_count == int(attach_transaction)
 
 
+@pytest.mark.parametrize(
+    "path", ["/emails/reparse-all-failed", "/api/emails/reparse-all-failed"]
+)
 async def test_bulk_reparse_separates_non_transactions_from_parse_failures(
-    client, session
+    client, session, path
 ):
     recognized_email, failed_email = await _seed_failed_emails(session, 2)
     recognized_email_id = recognized_email.id
@@ -212,7 +215,7 @@ async def test_bulk_reparse_separates_non_transactions_from_parse_failures(
         ),
         patch("financial_dashboard.web.emails._save_failed_email") as save_failed,
     ):
-        response = await client.post("/emails/reparse-all-failed")
+        response = await client.post(path)
 
     assert response.status_code == 200, response.text
     assert response.json() == {"succeeded": 0, "skipped": 1, "failed": 1}

@@ -8,10 +8,12 @@ contracts, so an MCP client and the Telegram assistant see the same data. The
 write tools call the same services as the web page and the JSON API.
 """
 
+import datetime
 import html
 import json
 import re
-from typing import Annotated, Literal, TypeAlias, cast
+from decimal import Decimal
+from typing import Annotated, Literal, Protocol, TypeAlias, cast
 
 from pydantic import (
     BaseModel,
@@ -28,11 +30,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import EmailSource, FetchRule, StatementUpload
-from financial_dashboard.db.enums import EmailKind
+from financial_dashboard.db.enums import EmailKind, ManualCategory, ManualKind
 
 from financial_dashboard.schemas.receivables import ReceivableRead
 from financial_dashboard.schemas.sources import RuleRead
 from financial_dashboard.services import fetch_config
+from financial_dashboard.services import manual_items
 from financial_dashboard.services.assistant.context import ToolResult
 from financial_dashboard.services.assistant.contracts import (
     Answer,
@@ -60,6 +63,10 @@ from financial_dashboard.services.categorization.normalize import (
 )
 from financial_dashboard.services.categorization.vocabulary import get_active_slugs
 from financial_dashboard.services.settings import get_redact_name_tokens
+from financial_dashboard.services.statements.reprocess_failed import (
+    reprocess_failed_statement_emails,
+)
+from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
     settle_provisional_payment,
@@ -76,6 +83,12 @@ Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
 create_fetch_rule, update_fetch_rule and delete_fetch_rule change the email
 fetch rules. delete_fetch_rule is a dry run unless dry_run is false.
+start_email_poll fetches new mail now, and reparse_failed reads the failed
+emails, SMS or statement emails again.
+The manual item tools change the manual assets and liabilities of the net
+worth. delete_manual_value is a dry run unless dry_run is false.
+delete_statement deletes a stored statement; it is a dry run unless dry_run
+is false.
 Amounts are in INR unless a row names another currency. Dates are YYYY-MM-DD.
 A financial year (FY) runs from 1 April to 31 March.
 For totals, use a report tool: get_cashflow_summary, get_investment_flows or
@@ -101,6 +114,11 @@ HTML_TAG = re.compile(r"<[^>]+>")
 RuleBank = Annotated[
     StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
 ]
+ItemName = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+# A JSON number loses cents, so a value is a decimal string such as "1500.50".
+MoneyText = Annotated[StrictStr, StringConstraints(pattern=r"^-?\d{1,14}(\.\d{1,2})?$")]
 
 
 class ListCardPayments(StrictModel):
@@ -166,6 +184,91 @@ class DeleteFetchRule(StrictModel):
     dry_run: StrictBool = True
 
 
+class StartEmailPoll(StrictModel):
+    """Start an email poll now, as the poll button on the dashboard does."""
+
+    name: Literal["start_email_poll"]
+
+
+class ReparseFailed(StrictModel):
+    """Read every failed email, SMS or statement email again."""
+
+    name: Literal["reparse_failed"]
+    source: Literal["emails", "sms", "statements"]
+
+
+class PollTrigger(Protocol):
+    """The part of the fetch service that starts a poll."""
+
+    async def trigger_poll(self) -> bool:
+        """Start a poll in the background.
+
+        Returns:
+            True when this call started a poll.
+        """
+        ...
+
+
+class ListManualItems(StrictModel):
+    """Read the manual assets and liabilities with their values."""
+
+    name: Literal["list_manual_items"]
+
+
+class CreateManualItem(StrictModel):
+    """Create a manual asset or liability with its first value."""
+
+    name: Literal["create_manual_item"]
+    item_name: ItemName
+    kind: ManualKind
+    category: ManualCategory = ManualCategory.other
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+    notes: StrictStr | None = Field(default=None, max_length=2000)
+
+
+class RecordManualValue(StrictModel):
+    """Record the value of a manual item on a date."""
+
+    name: Literal["record_manual_value"]
+    item_id: StrictInt = Field(gt=0)
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+
+
+class DeactivateManualItem(StrictModel):
+    """Hide a manual item from the net worth."""
+
+    name: Literal["deactivate_manual_item"]
+    item_id: StrictInt = Field(gt=0)
+
+
+class EditManualValue(StrictModel):
+    """Change the value and the date of one recorded value."""
+
+    name: Literal["edit_manual_value"]
+    snapshot_id: StrictInt = Field(gt=0)
+    value: MoneyText
+    as_of_date: datetime.date = Field(strict=False)
+
+
+class DeleteManualValue(StrictModel):
+    """Delete one recorded value of a manual item."""
+
+    name: Literal["delete_manual_value"]
+    snapshot_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
+class DeleteStatement(StrictModel):
+    """Delete one stored statement and its PDF. Its transactions stay."""
+
+    name: Literal["delete_statement"]
+    kind: Literal["cc", "bank"]
+    statement_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
 READ_TOOLS = (ListTransactions, ListAccounts, ListReceivables)
 REPORT_TOOLS = (
     ShowTransactions,
@@ -180,6 +283,24 @@ RULE_TOOLS = (ListFetchRules, CreateFetchRule, UpdateFetchRule, DeleteFetchRule)
 RuleCall: TypeAlias = (
     ListFetchRules | CreateFetchRule | UpdateFetchRule | DeleteFetchRule
 )
+OPS_TOOLS = (StartEmailPoll, ReparseFailed)
+MANUAL_TOOLS = (
+    ListManualItems,
+    CreateManualItem,
+    RecordManualValue,
+    DeactivateManualItem,
+    EditManualValue,
+    DeleteManualValue,
+)
+ManualCall: TypeAlias = (
+    ListManualItems
+    | CreateManualItem
+    | RecordManualValue
+    | DeactivateManualItem
+    | EditManualValue
+    | DeleteManualValue
+)
+STATEMENT_TOOLS = (DeleteStatement,)
 McpCall: TypeAlias = Annotated[
     ListTransactions
     | ListAccounts
@@ -196,13 +317,30 @@ McpCall: TypeAlias = Annotated[
     | ListFetchRules
     | CreateFetchRule
     | UpdateFetchRule
-    | DeleteFetchRule,
+    | DeleteFetchRule
+    | StartEmailPoll
+    | ReparseFailed
+    | ListManualItems
+    | CreateManualItem
+    | RecordManualValue
+    | DeactivateManualItem
+    | EditManualValue
+    | DeleteManualValue
+    | DeleteStatement,
     Field(discriminator="name"),
 ]
 CALL_ADAPTER: TypeAdapter[McpCall] = TypeAdapter(McpCall)
 TOOL_MODELS: dict[str, type[StrictModel]] = {
     tool_name(model): model
-    for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS, *RULE_TOOLS)
+    for model in (
+        *READ_TOOLS,
+        *REPORT_TOOLS,
+        *CARD_TOOLS,
+        *RULE_TOOLS,
+        *OPS_TOOLS,
+        *MANUAL_TOOLS,
+        *STATEMENT_TOOLS,
+    )
 }
 TOOL_DESCRIPTIONS = {
     "list_transactions": (
@@ -263,6 +401,44 @@ TOOL_DESCRIPTIONS = {
         "Delete a fetch rule. By default it is a dry run that only checks the "
         "rule_id; set dry_run false to delete."
     ),
+    "start_email_poll": (
+        "Fetch new bank emails now instead of at the next scheduled poll. "
+        "started is false when a poll already runs."
+    ),
+    "reparse_failed": (
+        "Read every failed item of one source again with the current parsers: "
+        "emails, sms, or statements (failed emails with a statement PDF). "
+        "Returns the counts."
+    ),
+    "list_manual_items": (
+        "List the manual assets and liabilities (property, EPF/PPF, gold, cash, "
+        "loans) with their dated values, newest first. Each value has a "
+        "snapshot_id."
+    ),
+    "create_manual_item": (
+        "Create a manual asset or liability with its first value. value is a "
+        'decimal string in INR, such as "150000.00".'
+    ),
+    "record_manual_value": (
+        "Record the value of a manual item on a date. A value on the same date "
+        "is replaced."
+    ),
+    "deactivate_manual_item": (
+        "Hide a manual item from the net worth. Its values stay."
+    ),
+    "edit_manual_value": (
+        "Change the value and the date of one recorded value (snapshot_id). "
+        "A date that already has a value is refused."
+    ),
+    "delete_manual_value": (
+        "Delete one recorded value (snapshot_id). By default it is a dry run "
+        "that only checks the id; set dry_run false to delete."
+    ),
+    "delete_statement": (
+        "Delete one stored cc or bank statement and its PDF, for example a "
+        "duplicate copy. Its transactions stay but lose the link. By default "
+        "it is a dry run that only counts them; set dry_run false to delete."
+    ),
 }
 
 
@@ -301,6 +477,17 @@ TOOL_ANNOTATIONS = {
     "create_fetch_rule": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "update_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "start_email_poll": ToolAnnotations(read_only_hint=False),
+    "reparse_failed": ToolAnnotations(read_only_hint=False),
+    "list_manual_items": ToolAnnotations(read_only_hint=True),
+    "create_manual_item": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
+    "record_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "deactivate_manual_item": ToolAnnotations(
+        read_only_hint=False, destructive_hint=True
+    ),
+    "edit_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_statement": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }
 
 
@@ -453,13 +640,17 @@ class JsonRpcResponse(BaseModel):
 
 
 async def handle_message(
-    session: AsyncSession, message: JsonValue
+    session: AsyncSession,
+    message: JsonValue,
+    *,
+    fetch_service: PollTrigger | None = None,
 ) -> JsonRpcResponse | None:
     """Answer one JSON-RPC message.
 
     Args:
         session: The request session. A write tool commits on it.
         message: The decoded request body.
+        fetch_service: The email fetch service, or None when it does not run.
 
     Returns:
         The reply, or None for a notification or a client response, which
@@ -514,7 +705,10 @@ async def handle_message(
                     request.id, INVALID_PARAMS, f"unknown tool: {call_params.name}"
                 )
             result = await call_tool(
-                session, call_params.name, call_params.arguments or {}
+                session,
+                call_params.name,
+                call_params.arguments or {},
+                fetch_service=fetch_service,
             )
         case _:
             return error_response(
@@ -542,7 +736,11 @@ def error_response(
 
 
 async def call_tool(
-    session: AsyncSession, name: str, arguments: dict[str, JsonValue]
+    session: AsyncSession,
+    name: str,
+    arguments: dict[str, JsonValue],
+    *,
+    fetch_service: PollTrigger | None = None,
 ) -> CallToolResult:
     """Run one tool. Bad arguments are a tool error that the model can fix.
 
@@ -550,6 +748,7 @@ async def call_tool(
         session: The request session.
         name: A tool name from ``TOOL_MODELS``.
         arguments: The tool arguments, without the tool name.
+        fetch_service: The email fetch service, or None when it does not run.
 
     Returns:
         The tool result: the redacted rows of a read, the text of a report, or
@@ -573,6 +772,25 @@ async def call_tool(
             ListFetchRules() | CreateFetchRule() | UpdateFetchRule() | DeleteFetchRule()
         ):
             return await _rule_tool(session, call)
+        case StartEmailPoll() | ReparseFailed():
+            return await _ops_tool(session, call, fetch_service)
+        case (
+            ListManualItems()
+            | CreateManualItem()
+            | RecordManualValue()
+            | DeactivateManualItem()
+            | EditManualValue()
+            | DeleteManualValue()
+        ):
+            return await _manual_tool(session, call, tokens)
+        case DeleteStatement(kind=kind, statement_id=statement_id, dry_run=dry_run):
+            unlinked = await delete_statement(
+                session, kind, statement_id, dry_run=dry_run
+            )
+            if unlinked is None:
+                return _tool_error(f"No {kind} statement has that statement_id.")
+            outcome = {"deleted": not dry_run, "unlinked_transactions": unlinked}
+            return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
         case ListTransactions():
             try:
                 rows = await read_transactions(session, call)
@@ -727,6 +945,168 @@ async def _rule_tool(session: AsyncSession, call: RuleCall) -> CallToolResult:
                 return _tool_error(missing)
     shown = RuleRead.model_validate(rule).model_dump_json()
     return CallToolResult(content=[TextContent(text=shown)])
+
+
+async def _ops_tool(
+    session: AsyncSession,
+    call: StartEmailPoll | ReparseFailed,
+    fetch_service: PollTrigger | None,
+) -> CallToolResult:
+    """Start a poll or reparse the failed items of one source.
+
+    Args:
+        session: The request session.
+        call: The ops tool call.
+        fetch_service: The email fetch service, or None when it does not run.
+
+    Returns:
+        The outcome as JSON text: whether a poll started, or the counts.
+    """
+    # The bulk reparse lives in the web routes. A top-level import would
+    # load the web package with this module.
+    from financial_dashboard.web.emails import reparse_all_failed
+    from financial_dashboard.web.sms import reparse_all_failed_sms
+
+    match call:
+        case StartEmailPoll():
+            started = fetch_service is not None and await fetch_service.trigger_poll()
+            text = json.dumps({"started": started})
+        case ReparseFailed(source="emails"):
+            text = (await reparse_all_failed(session)).model_dump_json()
+        case ReparseFailed(source="sms"):
+            text = (await reparse_all_failed_sms(session)).model_dump_json()
+        case ReparseFailed():
+            processed = await reprocess_failed_statement_emails(session)
+            text = json.dumps({"processed": processed})
+    return CallToolResult(content=[TextContent(text=text)])
+
+
+async def _manual_tool(
+    session: AsyncSession, call: ManualCall, tokens: tuple[str, ...]
+) -> CallToolResult:
+    """Run a manual item tool. The session commits after a write.
+
+    Args:
+        session: The request session.
+        call: The manual item tool call.
+        tokens: The names to hide.
+
+    Returns:
+        The items, the item after the write, the delete result, or a tool error.
+    """
+    item_id = await _write_manual(session, call)
+    if isinstance(item_id, str):
+        return _tool_error(item_id)
+    if isinstance(call, DeleteManualValue):
+        outcome = {"deleted": not call.dry_run}
+        return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
+    items = await manual_items.list_item_views(session, item_id)
+    shown = [
+        item.model_copy(
+            update={
+                "name": _redact_lines(item.name, tokens),
+                "notes": item.notes and _redact_lines(item.notes, tokens),
+            }
+        ).model_dump(mode="json")
+        for item in items
+    ]
+    if isinstance(call, ListManualItems):
+        return CallToolResult(content=[TextContent(text=json.dumps({"items": shown}))])
+    return CallToolResult(content=[TextContent(text=json.dumps(shown[0]))])
+
+
+async def _write_manual(session: AsyncSession, call: ManualCall) -> int | None | str:
+    """Run the write of a manual item tool and commit it.
+
+    Args:
+        session: The request session.
+        call: The manual item tool call.
+
+    Returns:
+        The ID of the item to show, None to show every item, or the error for
+        the model.
+    """
+    missing_item = "No manual item has that item_id. list_manual_items gives them."
+    match call:
+        case ListManualItems():
+            return None
+        case EditManualValue() | DeleteManualValue():
+            item_id = await _write_manual_value(session, call)
+            if isinstance(item_id, str):
+                return item_id
+            if isinstance(call, DeleteManualValue) and call.dry_run:
+                return None
+        case CreateManualItem():
+            item = await manual_items.create_item(
+                session,
+                name=call.item_name,
+                kind=call.kind,
+                category=call.category,
+                value=Decimal(call.value),
+                as_of_date=call.as_of_date,
+                notes=call.notes,
+            )
+            item_id = item.id
+        case RecordManualValue(item_id=item_id):
+            try:
+                await manual_items.update_value(
+                    session,
+                    item_id=item_id,
+                    value=Decimal(call.value),
+                    as_of_date=call.as_of_date,
+                )
+            except ValueError:
+                return missing_item
+        case DeactivateManualItem(item_id=item_id):
+            if not await manual_items.deactivate(session, item_id=item_id):
+                return missing_item
+    await session.commit()
+    return item_id
+
+
+async def _write_manual_value(
+    session: AsyncSession, call: EditManualValue | DeleteManualValue
+) -> int | None | str:
+    """Change or delete one recorded value. The caller commits.
+
+    Args:
+        session: The request session.
+        call: The edit or delete tool call.
+
+    Returns:
+        The ID of the item after an edit, None after a delete, or the error for
+        the model.
+    """
+    if not await manual_items.is_manual_snapshot(session, call.snapshot_id):
+        return "No manual value has that snapshot_id. list_manual_items gives them."
+    if isinstance(call, DeleteManualValue):
+        if not call.dry_run:
+            await manual_items.delete_snapshot(session, snapshot_id=call.snapshot_id)
+        return None
+    try:
+        snapshot = await manual_items.edit_snapshot(
+            session,
+            snapshot_id=call.snapshot_id,
+            value=Decimal(call.value),
+            as_of_date=call.as_of_date,
+        )
+    except ValueError as exc:
+        await session.rollback()
+        return str(exc)
+    return snapshot.manual_item_id
+
+
+def _redact_lines(text: str, tokens: tuple[str, ...]) -> str:
+    """Hide names and numbers in each line of a text that can span lines.
+
+    Args:
+        text: The text.
+        tokens: The names to hide.
+
+    Returns:
+        The text with the same line breaks.
+    """
+    return "\n".join(_redact(line, tokens) for line in text.splitlines())
 
 
 def _redact(text: str, tokens: tuple[str, ...]) -> str:

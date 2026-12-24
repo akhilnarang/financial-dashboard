@@ -13,6 +13,7 @@ from .polling import router as polling_router
 from .receivables import router as receivables_router
 from .reconcile import router as reconcile_router
 from .sms import router as sms_router
+from .settings import router as settings_router
 from .sources import router as sources_router
 from .statements import router as statements_router
 from .system import router as system_router
@@ -39,6 +40,7 @@ def get_router() -> APIRouter:
     router.include_router(receivables_router)
     router.include_router(reconcile_router)
     router.include_router(transactions_router)
+    router.include_router(settings_router)
     router.include_router(sources_router)
     router.include_router(sms_router)
     router.include_router(statements_router)
