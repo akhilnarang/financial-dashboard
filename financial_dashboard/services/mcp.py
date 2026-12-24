@@ -13,7 +13,7 @@ import html
 import json
 import re
 from decimal import Decimal
-from typing import Annotated, Literal, Protocol, TypeAlias
+from typing import Annotated, Literal, Protocol, TypeAlias, cast
 
 from pydantic import (
     BaseModel,
@@ -29,10 +29,12 @@ from pydantic.types import StrictBool, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from financial_dashboard.db import StatementUpload
-from financial_dashboard.db.enums import ManualCategory, ManualKind
+from financial_dashboard.db import EmailSource, FetchRule, StatementUpload
+from financial_dashboard.db.enums import EmailKind, ManualCategory, ManualKind
 
 from financial_dashboard.schemas.receivables import ReceivableRead
+from financial_dashboard.schemas.sources import RuleRead
+from financial_dashboard.services import fetch_config
 from financial_dashboard.services import manual_items
 from financial_dashboard.services.assistant.context import ToolResult
 from financial_dashboard.services.assistant.contracts import (
@@ -79,6 +81,8 @@ SERVER_VERSION = "0.1.0"
 INSTRUCTIONS = """\
 Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
+create_fetch_rule, update_fetch_rule and delete_fetch_rule change the email
+fetch rules. delete_fetch_rule is a dry run unless dry_run is false.
 start_email_poll fetches new mail now, and reparse_failed reads the failed
 emails, SMS or statement emails again.
 The manual item tools change the manual assets and liabilities of the net
@@ -107,6 +111,9 @@ INVALID_PARAMS = -32602
 # An Indian PAN, which a CAS snapshot label can hold.
 PAN = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^>]+>")
+RuleBank = Annotated[
+    StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
 ItemName = Annotated[
     StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
 ]
@@ -135,6 +142,46 @@ class SettleCardPayment(StrictModel):
     name: Literal["settle_card_payment"]
     statement_id: StrictInt = Field(gt=0)
     sms_id: StrictInt = Field(gt=0)
+
+
+class ListFetchRules(StrictModel):
+    """Read the email fetch rules."""
+
+    name: Literal["list_fetch_rules"]
+
+
+class CreateFetchRule(StrictModel):
+    """Create an email fetch rule, as the rules page does."""
+
+    name: Literal["create_fetch_rule"]
+    bank: RuleBank
+    sender: StrictStr | None = Field(default=None, max_length=256)
+    subject: StrictStr | None = Field(default=None, max_length=256)
+    folder: StrictStr | None = Field(default=None, max_length=256)
+    source_id: StrictInt | None = Field(default=None, gt=0)
+    email_kind: EmailKind | None = None
+
+
+class UpdateFetchRule(StrictModel):
+    """Change the fields of an email fetch rule."""
+
+    name: Literal["update_fetch_rule"]
+    rule_id: StrictInt = Field(gt=0)
+    bank: RuleBank | None = None
+    sender: StrictStr | None = Field(default=None, max_length=256)
+    subject: StrictStr | None = Field(default=None, max_length=256)
+    folder: StrictStr | None = Field(default=None, max_length=256)
+    source_id: StrictInt | None = Field(default=None, gt=0)
+    email_kind: EmailKind | None = None
+    enabled: StrictBool | None = None
+
+
+class DeleteFetchRule(StrictModel):
+    """Delete an email fetch rule."""
+
+    name: Literal["delete_fetch_rule"]
+    rule_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
 
 
 class StartEmailPoll(StrictModel):
@@ -232,6 +279,10 @@ REPORT_TOOLS = (
     GetCardDues,
 )
 CARD_TOOLS = (ListCardPayments, SetCardBillStatus, SettleCardPayment)
+RULE_TOOLS = (ListFetchRules, CreateFetchRule, UpdateFetchRule, DeleteFetchRule)
+RuleCall: TypeAlias = (
+    ListFetchRules | CreateFetchRule | UpdateFetchRule | DeleteFetchRule
+)
 OPS_TOOLS = (StartEmailPoll, ReparseFailed)
 MANUAL_TOOLS = (
     ListManualItems,
@@ -263,6 +314,10 @@ McpCall: TypeAlias = Annotated[
     | ListCardPayments
     | SetCardBillStatus
     | SettleCardPayment
+    | ListFetchRules
+    | CreateFetchRule
+    | UpdateFetchRule
+    | DeleteFetchRule
     | StartEmailPoll
     | ReparseFailed
     | ListManualItems
@@ -281,6 +336,7 @@ TOOL_MODELS: dict[str, type[StrictModel]] = {
         *READ_TOOLS,
         *REPORT_TOOLS,
         *CARD_TOOLS,
+        *RULE_TOOLS,
         *OPS_TOOLS,
         *MANUAL_TOOLS,
         *STATEMENT_TOOLS,
@@ -327,6 +383,23 @@ TOOL_DESCRIPTIONS = {
     "settle_card_payment": (
         "Record a provisional payment SMS from list_card_payments as a credit "
         "of the bill, when the bank never sends the settlement message."
+    ),
+    "list_fetch_rules": (
+        "List the email fetch rules: bank, sender, subject, folder, source_id, "
+        "email_kind and enabled. The email poll reads mail that a rule matches."
+    ),
+    "create_fetch_rule": (
+        "Create an email fetch rule. A rule with a source_id takes the provider "
+        "of that source. Leave email_kind out to let the pipeline detect it."
+    ),
+    "update_fetch_rule": (
+        "Change the fields of a fetch rule. Fields that are left out stay. Null "
+        "clears sender, subject, folder, source_id or email_kind. Set enabled "
+        "false to stop the poll from using the rule."
+    ),
+    "delete_fetch_rule": (
+        "Delete a fetch rule. By default it is a dry run that only checks the "
+        "rule_id; set dry_run false to delete."
     ),
     "start_email_poll": (
         "Fetch new bank emails now instead of at the next scheduled poll. "
@@ -400,6 +473,10 @@ TOOL_ANNOTATIONS = {
         read_only_hint=False, destructive_hint=True
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
+    "list_fetch_rules": ToolAnnotations(read_only_hint=True),
+    "create_fetch_rule": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
+    "update_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_fetch_rule": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "start_email_poll": ToolAnnotations(read_only_hint=False),
     "reparse_failed": ToolAnnotations(read_only_hint=False),
     "list_manual_items": ToolAnnotations(read_only_hint=True),
@@ -691,6 +768,10 @@ async def call_tool(
     match call:
         case ListCardPayments() | SetCardBillStatus() | SettleCardPayment():
             return await _card_tool(session, call, tokens)
+        case (
+            ListFetchRules() | CreateFetchRule() | UpdateFetchRule() | DeleteFetchRule()
+        ):
+            return await _rule_tool(session, call)
         case StartEmailPoll() | ReparseFailed():
             return await _ops_tool(session, call, fetch_service)
         case (
@@ -813,6 +894,57 @@ async def _card_tool(
         }
     )
     return CallToolResult(content=[TextContent(text=shown.model_dump_json())])
+
+
+async def _rule_tool(session: AsyncSession, call: RuleCall) -> CallToolResult:
+    """Run a fetch rule tool.
+
+    Args:
+        session: The request session.
+        call: The rule tool call.
+
+    Returns:
+        The rules, the rule after the write, the delete result, or a tool error.
+    """
+    missing = "No fetch rule has that rule_id. list_fetch_rules gives the ids."
+    changes = call.model_dump(
+        exclude_unset=True, exclude={"name", "rule_id", "dry_run"}
+    )
+    # Null clears an optional filter. bank and enabled cannot be empty.
+    if nulls := sorted(
+        k for k in ("bank", "enabled") if k in changes and changes[k] is None
+    ):
+        return _tool_error(f"These fields cannot be null: {', '.join(nulls)}.")
+    source_id = changes.get("source_id")
+    if source_id is not None and await session.get(EmailSource, source_id) is None:
+        return _tool_error("No email source has that source_id.")
+    match call:
+        case ListFetchRules():
+            rows = await session.scalars(select(FetchRule).order_by(FetchRule.id))
+            rules = [
+                RuleRead.model_validate(row).model_dump(mode="json") for row in rows
+            ]
+            return CallToolResult(
+                content=[TextContent(text=json.dumps({"items": rules}))]
+            )
+        case DeleteFetchRule(rule_id=rule_id, dry_run=dry_run):
+            if not await fetch_config.delete_rule(session, rule_id, dry_run=dry_run):
+                return _tool_error(missing)
+            return CallToolResult(
+                content=[TextContent(text=json.dumps({"deleted": not dry_run}))]
+            )
+        case CreateFetchRule():
+            rule = await fetch_config.create_rule(
+                session, cast(fetch_config.RuleChanges, changes)
+            )
+        case UpdateFetchRule(rule_id=rule_id):
+            rule = await fetch_config.update_rule(
+                session, rule_id, cast(fetch_config.RuleChanges, changes)
+            )
+            if rule is None:
+                return _tool_error(missing)
+    shown = RuleRead.model_validate(rule).model_dump_json()
+    return CallToolResult(content=[TextContent(text=shown)])
 
 
 async def _ops_tool(

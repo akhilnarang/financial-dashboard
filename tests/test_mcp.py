@@ -85,12 +85,15 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 21
+    assert len(tools) == 25
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     } == {
         "set_card_bill_status",
         "settle_card_payment",
+        "create_fetch_rule",
+        "update_fetch_rule",
+        "delete_fetch_rule",
         "start_email_poll",
         "reparse_failed",
         "create_manual_item",
@@ -186,6 +189,20 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert marked["isError"] is False
     assert json.loads(marked["content"][0]["text"])["payment_status"] == "paid"
+
+    async def _rule_call(name, **arguments):
+        reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    rule = await _rule_call("create_fetch_rule", bank="hdfc", sender="a@example.com")
+    paused = await _rule_call("update_fetch_rule", rule_id=rule["id"], enabled=False)
+    assert (paused["enabled"], paused["sender"]) == (False, "a@example.com")
+    assert (await _rule_call("delete_fetch_rule", rule_id=rule["id"])) == {
+        "deleted": False
+    }
+    assert [r["id"] for r in (await _rule_call("list_fetch_rules"))["items"]] == [
+        rule["id"]
+    ]
 
     async def _manual_call(name, **arguments):
         reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
