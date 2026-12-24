@@ -85,7 +85,7 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         tool["name"]: tool
         for tool in (await rpc(client, "tools/list"))["result"]["tools"]
     }
-    assert len(tools) == 18
+    assert len(tools) == 31
     assert {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     } == {
@@ -97,11 +97,23 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         "add_card",
         "update_card",
         "delete_card",
+        "create_fetch_rule",
+        "update_fetch_rule",
+        "delete_fetch_rule",
+        "start_email_poll",
+        "reparse_failed",
+        "create_manual_item",
+        "record_manual_value",
+        "deactivate_manual_item",
+        "edit_manual_value",
+        "delete_manual_value",
+        "delete_statement",
     }
     # No account tool takes the statement password through a model.
     assert (
         "statement_password" not in tools["update_account"]["inputSchema"]["properties"]
     )
+    assert tools["delete_statement"]["annotations"]["destructiveHint"] is True
     # The tool name is the MCP tool, never one of its arguments.
     assert "name" not in tools["list_transactions"]["inputSchema"]["properties"]
     assert "search" in tools["list_transactions"]["inputSchema"]["properties"]
@@ -226,6 +238,71 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
     )["result"]
     assert json.loads(kept["content"][0]["text"])["deleted"] is False
     assert await session.get(Account, card.id) is not None
+
+    async def _rule_call(name, **arguments):
+        reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    rule = await _rule_call("create_fetch_rule", bank="hdfc", sender="a@example.com")
+    paused = await _rule_call("update_fetch_rule", rule_id=rule["id"], enabled=False)
+    assert (paused["enabled"], paused["sender"]) == (False, "a@example.com")
+    assert (await _rule_call("delete_fetch_rule", rule_id=rule["id"])) == {
+        "deleted": False
+    }
+    assert [r["id"] for r in (await _rule_call("list_fetch_rules"))["items"]] == [
+        rule["id"]
+    ]
+
+    async def _manual_call(name, **arguments):
+        reply = await rpc(client, "tools/call", {"name": name, "arguments": arguments})
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    loan = await _manual_call(
+        "create_manual_item",
+        item_name="Loan to Pat Holder",
+        kind="asset",
+        value="1500.50",
+        as_of_date="2026-05-01",
+        notes="Pat Holder\nPaid back in May",
+    )
+    assert (loan["name"], loan["notes"], loan["values"][0]["value"]) == (
+        "Loan to [redacted-name]",
+        "[redacted-name]\nPaid back in May",
+        "1500.50",
+    )
+    # A JSON number can lose cents, so a value must be a decimal string.
+    as_number = await rpc(
+        client,
+        "tools/call",
+        {
+            "name": "record_manual_value",
+            "arguments": {
+                "item_id": loan["id"],
+                "value": 1500.5,
+                "as_of_date": "2026-06-01",
+            },
+        },
+    )
+    assert as_number["result"]["isError"] is True
+    snapshot_id = loan["values"][0]["snapshot_id"]
+    assert await _manual_call("delete_manual_value", snapshot_id=snapshot_id) == {
+        "deleted": False
+    }
+    listed = await _manual_call("list_manual_items")
+    assert [len(item["values"]) for item in listed["items"]] == [1]
+    # A delete is a dry run unless the call says otherwise.
+    preview = (
+        await rpc(
+            client,
+            "tools/call",
+            {
+                "name": "delete_statement",
+                "arguments": {"kind": "cc", "statement_id": bill.id},
+            },
+        )
+    )["result"]
+    assert json.loads(preview["content"][0]["text"])["deleted"] is False
+    assert await session.get(StatementUpload, bill.id) is not None
     assert (await rpc(client, "resources/list"))["error"]["code"] == -32601
     # A request id is never null, and a body must be one JSON-RPC object.
     for body in ({"jsonrpc": "2.0", "id": None, "method": "ping"}, [], "{"):
@@ -237,6 +314,19 @@ async def test_mcp_client_reads_rows_and_reports(client, session, monkeypatch):
         assert refused.status_code == 400
     stream = await client.get("/api/mcp")
     assert (stream.status_code, stream.headers["allow"]) == (405, "POST")
+    # The test app runs no fetch service, so no poll starts.
+    poll = (
+        await rpc(client, "tools/call", {"name": "start_email_poll", "arguments": {}})
+    )["result"]
+    assert json.loads(poll["content"][0]["text"]) == {"started": False}
+    reparsed = (
+        await rpc(
+            client,
+            "tools/call",
+            {"name": "reparse_failed", "arguments": {"source": "sms"}},
+        )
+    )["result"]
+    assert json.loads(reparsed["content"][0]["text"])["processed"] == 0
 
 
 @pytest.mark.anyio

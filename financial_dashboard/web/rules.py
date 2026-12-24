@@ -9,6 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.core.deps import get_session
+from financial_dashboard.services.fetch_config import (
+    RuleChanges,
+    create_rule,
+    delete_rule,
+    update_rule,
+)
 from financial_dashboard.core.templating import get_templates
 from financial_dashboard.db import (
     EmailKind,
@@ -137,24 +143,18 @@ async def rule_create(
     Returns:
         A redirect to the rules page.
     """
-    resolved_provider = provider.strip()
-    if source_id:
-        source = await session.get(EmailSource, source_id)
-        if source:
-            resolved_provider = source.provider
-
-    rule = FetchRule(
-        provider=resolved_provider or "gmail",
-        source_id=source_id if source_id else None,
-        bank=bank.strip(),
-        sender=sender.strip() or None,
-        subject=subject.strip() or None,
-        folder=folder.strip() or None,
-        email_kind=None if email_kind == "auto" else email_kind,
+    await create_rule(
+        session,
+        {
+            "provider": provider,
+            "source_id": source_id,
+            "bank": bank,
+            "sender": sender,
+            "subject": subject,
+            "folder": folder,
+            "email_kind": None if email_kind == "auto" else email_kind,
+        },
     )
-    session.add(rule)
-    await session.commit()
-
     return RedirectResponse(url="/rules", status_code=303)
 
 
@@ -231,27 +231,18 @@ async def rule_update(
     Returns:
         A redirect to the rules page.
     """
-    rule = await session.get(FetchRule, rule_id)
-    if not rule:
-        return RedirectResponse(url="/rules", status_code=303)
-
-    resolved_provider = provider.strip()
-    if source_id:
-        source = await session.get(EmailSource, source_id)
-        if source:
-            resolved_provider = source.provider
-
-    rule.provider = resolved_provider or rule.provider
-    rule.source_id = source_id if source_id else None
-    rule.bank = bank.strip()
-    rule.sender = sender.strip() or None
-    rule.subject = subject.strip() or None
-    rule.folder = folder.strip() or None
-    rule.enabled = enabled
+    changes: RuleChanges = {
+        "provider": provider,
+        "source_id": source_id,
+        "bank": bank,
+        "sender": sender,
+        "subject": subject,
+        "folder": folder,
+        "enabled": enabled,
+    }
     if email_kind is not None:
-        rule.email_kind = None if email_kind == "auto" else email_kind
-    await session.commit()
-
+        changes["email_kind"] = None if email_kind == "auto" else email_kind
+    await update_rule(session, rule_id, changes)
     return RedirectResponse(url="/rules", status_code=303)
 
 
@@ -269,11 +260,7 @@ async def rule_delete(
     Returns:
         A redirect to the rules page.
     """
-    rule = await session.get(FetchRule, rule_id)
-    if rule:
-        await session.delete(rule)
-        await session.commit()
-
+    await delete_rule(session, rule_id)
     return RedirectResponse(url="/rules", status_code=303)
 
 

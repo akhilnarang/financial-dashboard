@@ -20,10 +20,9 @@ from financial_dashboard.services.auth import (
     revoke_api_token,
 )
 from financial_dashboard.services.settings import (
+    apply_settings,
     get_grouped_settings,
     parse_form_updates,
-    restart_services,
-    save_settings,
 )
 
 logging.basicConfig(
@@ -88,17 +87,7 @@ async def save_settings_route(
             status_code=422,
         )
 
-    changed_keys = await save_settings(updates)
-
-    telegram_restart_keys = {
-        "telegram.bot_token",
-        "telegram.chat_id",
-        "telegram.enabled",
-        "telegram.base_url",
-    }
-    if changed_keys & telegram_restart_keys:
-        await restart_services()
-
+    await apply_settings(updates)
     return RedirectResponse(url="/settings?saved", status_code=303)
 
 
