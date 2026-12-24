@@ -71,6 +71,7 @@ EDIT_TOOLS = {
     "apply_transaction_changes",
     "void_transaction",
     "merge_transactions",
+    "attach_transaction_image",
 }
 
 

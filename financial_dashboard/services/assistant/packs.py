@@ -12,6 +12,7 @@ from financial_dashboard.services.assistant.contracts import (
     AssistantResponse,
     AddPersonIdentifier,
     ApplyTransactionChanges,
+    AttachTransactionImage,
     CreateCategory,
     CreateReceivable,
     GetCardDues,
@@ -53,6 +54,11 @@ never happened. Merge when the user says a row is the same payment as
 another row: keep the bank row and give the other as duplicate_id.
 Find the bank row with list_transactions first. The application asks
 the user to confirm a void or a merge.
+To attach a screenshot, receipt or other image to a row, call
+{"name":"attach_transaction_image","transaction_id":1}, alone in calls.
+The application attaches the screenshot that the user already sent, or
+asks the user to send the image. You never see or save the image. Find a row that the user describes with
+list_transactions first.
 APPLY uses only an existing category slug.
 Act; do not ask what to do. A reply to a transaction that only gives
 context, such as 'Snickers in train', is the note: set the note to the
@@ -170,10 +176,16 @@ class PackChoice(NamedTuple):
 
 PACKS: dict[PackName, ToolPack] = {
     "edit": ToolPack(
-        tools=(ApplyTransactionChanges, VoidTransaction, MergeTransactions),
+        tools=(
+            ApplyTransactionChanges,
+            VoidTransaction,
+            MergeTransactions,
+            AttachTransactionImage,
+        ),
         summary=(
             "change the note, category or cashflow exclusion of a transaction, "
-            "save a merchant rule, void a failed payment, or merge a duplicate row."
+            "save a merchant rule, void a failed payment, merge a duplicate row, "
+            "or attach an image to a transaction."
         ),
         instructions=EDIT_RULES,
     ),

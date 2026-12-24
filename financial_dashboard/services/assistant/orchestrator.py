@@ -47,6 +47,7 @@ from financial_dashboard.services.assistant.context import (
 from financial_dashboard.services.assistant.contracts import (
     Answer,
     AppendTextValue,
+    AttachTransactionImage,
     ReportCall,
     ApplyTransactionChanges,
     AssistantResponse,
@@ -198,6 +199,14 @@ class OrchestrationResult(NamedTuple):
     confirmed_write: bool = False
     error_detail: str | None = None
     server_figures: bool = False
+    image_target: int | None = None
+
+
+class SentImage(NamedTuple):
+    """The Telegram file of an image that the user already sent."""
+
+    file_id: str
+    declared_size: int | None
 
 
 # The audit outcome of a turn that sent a server report. Model history keeps only
@@ -787,6 +796,17 @@ async def run_turn(
                     )
                 return completed(saved.proposal, None, saved.decision_id)
             return completed(response, mutation)
+        if isinstance(response, ToolCalls) and any(
+            isinstance(call, AttachTransactionImage) for call in response.calls
+        ):
+            request = await _image_request(session, response.calls, transaction_id)
+            if isinstance(request, Error):
+                return completed(request)
+            # A reply to this answer must target the row, so the answer binds it.
+            [target_row] = request.transaction_ids
+            return completed(request)._replace(
+                transaction_ids=(target_row,), image_target=target_row
+            )
         if isinstance(response, ToolCalls) and (
             report_calls := [
                 call for call in response.calls if isinstance(call, ReportCall)
@@ -874,7 +894,10 @@ async def run_turn(
                 for call in response.calls:
                     if isinstance(
                         call,
-                        ApplyTransactionChanges | AssistantWriteCall | ReportCall,
+                        ApplyTransactionChanges
+                        | AssistantWriteCall
+                        | ReportCall
+                        | AttachTransactionImage,
                     ):
                         continue
                     if isinstance(call, ListTransactions):
@@ -1716,6 +1739,80 @@ async def _row_line(session: AsyncSession, transaction_id: int) -> str:
     )
 
 
+async def _image_request(
+    session: AsyncSession, calls: Sequence[object], target_id: int | None
+) -> Answer | Error:
+    """Ask the user to reply with the image of one transaction.
+
+    The request saves nothing. The user replies to the answer with the image,
+    and that reply attaches it.
+
+    Args:
+        session: The turn session.
+        calls: The tool calls of the step. One of them asks for an image.
+        target_id: The trusted transaction target of the turn, or None.
+
+    Returns:
+        The answer that names the row. An error when the step has another
+        call, the row is not the trusted target, or the row does not exist.
+    """
+    call = calls[0]
+    if (
+        len(calls) > 1
+        or not isinstance(call, AttachTransactionImage)
+        or target_id not in (None, call.transaction_id)
+    ):
+        return Error(
+            outcome="error",
+            message="Ask to attach an image to one transaction, in a message of its own.",
+            code="mixed_attachment",
+        )
+    try:
+        line = await _row_line(session, call.transaction_id)
+    except MutationRejected:
+        return Error(
+            outcome="error",
+            message=f"I could not find transaction #{call.transaction_id}.",
+            code="target_not_found",
+        )
+    return Answer(
+        outcome="answer",
+        text=f"Reply to this message with the image for {line}",
+        transaction_ids=[call.transaction_id],
+    )
+
+
+def _names_attach_target(text: str) -> bool:
+    """Whether the text asks to attach to a numbered row, as in "attach it to #12"."""
+    return bool(
+        re.search(r"\battach", text, re.IGNORECASE) and _named_transaction_ids(text)
+    )
+
+
+async def _sent_screenshot(
+    session: AsyncSession, conversation_id: int
+) -> SentImage | None:
+    """Find the screenshot that started the conversation.
+
+    Args:
+        session: The turn session.
+        conversation_id: The conversation of the turn.
+
+    Returns:
+        The file of the screenshot, or None when the conversation has none.
+    """
+    payload = await session.scalar(
+        select(AuditInteraction.inbound_payload_json).where(
+            AuditInteraction.conversation_id == conversation_id,
+            AuditInteraction.trigger == "screenshot",
+        )
+    )
+    if payload is None:
+        return None
+    media = json.loads(payload)
+    return SentImage(media["file_id"], media.get("declared_size"))
+
+
 def _plausible_rows(
     call: ApplyTransactionChanges,
     read_rows: Mapping[int, AssistantTransaction],
@@ -2426,6 +2523,7 @@ async def _process_text_interaction(
     user_text: str,
     replied_to_interaction_id: int | None,
     recipient_chat_id: int,
+    bot: Bot | None = None,
 ) -> None:
     """Finish one claimed text turn from persisted, restart-safe inputs."""
     from financial_dashboard.db import async_session
@@ -2491,6 +2589,7 @@ async def _process_text_interaction(
                 and conversation.pending_confirmation_kind == "screenshot_transaction"
                 and replied_to_interaction_id
                 == conversation.pending_confirmation_source_interaction_id
+                and not _names_attach_target(user_text)
             ):
                 match (
                     stored.action
@@ -2551,6 +2650,29 @@ async def _process_text_interaction(
                         authorized_chat_id=recipient_chat_id,
                         renew_lease=renew_owned_lease,
                     )
+            # The user sent the image first and typed the row, so attach it now.
+            if (
+                bot is not None
+                and result.image_target in _named_transaction_ids(user_text)
+                and (image := await _sent_screenshot(session, conversation.id))
+            ):
+                await session.execute(
+                    update(AuditInteraction)
+                    .where(AuditInteraction.id == interaction_id)
+                    .values(transaction_id=result.image_target)
+                )
+                await session.commit()
+                await _process_attachment_interaction(
+                    bot=bot,
+                    interaction_id=interaction_id,
+                    worker_token=worker_token,
+                    transaction_id=result.image_target,
+                    recipient_chat_id=recipient_chat_id,
+                    file_id=image.file_id,
+                    declared_size=image.declared_size,
+                    caption=None,
+                )
+                return
             await _lock_authorized_chat(session, recipient_chat_id)
             delivery_ids = await _queue_result(
                 session,
@@ -2716,6 +2838,7 @@ async def resume_claimed_interactions(
                         user_text=user_text,
                         replied_to_interaction_id=replied_to_interaction_id,
                         recipient_chat_id=recipient_chat_id,
+                        bot=bot,
                     )
         except Exception as exc:
             # The lease expires and a later cycle retries the turn. One bad
@@ -2907,6 +3030,7 @@ async def handle_telegram_update(
                 mapped.interaction_id if mapped is not None else None
             ),
             recipient_chat_id=message.chat.id,
+            bot=context.bot,
         )
 
 
