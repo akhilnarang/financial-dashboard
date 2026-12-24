@@ -61,6 +61,7 @@ from financial_dashboard.services.categorization.normalize import (
 )
 from financial_dashboard.services.categorization.vocabulary import get_active_slugs
 from financial_dashboard.services.settings import get_redact_name_tokens
+from financial_dashboard.services.statements.delete import delete_statement
 from financial_dashboard.services.statement_payments import (
     set_statement_payment_status,
     settle_provisional_payment,
@@ -77,6 +78,8 @@ Access to one person's bank, card, investment and cashflow records. Most tools
 only read. set_card_bill_status and settle_card_payment change a card bill.
 The manual item tools change the manual assets and liabilities of the net
 worth. delete_manual_value is a dry run unless dry_run is false.
+delete_statement deletes a stored statement; it is a dry run unless dry_run
+is false.
 Amounts are in INR unless a row names another currency. Dates are YYYY-MM-DD.
 A financial year (FY) runs from 1 April to 31 March.
 For totals, use a report tool: get_cashflow_summary, get_investment_flows or
@@ -180,6 +183,15 @@ class DeleteManualValue(StrictModel):
     dry_run: StrictBool = True
 
 
+class DeleteStatement(StrictModel):
+    """Delete one stored statement and its PDF. Its transactions stay."""
+
+    name: Literal["delete_statement"]
+    kind: Literal["cc", "bank"]
+    statement_id: StrictInt = Field(gt=0)
+    dry_run: StrictBool = True
+
+
 READ_TOOLS = (ListTransactions, ListAccounts, ListReceivables)
 REPORT_TOOLS = (
     ShowTransactions,
@@ -206,6 +218,7 @@ ManualCall: TypeAlias = (
     | EditManualValue
     | DeleteManualValue
 )
+STATEMENT_TOOLS = (DeleteStatement,)
 McpCall: TypeAlias = Annotated[
     ListTransactions
     | ListAccounts
@@ -224,13 +237,20 @@ McpCall: TypeAlias = Annotated[
     | RecordManualValue
     | DeactivateManualItem
     | EditManualValue
-    | DeleteManualValue,
+    | DeleteManualValue
+    | DeleteStatement,
     Field(discriminator="name"),
 ]
 CALL_ADAPTER: TypeAdapter[McpCall] = TypeAdapter(McpCall)
 TOOL_MODELS: dict[str, type[StrictModel]] = {
     tool_name(model): model
-    for model in (*READ_TOOLS, *REPORT_TOOLS, *CARD_TOOLS, *MANUAL_TOOLS)
+    for model in (
+        *READ_TOOLS,
+        *REPORT_TOOLS,
+        *CARD_TOOLS,
+        *MANUAL_TOOLS,
+        *STATEMENT_TOOLS,
+    )
 }
 TOOL_DESCRIPTIONS = {
     "list_transactions": (
@@ -298,6 +318,11 @@ TOOL_DESCRIPTIONS = {
         "Delete one recorded value (snapshot_id). By default it is a dry run "
         "that only checks the id; set dry_run false to delete."
     ),
+    "delete_statement": (
+        "Delete one stored cc or bank statement and its PDF, for example a "
+        "duplicate copy. Its transactions stay but lose the link. By default "
+        "it is a dry run that only counts them; set dry_run false to delete."
+    ),
 }
 
 
@@ -333,13 +358,14 @@ TOOL_ANNOTATIONS = {
     ),
     "settle_card_payment": ToolAnnotations(read_only_hint=False),
     "list_manual_items": ToolAnnotations(read_only_hint=True),
-    "create_manual_item": ToolAnnotations(read_only_hint=False),
+    "create_manual_item": ToolAnnotations(read_only_hint=False, idempotent_hint=False),
     "record_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "deactivate_manual_item": ToolAnnotations(
         read_only_hint=False, destructive_hint=True
     ),
     "edit_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
     "delete_manual_value": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+    "delete_statement": ToolAnnotations(read_only_hint=False, destructive_hint=True),
 }
 
 
@@ -617,6 +643,14 @@ async def call_tool(
             | DeleteManualValue()
         ):
             return await _manual_tool(session, call, tokens)
+        case DeleteStatement(kind=kind, statement_id=statement_id, dry_run=dry_run):
+            unlinked = await delete_statement(
+                session, kind, statement_id, dry_run=dry_run
+            )
+            if unlinked is None:
+                return _tool_error(f"No {kind} statement has that statement_id.")
+            outcome = {"deleted": not dry_run, "unlinked_transactions": unlinked}
+            return CallToolResult(content=[TextContent(text=json.dumps(outcome))])
         case ListTransactions():
             try:
                 rows = await read_transactions(session, call)
