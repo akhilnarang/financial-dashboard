@@ -422,7 +422,8 @@ async def _qualifying_payment_credit_sum(
 def _is_covered(paid: Decimal, amount_due: Decimal) -> bool:
     """Say whether ``paid`` settles a bill, less than one rupee short or not.
 
-    Some banks round the bill to rupees, but a refund keeps its paise.
+    Some banks round the bill to rupees, but a refund keeps its paise. A
+    payment can be rounded too.
     """
     return amount_due - paid < 1
 

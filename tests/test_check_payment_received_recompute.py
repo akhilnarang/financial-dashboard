@@ -231,6 +231,8 @@ async def test_refunds_of_a_billed_charge_pay_the_bill(session_maker):
         ([("credit", "2704.00", 16)], "0"),
         # The store has a newer charge that the refund can belong to.
         ([("debit", "900.00", 20), ("credit", "900.00", 20)], "0"),
+        # The charge is older than the close, but the next bill lists it.
+        ([("debit", "900.00", 15), ("credit", "900.00", 20)], "0"),
         # More than the store's billed charge.
         ([("credit", "2704.01", 20)], "0"),
         # The second refund is more than the rest of the charge.

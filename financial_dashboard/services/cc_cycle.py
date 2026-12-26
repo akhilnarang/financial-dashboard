@@ -37,7 +37,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import InvalidOperation
 from typing import NamedTuple
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
@@ -260,9 +260,10 @@ async def refunds_of_billed_charges(
     A refund that arrives after the bill closes pays part of the bill when its
     charge is on the bill. The bank does not say which charge a refund
     belongs to, so a refund counts only when a billed charge of the merchant
-    can hold it and no newer charge can. The refunds that one charge holds do
-    not add up to more than the charge. A refund dated before the bill closed
-    that the bill does not list reversed a charge that never posted.
+    can hold it and no charge that waits for the next bill can. The refunds
+    that one charge holds do not add up to more than the charge. A refund
+    dated before the bill closed that the bill does not list reversed a charge
+    that never posted. Charges on older bills are not looked at.
 
     Args:
         session: The database session to read from.
@@ -282,7 +283,10 @@ async def refunds_of_billed_charges(
             Transaction.account_id == upload.account_id,
             Transaction.currency == "INR",
             Transaction.voided.is_(False),
-            Transaction.transaction_date > closed,
+            # A charge from before the close can post on the next bill.
+            or_(
+                Transaction.direction == "debit", Transaction.transaction_date > closed
+            ),
             transactions_in_cycle(await cc_cycle_window(session, upload)),
             Transaction.id.not_in(listed_transaction_ids(lines)),
         )
@@ -292,16 +296,16 @@ async def refunds_of_billed_charges(
         )
     )
     left = [parse_cc_amount(line["amount"]) for line in billed]
-    newer: list[Transaction] = []
+    unbilled: list[Transaction] = []
     refunds: list[Transaction] = []
     for row in rows:
         if row.direction == "debit":
-            newer.append(row)
+            unbilled.append(row)
             continue
         if not is_refund_alert(row.email_type) or any(
             charge.amount >= row.amount
             and _same_shop(charge.counterparty, row.counterparty)
-            for charge in newer
+            for charge in unbilled
         ):
             continue
         for index, line in enumerate(billed):
