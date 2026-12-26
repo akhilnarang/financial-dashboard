@@ -28,6 +28,7 @@ from bank_sms_parser import ParseError, UnsupportedSmsTypeError, parse_sms
 
 from financial_dashboard.db import (
     Account,
+    PaymentStatus,
     SmsMessage,
     StatementUpload,
     Transaction,
@@ -35,6 +36,7 @@ from financial_dashboard.db import (
 from financial_dashboard.services.cc_cycle import (
     CycleWindow,
     cc_cycle_window,
+    refunds_of_billed_charges,
     transactions_in_cycle,
 )
 from financial_dashboard.services.cc_disambiguation import (
@@ -159,8 +161,10 @@ async def _settled_payments(
     """Real credit transactions that count toward this cycle's paid amount.
 
     Mirrors ``_qualifying_payment_credit_sum``: credit rows the classifier calls
-    a CC bill-payment, in the same due-date-anchored cycle window.
+    a CC bill-payment, in the same due-date-anchored cycle window, and the
+    refunds of charges on the bill.
     """
+    refunds = await refunds_of_billed_charges(session, upload)
     rows = (
         (
             await session.execute(
@@ -179,7 +183,7 @@ async def _settled_payments(
 
     settled: list[SettledPayment] = []
     for row in rows:
-        if not is_cc_payment_received_email(row.email_type):
+        if not is_cc_payment_received_email(row.email_type) and row not in refunds:
             continue
         settled.append(
             SettledPayment(
@@ -557,7 +561,11 @@ async def build_payments_view(
             amount_due = None
         if amount_due is not None:
             paid = Decimal(str(upload.payment_paid_amount or 0))
-            remaining = _fmt_amount(max(amount_due - paid, Decimal("0")))
+            # A paid bill can be some paise short.
+            is_paid = upload.payment_status == PaymentStatus.PAID
+            remaining = _fmt_amount(
+                Decimal(0) if is_paid else max(amount_due - paid, Decimal(0))
+            )
 
     return PaymentsView(settled=settled, pending=pending, remaining=remaining)
 

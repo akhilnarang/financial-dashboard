@@ -37,11 +37,16 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import InvalidOperation
 from typing import NamedTuple
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from financial_dashboard.db import StatementUpload, Transaction
-from financial_dashboard.services.statements.cc import parse_cc_date
+from financial_dashboard.services.cc_disambiguation import is_refund_alert
+from financial_dashboard.services.statements.cc import (
+    parse_cc_amount,
+    parse_cc_date,
+    reconciliation_from_json,
+)
 
 
 class CycleWindow(NamedTuple):
@@ -180,3 +185,134 @@ def transactions_in_cycle(window: CycleWindow) -> ColumnElement[bool]:
         dated = dated & (Transaction.transaction_date < window.end)
         dateless = dateless & (Transaction.created_at < end_dt)
     return dated | dateless
+
+
+async def cycle_statement_lines(
+    session: AsyncSession, upload: StatementUpload
+) -> list[dict]:
+    """Return the statement lines of the cycle of ``upload``.
+
+    Reads every upload that shares the due date, because an email summary
+    carries no reconciliation of its own.
+
+    Args:
+        session: The database session to read from.
+        upload: The credit card statement whose cycle is wanted.
+
+    Returns:
+        The reconciliation entries, matched and missing.
+    """
+    this_due = _due(upload.due_date)
+    siblings = await session.execute(
+        select(
+            StatementUpload.id,
+            StatementUpload.due_date,
+            StatementUpload.reconciliation_data,
+        ).where(
+            StatementUpload.account_id == upload.account_id,
+            StatementUpload.reconciliation_data.is_not(None),
+        )
+    )
+    lines: list[dict] = []
+    for sibling in siblings:
+        if sibling.id == upload.id or (
+            this_due is not None and _due(sibling.due_date) == this_due
+        ):
+            recon = reconciliation_from_json(sibling.reconciliation_data)
+            lines += [*recon["matched"], *recon["missing"]]
+    return lines
+
+
+def listed_transaction_ids(lines: list[dict]) -> set[int]:
+    """Return the ids of the transactions that statement lines stand for.
+
+    Args:
+        lines: The reconciliation entries of a cycle.
+
+    Returns:
+        The transaction ids. A line without a transaction gives none.
+    """
+    return {
+        txn_id
+        for line in lines
+        if (txn_id := line.get("db_txn_id") or line.get("imported_txn_id")) is not None
+    }
+
+
+def _same_shop(name: str | None, other: str | None) -> bool:
+    """Say whether one merchant name starts with the other, without spaces.
+
+    A statement prints ``SAMPLE STOREMUMBAI`` for the ``SAMPLE STORE`` of an
+    alert. A name of one or two characters is a bad parse and matches nothing.
+    """
+    short, long = sorted(
+        ("".join(filter(str.isalnum, text or "")).casefold() for text in (name, other)),
+        key=len,
+    )
+    return len(short) > 2 and long.startswith(short)
+
+
+async def refunds_of_billed_charges(
+    session: AsyncSession, upload: StatementUpload
+) -> list[Transaction]:
+    """Return the refunds that lower the amount due of ``upload``.
+
+    A refund that arrives after the bill closes pays part of the bill when its
+    charge is on the bill. The bank does not say which charge a refund
+    belongs to, so a refund counts only when a billed charge of the merchant
+    can hold it and no charge that waits for the next bill can. The refunds
+    that one charge holds do not add up to more than the charge. A refund
+    dated before the bill closed that the bill does not list reversed a charge
+    that never posted. Charges on older bills are not looked at.
+
+    Args:
+        session: The database session to read from.
+        upload: The credit card statement.
+
+    Returns:
+        The refund rows in date order.
+    """
+    lines = await cycle_statement_lines(session, upload)
+    billed = [line for line in lines if line.get("direction") == "debit"]
+    if not billed:
+        return []
+    closed = max(parse_cc_date(line["date"]) for line in lines)
+    rows = await session.scalars(
+        select(Transaction)
+        .where(
+            Transaction.account_id == upload.account_id,
+            Transaction.currency == "INR",
+            Transaction.voided.is_(False),
+            # A charge from before the close can post on the next bill.
+            or_(
+                Transaction.direction == "debit", Transaction.transaction_date > closed
+            ),
+            transactions_in_cycle(await cc_cycle_window(session, upload)),
+            Transaction.id.not_in(listed_transaction_ids(lines)),
+        )
+        # A charge comes before a refund of the same day.
+        .order_by(
+            Transaction.transaction_date, Transaction.direction.desc(), Transaction.id
+        )
+    )
+    left = [parse_cc_amount(line["amount"]) for line in billed]
+    unbilled: list[Transaction] = []
+    refunds: list[Transaction] = []
+    for row in rows:
+        if row.direction == "debit":
+            unbilled.append(row)
+            continue
+        if not is_refund_alert(row.email_type) or any(
+            charge.amount >= row.amount
+            and _same_shop(charge.counterparty, row.counterparty)
+            for charge in unbilled
+        ):
+            continue
+        for index, line in enumerate(billed):
+            if left[index] >= row.amount and _same_shop(
+                line["narration"], row.counterparty
+            ):
+                left[index] -= row.amount
+                refunds.append(row)
+                break
+    return refunds

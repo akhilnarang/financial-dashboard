@@ -13,6 +13,7 @@ from financial_dashboard.db.models import ReceivableLink
 from financial_dashboard.schemas import transactions as transaction_schemas
 from financial_dashboard.services.receivables import payment_state, sync_statuses
 from financial_dashboard.services.cc_disambiguation import (
+    is_refund_alert,
     should_auto_reconcile_statement,
 )
 
@@ -324,7 +325,7 @@ async def _validate_change(
         except ValueError as exc:
             return str(exc)
     if {"amount", "currency"} & change.model_fields_set:
-        if should_auto_reconcile_statement(txn):
+        if should_auto_reconcile_statement(txn) and not is_refund_alert(txn.email_type):
             return "A card payment row keeps its amount; apply does not recompute the statement paid sum"
         if txn.statement_upload_id or txn.bank_statement_upload_id:
             return "A statement row keeps its amount; a reparse matches the line by it"

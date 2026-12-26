@@ -845,8 +845,8 @@ async def handle_polled_email(
                                     )
                                     if prompt_payload is not None:
                                         pending_disambiguations.append(prompt_payload)
-                                    # Queue statement reconciliation for true CC
-                                    # bill-payment credits only. Scoped to `created`:
+                                    # Queue statement reconciliation for card
+                                    # payments and refunds only. Scoped to `created`:
                                     # an enriched row (second source for an already-
                                     # seen payment) must NOT re-fire — payment_paid_amount
                                     # is cumulative and would double-count.
