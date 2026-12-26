@@ -44,9 +44,8 @@ logger = logging.getLogger(__name__)
 # pipelines (services/emails.py, web/emails.py).
 #
 # Refund/reversal shapes (e.g. `_cc_reversal`, `_cc_refund_alert`) are
-# deliberately NOT included: those are credits but not bill payments,
-# and treating them as such would silently mark open statements as
-# partially paid against a merchant refund.
+# deliberately NOT included: a refund pays a bill only when its charge is on
+# that bill (see cc_cycle.refunds_of_billed_charges).
 #
 # This list exists because bank-email-parser and bank-sms-parser do not
 # yet agree on a single canonical name for the bill-payment shape.
@@ -97,6 +96,20 @@ def is_cc_payment_received_email(email_type: str | None) -> bool:
     return any(email_type.endswith(s) for s in _CC_PAYMENT_RECEIVED_SUFFIXES)
 
 
+def is_refund_alert(email_type: str | None) -> bool:
+    """True if the parsed alert reports a refund or a reversal.
+
+    Args:
+        email_type: The parser type of the alert, or None.
+
+    Returns:
+        True when the type names a refund or a reversal.
+    """
+    return email_type is not None and (
+        "refund" in email_type or "reversal" in email_type
+    )
+
+
 def should_auto_reconcile_statement(txn_row: Transaction) -> bool:
     """True if a freshly-created Transaction should fire
     ``check_payment_received`` against an open statement.
@@ -112,12 +125,15 @@ def should_auto_reconcile_statement(txn_row: Transaction) -> bool:
 
     Returns:
         True when the row is a credit to a linked account and its alert type is
-        a credit card payment.
+        a credit card payment or a refund.
     """
     return (
         txn_row.direction == "credit"
         and txn_row.account_id is not None
-        and is_cc_payment_received_email(txn_row.email_type)
+        and (
+            is_cc_payment_received_email(txn_row.email_type)
+            or is_refund_alert(txn_row.email_type)
+        )
     )
 
 

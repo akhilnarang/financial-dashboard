@@ -36,6 +36,9 @@ from financial_dashboard.db import (
 )
 from financial_dashboard.services.cc_cycle import (
     cc_cycle_window,
+    cycle_statement_lines,
+    listed_transaction_ids,
+    refunds_of_billed_charges,
     transactions_in_cycle,
 )
 from financial_dashboard.services.cc_disambiguation import (
@@ -52,7 +55,6 @@ from financial_dashboard.services.settings import (
 from financial_dashboard.services.statements.cc import (
     parse_cc_amount,
     parse_cc_date,
-    reconciliation_from_json,
 )
 
 logger = logging.getLogger(__name__)
@@ -376,7 +378,7 @@ async def handle_mark_paid_callback(update, context: ContextTypes.DEFAULT_TYPE) 
 async def _qualifying_payment_credit_sum(
     session: AsyncSession, upload: StatementUpload
 ) -> Decimal:
-    """Sum the CC bill-payment credits that belong to ``upload``'s cycle.
+    """Sum the credits that pay the bill of ``upload``'s cycle.
 
     The cycle window is due-date anchored — see ``cc_cycle_window``. A payment
     made after the statement closed but before the dashboard ingested it still
@@ -384,52 +386,15 @@ async def _qualifying_payment_credit_sum(
 
     ``is_cc_payment_received_email`` is a Python suffix check that can't be
     expressed cleanly in SQL, so we fetch the candidate credit rows for the
-    account+cycle in one query and apply the exact predicate in Python. This
-    deliberately EXCLUDES refunds/reversals/cashback (those don't satisfy a
-    bill), matching the canonical classification in cc_disambiguation.
+    account+cycle in one query and apply the exact predicate in Python. A
+    refund counts only when its charge is on the bill (see
+    ``refunds_of_billed_charges``). Other refunds and cashback do not count.
 
     A credit that a statement of this cycle lists is skipped. The bank already
-    netted it into ``total_amount_due``, so it does not pay that amount. The
-    check reads every upload that shares this due date, because an email
-    summary carries no reconciliation of its own.
+    netted it into ``total_amount_due``, so it does not pay that amount.
     """
     window = await cc_cycle_window(session, upload)
-
-    try:
-        this_due = parse_cc_date(upload.due_date) if upload.due_date else None
-    except ValueError, InvalidOperation:
-        this_due = None
-    listed_ids: set[int] = set()
-    siblings = await session.execute(
-        select(
-            StatementUpload.id,
-            StatementUpload.due_date,
-            StatementUpload.reconciliation_data,
-        ).where(
-            StatementUpload.account_id == upload.account_id,
-            StatementUpload.reconciliation_data.is_not(None),
-        )
-    )
-    for sibling in siblings:
-        if sibling.id != upload.id:
-            try:
-                same_cycle = (
-                    this_due is not None
-                    and sibling.due_date is not None
-                    and parse_cc_date(sibling.due_date) == this_due
-                )
-            except ValueError, InvalidOperation:
-                same_cycle = False
-            if not same_cycle:
-                continue
-        recon = reconciliation_from_json(sibling.reconciliation_data)
-        listed_ids.update(
-            txn_id
-            for entry in [*recon["matched"], *recon["missing"]]
-            if (txn_id := entry.get("db_txn_id") or entry.get("imported_txn_id"))
-            is not None
-        )
-
+    listed_ids = listed_transaction_ids(await cycle_statement_lines(session, upload))
     rows = (
         (
             await session.execute(
@@ -449,7 +414,17 @@ async def _qualifying_payment_credit_sum(
     for row in rows:
         if is_cc_payment_received_email(row.email_type):
             total += Decimal(str(row.amount))
+    for refund in await refunds_of_billed_charges(session, upload):
+        total += refund.amount
     return total.quantize(Decimal("0.01"))
+
+
+def _is_covered(paid: Decimal, amount_due: Decimal) -> bool:
+    """Say whether ``paid`` settles a bill, less than one rupee short or not.
+
+    Some banks round the bill to rupees, but a refund keeps its paise.
+    """
+    return amount_due - paid < 1
 
 
 async def mark_statement_paid(session: AsyncSession, upload: StatementUpload) -> bool:
@@ -516,7 +491,7 @@ async def recompute_cc_payment_state(
     then emit its cc-outstanding snapshot. Returns the recomputed paid sum.
 
     This is the self-healing core: ``payment_paid_amount`` is set to the SUM
-    of qualifying bill-payment credits in the cycle (not an accumulator), so
+    of the credits that pay the bill of the cycle (not an accumulator), so
     calling it repeatedly is idempotent and deleting a payment txn unwinds
     cleanly when the caller re-invokes it. The caller owns the session/commit.
 
@@ -547,7 +522,7 @@ async def recompute_cc_payment_state(
     upload.payment_paid_amount = recomputed
 
     amount_due = parse_cc_amount(upload.total_amount_due)
-    if recomputed >= amount_due:
+    if _is_covered(recomputed, amount_due):
         # Stamp paid-at only on the transition into PAID; a later recompute
         # that stays PAID must preserve the original timestamp.
         if upload.payment_status != PaymentStatus.PAID:
@@ -626,15 +601,15 @@ async def check_payment_received(txn_id: int, account_id: int, amount: Decimal) 
     """Check if a credit transaction satisfies a pending statement payment.
 
     Called after a credit transaction is committed. Recomputes the latest
-    active cycle's ``payment_paid_amount`` from the SUM of qualifying
-    bill-payment credits (idempotent — NOT an accumulator), updates payment
-    status, and sends a Telegram notification if enabled.
+    active cycle's ``payment_paid_amount`` from the SUM of the credits that
+    pay the bill (idempotent — NOT an accumulator), updates payment status,
+    and sends a Telegram notification if enabled. A refund that does not pay
+    the bill changes nothing.
 
-    ``txn_id`` identifies the just-created credit (kept for the signature /
-    caller compatibility). ``amount`` is the just-received credit and is used
-    ONLY for the notification text — it is no longer added to the running
-    total, so double-taps / two-channel / force-parse-dup re-fires can't
-    inflate the paid amount.
+    ``amount`` is the just-received credit and is used ONLY for the
+    notification text — it is no longer added to the running total, so
+    double-taps / two-channel / force-parse-dup re-fires can't inflate the
+    paid amount.
 
     Args:
         txn_id: The id of the new credit transaction.
@@ -664,8 +639,16 @@ async def check_payment_received(txn_id: int, account_id: int, amount: Decimal) 
         except ValueError, InvalidOperation:
             return False
 
+        txn = await session.get(Transaction, txn_id)
+        if (
+            txn is not None
+            and not is_cc_payment_received_email(txn.email_type)
+            and txn not in await refunds_of_billed_charges(session, upload)
+        ):
+            return False
+
         new_paid = await recompute_cc_payment_state(session, upload)
-        fully_paid = new_paid >= amount_due
+        fully_paid = _is_covered(new_paid, amount_due)
 
         logger.info(
             "Statement #%s %s: received=%s recomputed_total_paid=%s due=%s",
@@ -718,7 +701,7 @@ async def _send_payment_received_notification(
         bank = html.escape(account_bank_raw.upper())
         credit_str = f"{credit_amount:,.2f}"
 
-        if total_paid >= amount_due:
+        if _is_covered(total_paid, amount_due):
             lines = [
                 f"\u2705 <b>Payment Received</b> \u2014 {bank} {account_label}",
                 f"\u20b9{credit_str} received \u2014 fully paid",

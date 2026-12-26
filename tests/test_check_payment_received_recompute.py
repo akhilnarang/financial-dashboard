@@ -34,6 +34,7 @@ from financial_dashboard.services.reminders import (
     recompute_cc_payment_state,
     resync_tracked_cc_payment_state,
 )
+from financial_dashboard.services.statement_payments import build_payments_view
 from tests.conftest import new_test_engine
 
 pytestmark = pytest.mark.anyio
@@ -130,8 +131,8 @@ async def test_two_real_rows_sum_both_but_no_inflation_on_refire(session_maker):
 
 
 async def test_refund_credit_excluded(session_maker):
-    """A refund/reversal credit in the cycle is NOT summed into the paid
-    amount."""
+    """A refund/reversal credit is NOT summed into the paid amount when the
+    bill lists no charge of its merchant."""
     async with session_maker() as s:
         account = await _cc_account(s)
         await _upload(s, account)
@@ -146,6 +147,120 @@ async def test_refund_credit_excluded(session_maker):
     async with session_maker() as s:
         upload = (await s.execute(select(StatementUpload))).scalar_one()
         assert upload.payment_paid_amount == Decimal("1000.00")
+
+
+async def _hdfc_bill(session) -> StatementUpload:
+    """Add an HDFC bill of 5,000 that closed on 16 May with one store charge.
+
+    The parser cut the name of the other charge to one letter.
+    """
+    account = await _cc_account(session)
+    upload = await _upload(session, account, total_due="5,000.00")
+    upload.reconciliation_data = json.dumps(
+        {
+            "matched": [
+                {
+                    "date": "14/05/2026",
+                    "amount": "2,704.00",
+                    "narration": "SAMPLE VIA SMARTBUYMUMBAI",
+                    "direction": "debit",
+                },
+                {
+                    "date": "16/05/2026",
+                    "amount": "2,296.00",
+                    "narration": "S",
+                    "direction": "debit",
+                },
+            ],
+            "missing": [],
+        }
+    )
+    return upload
+
+
+def _store_row(upload, amount, day, *, direction="credit") -> Transaction:
+    """Build an alert row of the store that the bill lists."""
+    return Transaction(
+        account_id=upload.account_id,
+        bank="Test Bank",
+        email_type="hdfc_cc_reversal_alert"
+        if direction == "credit"
+        else "hdfc_cc_transaction_alert",
+        direction=direction,
+        amount=Decimal(amount),
+        currency="INR",
+        counterparty="SAMPLE VIA SMARTBUY",
+        transaction_date=dt.date(2026, 5, day),
+    )
+
+
+async def test_refunds_of_a_billed_charge_pay_the_bill(session_maker):
+    """Refunds of one billed charge, a day or more after the bill closed, pay
+    the bill with the payment. The bill is in whole rupees, so a rest of some
+    paise leaves nothing to pay. A repeated check adds nothing."""
+    async with session_maker() as s:
+        upload = await _hdfc_bill(s)
+        refunds = [_store_row(upload, "1516.23", 20), _store_row(upload, "983.01", 23)]
+        account = await s.get(Account, upload.account_id)
+        s.add_all(
+            [*refunds, _credit(account, "2500.00", txn_date=dt.date(2026, 5, 27))]
+        )
+        await s.commit()
+
+    first, second = refunds
+    assert await check_payment_received(first.id, upload.account_id, first.amount)
+    assert not await check_payment_received(second.id, upload.account_id, second.amount)
+
+    async with session_maker() as s:
+        upload = await s.get(StatementUpload, upload.id)
+        assert upload.payment_paid_amount == Decimal("4999.24")
+        assert upload.payment_status == PaymentStatus.PAID
+        view = await build_payments_view(s, upload)
+        assert [row.amount for row in view.settled] == [
+            "1,516.23",
+            "983.01",
+            "2,500.00",
+        ]
+        assert view.remaining == "0.00"
+
+
+@pytest.mark.parametrize(
+    ("rows", "paid"),
+    [
+        # Reversed before the bill closed, so the charge never posted.
+        ([("credit", "2704.00", 16)], "0"),
+        # The store has a newer charge that the refund can belong to.
+        ([("debit", "900.00", 20), ("credit", "900.00", 20)], "0"),
+        # More than the store's billed charge.
+        ([("credit", "2704.01", 20)], "0"),
+        # The second refund is more than the rest of the charge.
+        ([("credit", "2000.00", 20), ("credit", "1000.00", 21)], "2000.00"),
+    ],
+)
+async def test_refund_of_another_charge_does_not_pay_the_bill(
+    session_maker, rows, paid
+):
+    """A refund that cannot belong to the billed charge leaves the bill as it
+    is, so an open bill does not look paid."""
+    async with session_maker() as s:
+        upload = await _hdfc_bill(s)
+        added = [
+            _store_row(upload, amount, day, direction=direction)
+            for direction, amount, day in rows
+        ]
+        s.add_all(added)
+        await s.commit()
+
+    for row in added:
+        if row.direction == "credit":
+            await check_payment_received(row.id, upload.account_id, row.amount)
+
+    async with session_maker() as s:
+        upload = await s.get(StatementUpload, upload.id)
+        assert upload.payment_paid_amount == Decimal(paid)
+        assert upload.payment_status == (
+            PaymentStatus.UNPAID if paid == "0" else PaymentStatus.PARTIALLY_PAID
+        )
 
 
 async def test_credit_listed_on_statement_excluded(session_maker):

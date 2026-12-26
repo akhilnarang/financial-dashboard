@@ -67,7 +67,8 @@ def _bare_txn(**kwargs) -> Transaction:
 
 def test_payment_gates_accept_linked_bill_payment_credits_only():
     """Each suffix names a real parser shape. A refund or reversal is a
-    credit but not a bill payment: it must not mark a statement paid."""
+    credit but not a bill payment. It starts the payment check, because the
+    refund of a billed charge lowers the bill."""
     for email_type in (
         "indusind_cc_payment_alert",
         "icici_cc_upi_payment_alert",
@@ -89,6 +90,8 @@ def test_payment_gates_accept_linked_bill_payment_credits_only():
     ):
         assert is_cc_payment_received_email(email_type) is False, email_type
     assert should_auto_reconcile_statement(_bare_txn()) is True
+    for email_type in ("icici_cc_reversal", "hdfc_cc_refund_alert"):
+        assert should_auto_reconcile_statement(_bare_txn(email_type=email_type))
     assert should_auto_reconcile_statement(_bare_txn(direction="debit")) is False
     assert should_auto_reconcile_statement(_bare_txn(account_id=None)) is False
 
