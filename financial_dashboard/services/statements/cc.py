@@ -142,6 +142,9 @@ _JOIN_CONTROLS = ("\u200c", "\u200d")
 # ``*`` in ``SAMPLE*``, stay part of the name.
 _MERCHANT_SEPARATORS = re.compile(r"(?<=[^\s.,/*-])[\s.,/*-]+(?=[^\s.,/*-])")
 
+# The currency and amount that a statement prints after a foreign merchant.
+_PRINTED_FOREIGN_AMOUNT = re.compile(r"\b([A-Z]{3}) (\d[\d,]*\.\d{2})$")
+
 # The similarity two merchant names need when neither contains the other.
 MERCHANT_SIMILARITY = 0.8
 
@@ -159,6 +162,7 @@ _CC_FOREIGN_GATES = (
     "direction",
     "date_window_plus_minus_one_day",
     "registered_card_compatibility",
+    "printed_foreign_amount",
     "whole_word_merchant",
     "certain_pairing",
 )
@@ -998,6 +1002,35 @@ def _pair_exact_ties(
     return paired
 
 
+def _names_foreign_row(narration: str, row: Transaction) -> bool:
+    """Tell if a statement line names one foreign-currency row.
+
+    The row's counterparty must occur in the narration as a whole word. When
+    the narration prints a foreign amount, the row must also have that
+    currency and amount. The counterparty can then be a cut form of the
+    narration. A row with a manual rupee amount has no foreign amount to
+    compare.
+
+    Args:
+        narration: The line's narration.
+        row: The foreign-currency row.
+
+    Returns:
+        True when the line names the row.
+    """
+    named = _counterparty_singles_out(narration, row)
+    printed = _PRINTED_FOREIGN_AMOUNT.search(narration)
+    currency = _normalized_currency(row.currency)
+    if printed is None or currency == "INR":
+        return named
+    cut = _alnum_upper(row.counterparty or "")
+    return (currency, row.amount) == (printed[1], parse_cc_amount(printed[2])) and (
+        named
+        or len(cut) >= _MIN_TRUNCATED_CHARS
+        and _alnum_upper(narration).startswith(cut)
+    )
+
+
 def _foreign_candidates(
     txn: ParsedCcTransaction,
     direction: str,
@@ -1006,8 +1039,8 @@ def _foreign_candidates(
 ) -> frozenset[int]:
     """Return the foreign-currency rows that can be one rupee statement line.
 
-    No amount can pair the two, so the card, direction, date and merchant must.
-    The row's counterparty must occur in the line's narration as a whole word.
+    The rupee amount cannot pair the two, so the card, direction, date and
+    merchant must, with the foreign amount when the line prints it.
 
     Args:
         txn: The statement line.
@@ -1031,7 +1064,7 @@ def _foreign_candidates(
         and row.transaction_date is not None
         and abs(row.transaction_date - txn_date) <= timedelta(days=1)
         and cc_card_compatible(row.card_mask, account_card_masks)
-        and _counterparty_singles_out(txn.narration, row)
+        and _names_foreign_row(txn.narration, row)
     )
 
 

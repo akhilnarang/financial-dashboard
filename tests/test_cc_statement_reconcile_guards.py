@@ -1779,6 +1779,88 @@ async def test_a_foreign_alert_takes_the_statement_rupees(session_factory):
 
 
 @pytest.mark.anyio
+async def test_a_printed_foreign_amount_picks_the_alert(session_factory):
+    """Verifies that a line that prints its foreign amount pairs only with an
+    alert of that currency and amount, and that a reprocess adds no row.
+
+    The amount tells apart two charges at one shop on nearby days. It also lets
+    a cut alert name pair. An equal amount at another merchant does not pair,
+    and nor does another amount or currency at the same merchant.
+    """
+    await _seed_account(session_factory)
+    alerts = [
+        ("SAMPLE MART PLAZA", "31.00", "SGD", "07/04/2026", "bank"),
+        ("SAMPLE MART PLAZA", "45.00", "SGD", "08/04/2026", "bank"),
+        ("SAMPLE GARDEN TEA CAF", "12.00", "SGD", "07/04/2026", "bank"),
+        ("SAMPLEHOST", "950.00", "INR", "07/04/2026", "manual"),
+        ("SAMPLE BAR", "9.00", "SGD", "07/04/2026", "bank"),
+        ("SAMPLE BAR", "14.00", "THB", "07/04/2026", "bank"),
+    ]
+    alert_ids = [
+        await _seed_txn(
+            session_factory,
+            counterparty=name,
+            amount=Decimal(amount),
+            currency=currency,
+            transaction_date=parse_cc_date(date),
+            amount_source=amount_source,
+        )
+        for name, amount, currency, date, amount_source in alerts
+    ]
+    parsed = _parsed(
+        [
+            _stmt_txn(
+                date=date,
+                amount=amount,
+                narration=f"{merchant} {printed}",
+                counterparty=merchant,
+            )
+            for date, amount, merchant, printed in [
+                (
+                    "07/04/2026",
+                    "2,170.00",
+                    "SAMPLE MART PLAZA, Townsville",
+                    "SGD 31.00",
+                ),
+                (
+                    "08/04/2026",
+                    "3,150.00",
+                    "SAMPLE MART PLAZA, Townsville",
+                    "SGD 45.00",
+                ),
+                (
+                    "07/04/2026",
+                    "840.00",
+                    "SAMPLE GARDEN TEA CAFE, Townsville",
+                    "SGD 12.00",
+                ),
+                ("07/04/2026", "1,020.00", "SAMPLEHOST, Townsville", "SGD 14.50"),
+                ("07/04/2026", "630.00", "OTHER SHOP, Townsville", "SGD 9.00"),
+                ("07/04/2026", "980.00", "SAMPLE BAR, Townsville", "SGD 14.00"),
+            ]
+        ]
+    )
+
+    recon = await _reconcile(session_factory, parsed)
+    imported, _rows = await _import(session_factory, parsed, recon)
+    await enrich_matched_transactions(recon)
+    again = await _reconcile(session_factory, parsed)
+    reimported, rows = await _import(session_factory, parsed, again)
+
+    stored = {row.id: (row.counterparty, row.amount, row.currency) for row in rows}
+    assert [stored[alert_id] for alert_id in alert_ids] == [
+        ("SAMPLE MART PLAZA, Townsville", Decimal("2170.00"), "INR"),
+        ("SAMPLE MART PLAZA, Townsville", Decimal("3150.00"), "INR"),
+        ("SAMPLE GARDEN TEA CAFE, Townsville", Decimal("840.00"), "INR"),
+        ("SAMPLEHOST, Townsville", Decimal("1020.00"), "INR"),
+        ("SAMPLE BAR", Decimal("9.00"), "SGD"),
+        ("SAMPLE BAR", Decimal("14.00"), "THB"),
+    ]
+    assert [row.amount for row in imported] == [Decimal("630.00"), Decimal("980.00")]
+    assert reimported == []
+
+
+@pytest.mark.anyio
 async def test_a_parsed_counterparty_names_the_row_and_the_narration_stays_raw(
     session_factory,
 ):
