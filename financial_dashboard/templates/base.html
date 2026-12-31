@@ -96,24 +96,12 @@
             color: inherit;
         }
 
-        /* A popover on a phone. On a wide screen it is always open, in line. */
         .app-nav {
-            position: static;
             display: flex;
             flex: 1;
             flex-wrap: wrap;
             align-items: center;
             gap: 0.25rem 0.75rem;
-            width: auto;
-            margin: 0;
-            padding: 0;
-            border: 0;
-            background: none;
-            box-shadow: none;
-            color: inherit;
-            overflow: visible;
-            opacity: 1;
-            transform: none;
         }
 
         .nav-toggle {
@@ -144,22 +132,20 @@
         }
 
         @media (max-width: 900px) {
+            .app-header {
+                flex-wrap: wrap;
+            }
+
             .nav-toggle {
                 display: inline-flex;
             }
 
-            .app-nav {
-                position: absolute;
-                inset: 3.75rem 1.5rem auto;
-                padding: 0.75rem;
-                border: 1px solid var(--border-light);
-                border-radius: 8px;
-                background: var(--background);
-                box-shadow: var(--shadow-large);
+            .nav-toggle[aria-expanded="false"] + .app-nav {
+                display: none;
             }
 
-            .app-nav:not(:popover-open) {
-                display: none;
+            .app-nav {
+                flex-basis: 100%;
             }
 
             .nav-group {
@@ -727,8 +713,8 @@
             {% endfor %}
         </div>
         {% endmacro %}
-        <button type="button" class="nav-toggle outline small" popovertarget="app-nav">Menu</button>
-        <nav class="app-nav" id="app-nav" popover aria-label="Main">
+        <button type="button" class="nav-toggle outline small" aria-controls="app-nav" aria-expanded="false" onclick="toggleExpanded(this)">Menu</button>
+        <nav class="app-nav" id="app-nav" aria-label="Main">
             {{ nav_links([
                 ("/", "dashboard", "Dashboard"),
                 ("/transactions", "transactions", "Transactions"),
@@ -770,6 +756,10 @@
     </dialog>
 
     <script>
+    function toggleExpanded(button) {
+        button.setAttribute('aria-expanded', button.getAttribute('aria-expanded') === 'false');
+    }
+
     const detailModal = document.getElementById('detail-modal');
     const detailContent = document.getElementById('detail-modal-content');
 

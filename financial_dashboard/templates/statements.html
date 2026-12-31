@@ -242,7 +242,7 @@
                         {% if u.due_date %}{% set _ = pay_tip_parts.append("Due " ~ u.due_date) %}{% endif %}
                         {% if u.total_amount_due %}{% set _ = pay_tip_parts.append("Amount due \u20b9" ~ u.total_amount_due) %}{% endif %}
                         {% if u.payment_paid_at %}{% set _ = pay_tip_parts.append("Paid on " ~ u.payment_paid_at.strftime("%d %b %Y")) %}{% endif %}
-                        {% if u.payment_paid_amount and u.payment_paid_amount > 0 %}{% set _ = pay_tip_parts.append("Paid \u20b9" ~ ("%.2f"|format(u.payment_paid_amount|float))) %}{% endif %}
+                        {% if u.payment_paid_amount and u.payment_paid_amount > 0 %}{% set _ = pay_tip_parts.append("Paid " ~ u.payment_paid_amount|inr_exact) %}{% endif %}
                         {% set pay_tip = pay_tip_parts|join(" \u00b7 ") %}
                         {% if u.payment_status == "paid" %}
                         <span class="badge success" title="{{ pay_tip }}">paid</span>

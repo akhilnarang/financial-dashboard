@@ -162,8 +162,11 @@
     <span class="result-count">{{ "{:,}".format(total_count) }} result{{ "s" if total_count != 1 }}</span>
 </div>
 
-{% set active_filters = filters.values()|select|list|length %}
-<button type="button" class="outline filter-toggle" aria-controls="transactions-filter-form" aria-expanded="false" onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') === 'false')">Filters{% if active_filters %} ({{ active_filters }} on){% endif %}</button>
+{% set active_filters = [
+    filters.bank, filters.account_id, filters.card_id, filters.direction, filters.currency, filters.category,
+    filters.counterparty_search, filters.tag, filters.uncategorized, filters.provisional, filters.date_from, filters.date_to,
+]|select|list|length %}
+<button type="button" class="outline filter-toggle" aria-controls="transactions-filter-form" aria-expanded="false" onclick="toggleExpanded(this)">Filters{% if active_filters %} ({{ active_filters }} on){% endif %}</button>
 <form method="get" class="filter-bar transactions-filter" id="transactions-filter-form">
     <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="order" value="{{ order }}">

@@ -2,7 +2,7 @@
 {% block title %}New API token - Ledger{% endblock %}
 {% block content %}
 <article class="card" style="max-width: 40rem;">
-    <h1 style="margin-top: 0;">New API token: {{ name }}</h1>
+    <div class="section-header"><h1>New API token: {{ name }}</h1></div>
     <p>Copy the token now. This page shows it once. The dashboard keeps only a hash.</p>
     <div style="display: flex; gap: 0.5rem;">
         <input type="text" id="new-token" value="{{ token }}" readonly style="flex: 1; font-family: var(--font-mono, monospace);">
