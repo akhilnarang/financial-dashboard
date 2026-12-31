@@ -2,11 +2,11 @@
 {% block title %}Owed - Ledger{% endblock %}
 {% block content %}
 {% for title, empty, rows in sections %}
-<div class="section-header"><h2>{{ title }}</h2></div>
+<div class="section-header"><h{{ 1 if loop.first else 2 }}>{{ title }}</h{{ 1 if loop.first else 2 }}></div>
 
 <div class="table" style="overflow-x:auto; margin-bottom:2rem;">
 <table>
-    <thead><tr><th>Person</th><th>Outstanding</th><th>Amount</th><th>Paid</th><th>Note</th><th>For</th><th>Paid by</th></tr></thead>
+    <thead><tr><th>Person</th><th class="col-amount">Outstanding</th><th class="col-amount">Amount</th><th class="col-amount">Paid</th><th>Note</th><th>For</th><th>Paid by</th></tr></thead>
     <tbody>
     {% for row in rows %}
     <tr>

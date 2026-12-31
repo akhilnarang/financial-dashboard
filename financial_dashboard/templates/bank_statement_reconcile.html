@@ -21,9 +21,9 @@
     <td class="text-sm">{{ entry.date }}</td>
     <td>
         {% if entry.direction == "debit" %}
-        <span class="badge danger">debit</span>
+        <span class="badge">debit</span>
         {% else %}
-        <span class="badge success">credit</span>
+        <span class="badge">credit</span>
         {% endif %}
     </td>
     <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
@@ -39,9 +39,9 @@
     <td class="text-sm">{{ entry.date }}</td>
     <td>
         {% if entry.direction == "debit" %}
-        <span class="badge danger">debit</span>
+        <span class="badge">debit</span>
         {% else %}
-        <span class="badge success">credit</span>
+        <span class="badge">credit</span>
         {% endif %}
     </td>
     <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
@@ -63,7 +63,7 @@
         margin-bottom: 2rem;
         gap: 0.5rem;
     }
-    .stmt-header h2 { margin: 0; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
+    .stmt-header h1 { margin: 0; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
     .stmt-header-actions {
         display: flex;
         gap: 0.75rem;
@@ -99,13 +99,13 @@
         flex-wrap: wrap;
         gap: 1.25rem;
         font-size: 0.82rem;
-        opacity: 0.5;
+        color: var(--text-muted);
     }
-    .stmt-info .meta-secondary b { opacity: 1; font-weight: 600; }
+    .stmt-info .meta-secondary b { color: var(--foreground); font-weight: 600; }
     .stmt-info .stmt-filename {
         font-family: var(--font-mono);
-        font-size: 0.68rem;
-        opacity: 0.2;
+        font-size: 0.72rem;
+        color: var(--text-muted);
         margin-top: 0.6rem;
         word-break: break-all;
         max-width: 350px;
@@ -122,11 +122,11 @@
     }
     .stmt-count { text-align: right; }
     .stmt-count dt {
-        font-size: 0.62rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        opacity: 0.4;
+        color: var(--text-muted);
         margin-bottom: 0.2rem;
     }
     .stmt-count dd {
@@ -149,10 +149,12 @@
     .bal-verify.is-balanced { background: rgba(34,197,94,0.06); border: 1px solid rgba(34,197,94,0.15); }
     .bal-verify.is-unbalanced { background: rgba(220,38,38,0.06); border: 1px solid rgba(220,38,38,0.15); }
     .bal-verify dl { margin: 0; }
-    .bal-verify dt { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.4; margin-bottom: 0.15rem; }
+    .bal-verify dt { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 0.15rem; }
     .bal-verify dd { margin: 0; font-weight: 600; font-family: var(--font-mono); }
     @media (max-width: 768px) {
         .stmt-summary { flex-direction: column; align-items: flex-start; padding: 1.25rem; gap: 1.25rem; }
+        .stmt-info { flex: none; }
+        .stmt-count { text-align: left; }
     }
 </style>
 
@@ -167,7 +169,7 @@
 {# ── Header ─────────────────────────────────────────────────────────── #}
 
 <div class="stmt-header">
-    <h2>Bank Statement #{{ upload.id }}</h2>
+    <h1>Bank Statement #{{ upload.id }}</h1>
     <div class="stmt-header-actions">
         {% if upload.email_id %}<a href="#" onclick="openDetailModal('/emails/{{ upload.email_id }}/detail'); return false;">View Email</a>{% endif %}
         <a href="/statements">&larr; Back to Statements</a>
@@ -216,7 +218,7 @@
     <div class="stmt-info">
         <div class="meta-line">
             <span class="badge">{{ upload.bank }}</span>
-            <span class="badge badge-pending">Bank Statement</span>
+            <span class="badge">Bank Statement</span>
         </div>
         {% if upload.account_holder_name %}<div class="stmt-name">{{ upload.account_holder_name }}</div>{% endif %}
         <div class="meta-secondary">
@@ -289,7 +291,7 @@
         <div class="table">
             <table>
                 <thead>
-                    <tr><th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th><th>Category</th><th>Note</th><th>Channel</th><th>Txn ID</th></tr>
+                    <tr><th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Narration</th><th>Category</th><th>Note</th><th>Channel</th><th>Txn ID</th></tr>
                 </thead>
                 <tbody>
                     {% for entry in imported %}
@@ -313,7 +315,7 @@
         <div class="table">
             <table>
                 <thead>
-                    <tr><th>Date</th><th>Direction</th><th>Amount</th><th>Statement Narration</th><th>DB Counterparty</th><th>Category</th><th>Note</th><th>Channel</th></tr>
+                    <tr><th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Statement Narration</th><th>DB Counterparty</th><th>Category</th><th>Note</th><th>Channel</th></tr>
                 </thead>
                 <tbody>
                     {% for entry in recon.matched %}
@@ -337,7 +339,7 @@
         <div class="table">
             <table>
                 <thead>
-                    <tr><th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th></tr>
+                    <tr><th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Narration</th></tr>
                 </thead>
                 <tbody>
                     {% for entry in unimported %}
@@ -345,9 +347,9 @@
                         <td class="text-sm">{{ entry.date }}</td>
                         <td>
                             {% if entry.direction == "debit" %}
-                            <span class="badge danger">debit</span>
+                            <span class="badge">debit</span>
                             {% else %}
-                            <span class="badge success">credit</span>
+                            <span class="badge">credit</span>
                             {% endif %}
                         </td>
                         <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>

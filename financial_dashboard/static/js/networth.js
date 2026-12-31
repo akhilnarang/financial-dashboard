@@ -70,12 +70,12 @@ const trend = async () => {
             { v: min, y: height - padY },
         ];
         const yTicksSvg = yLabels.map((t) =>
-            `<text x="${padX - 4}" y="${(t.y + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="currentColor" opacity="0.55">${fmtINR(t.v)}</text>` +
+            `<text x="${padX - 4}" y="${(t.y + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtINR(t.v)}</text>` +
             `<line x1="${padX}" x2="${width - 8}" y1="${t.y.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="2 3" />`
         ).join("");
         const xLabelsSvg =
-            `<text x="${padX.toFixed(1)}" y="${height - 4}" text-anchor="start" font-size="9" fill="currentColor" opacity="0.55">${fmtMonth(points[0].month)}</text>` +
-            `<text x="${(width - 8).toFixed(1)}" y="${height - 4}" text-anchor="end" font-size="9" fill="currentColor" opacity="0.55">${fmtMonth(points[points.length - 1].month)}</text>`;
+            `<text x="${padX.toFixed(1)}" y="${height - 4}" text-anchor="start" font-size="9" fill="var(--text-muted)">${fmtMonth(points[0].month)}</text>` +
+            `<text x="${(width - 8).toFixed(1)}" y="${height - 4}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtMonth(points[points.length - 1].month)}</text>`;
 
         const dotsSvg = coords.map(([x, y]) =>
             `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.5" fill="currentColor" opacity="0.4" />`
@@ -107,7 +107,7 @@ const trend = async () => {
     const deltaStr = (delta >= 0 ? "+" : "−") + fmtINR(Math.abs(delta));
     caption.innerHTML =
         `<span>${fmtMonth(points[0].month)}: <strong>${fmtINR(first)}</strong> &rarr; ${fmtMonth(points[points.length - 1].month)}: <strong>${fmtINR(lastV)}</strong></span>` +
-        `<span>net change: <strong>${deltaStr}</strong> &middot; ${points.length} months &middot; <span class="text-sm text-muted">hover to inspect</span></span>`;
+        `<span>net change: <strong>${deltaStr}</strong> &middot; ${points.length} months &middot; hover to inspect</span>`;
 
     const showHover = (clientX, clientY) => {
         if (!coords.length) return;   // draw() bailed before laying out points

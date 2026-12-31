@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bank_sms_parser import ParseError, UnsupportedSmsTypeError, parse_sms
 
+from financial_dashboard.core.templating import format_inr_exact
 from financial_dashboard.db import (
     Account,
     PaymentStatus,
@@ -150,7 +151,7 @@ class SettleResult(NamedTuple):
 
 
 def _fmt_amount(value: Decimal | float | str) -> str:
-    return f"{Decimal(str(value)):,.2f}"
+    return format_inr_exact(Decimal(str(value))).replace("₹", "")
 
 
 async def _settled_payments(

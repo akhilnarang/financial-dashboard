@@ -37,18 +37,19 @@ def format_inr_compact(value: Decimal | float | None) -> str:
         The text, such as ``₹1.5L`` or ``₹12.3Cr``.
     """
     amount = value or 0
+    sign = "-" if amount < 0 else ""
     abs_amount = abs(float(amount))
     if abs_amount >= 1_00_00_000:
-        scaled, suffix = float(amount) / 1_00_00_000, "Cr"
+        scaled, suffix = abs_amount / 1_00_00_000, "Cr"
     elif abs_amount >= 1_00_000:
-        scaled, suffix = float(amount) / 1_00_000, "L"
+        scaled, suffix = abs_amount / 1_00_000, "L"
     elif abs_amount >= 1_000:
-        scaled, suffix = float(amount) / 1_000, "K"
+        scaled, suffix = abs_amount / 1_000, "K"
     else:
-        return f"₹{float(amount):,.2f}"
-    decimals = 1 if abs(scaled) >= 10 else 2
+        return f"{sign}₹{abs_amount:,.2f}"
+    decimals = 1 if scaled >= 10 else 2
     formatted = f"{scaled:.{decimals}f}".rstrip("0").rstrip(".")
-    return f"₹{formatted}{suffix}"
+    return f"{sign}₹{formatted}{suffix}"
 
 
 def format_inr_exact(value: Decimal | int | None) -> str:

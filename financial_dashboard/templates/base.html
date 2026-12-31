@@ -7,8 +7,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,300..700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://unpkg.com/@knadh/oat/oat.min.css">
-    <script defer src="https://unpkg.com/@knadh/oat/oat.min.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/@knadh/oat@1.1.1/oat.min.css" integrity="sha384-W8Z3f/RFchsEaPcbktneR+q+yniOOmbyw/5T4SLu439RBvA92XMmMoZWdjkpDQhH" crossorigin="anonymous">
+    <script defer src="https://unpkg.com/@knadh/oat@1.1.1/oat.min.js" integrity="sha384-Xe2fp68Dfz7CV2BEyg9pWIldP55UAwLN7EiQWsdkReDav+4tVxnyOnmaDGQgUDze" crossorigin="anonymous"></script>
     <script defer src="/static/js/filter-form.js"></script>
     <style>
         /* ---------------------------------------------------------------
@@ -16,10 +16,19 @@
         --------------------------------------------------------------- */
         :root {
             --app-max-width: 1600px;
-            --clr-debit: #dc2626;
-            --clr-credit: #16a34a;
+            --text-muted: #5c5a57;
+            --muted-foreground: var(--text-muted);
+            --clr-debit: #c21f1f;
+            --clr-credit: #15713a;
+            --scroll-shadow: rgb(0 0 0 / 0.12);
+            --badge-bg: #ececea;
+            --badge-fg: #44403c;
+            --badge-good-bg: #dcfce7;
+            --badge-good-fg: #14532d;
+            --badge-bad-bg: #fee2e2;
+            --badge-bad-fg: #991b1b;
             --clr-pending-bg: #fef3c7;
-            --clr-pending-fg: #92400e;
+            --clr-pending-fg: #7c2d12;
             --surface-muted: #f5f5f4;
             --surface-inset: #ececea;
             --border-light: #e7e5e4;
@@ -27,14 +36,23 @@
             --nav-pill-active-bg: #1c1917;
             --nav-pill-active-fg: #fafaf9;
             --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+            --font-sans: var(--font-body);
             --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', monospace;
         }
 
         @media (prefers-color-scheme: dark) {
             :root {
+                --text-muted: #a8a5a0;
                 --clr-debit: #f87171;
                 --clr-credit: #4ade80;
-                --clr-pending-bg: #422006;
+                --scroll-shadow: rgb(255 255 255 / 0.14);
+                --badge-bg: #2b2724;
+                --badge-fg: #d6d3cd;
+                --badge-good-bg: #143321;
+                --badge-good-fg: #86efac;
+                --badge-bad-bg: #421616;
+                --badge-bad-fg: #fca5a5;
+                --clr-pending-bg: #3d2409;
                 --clr-pending-fg: #fde68a;
                 --surface-muted: #1c1917;
                 --surface-inset: #262220;
@@ -60,39 +78,91 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 1rem 0;
+            padding: 0.75rem 0;
             border-bottom: 1px solid var(--border-light);
-            margin-bottom: 2rem;
-            flex-wrap: wrap;
-            gap: 0.75rem;
+            margin-bottom: 1.5rem;
+            gap: 1rem;
+        }
+
+        main {
+            padding-block-start: 0;
         }
 
         .app-title {
-            margin: 0;
             font-size: 1.15rem;
             font-weight: 700;
             letter-spacing: -0.02em;
-        }
-
-        .app-title a {
             text-decoration: none;
             color: inherit;
         }
 
         .app-nav {
             display: flex;
-            gap: 0.2rem;
+            flex: 1;
             flex-wrap: wrap;
+            align-items: center;
+            gap: 0.25rem 0.75rem;
+        }
+
+        .nav-toggle {
+            display: none;
+        }
+
+        .nav-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.1rem;
+        }
+
+        .nav-group + .nav-group a:not([aria-current]) {
+            color: var(--text-muted);
+        }
+
+        .app-nav form {
+            margin: 0 0 0 auto;
         }
 
         .app-nav a {
-            padding: 0.35rem 0.75rem;
-            border-radius: 999px;
+            padding: 0.3rem 0.55rem;
+            border-radius: 6px;
             text-decoration: none;
             font-size: 0.85rem;
             font-weight: 500;
             color: inherit;
-            transition: background 0.15s ease;
+        }
+
+        @media (max-width: 900px) {
+            .app-header {
+                flex-wrap: wrap;
+            }
+
+            .nav-toggle {
+                display: inline-flex;
+            }
+
+            .nav-toggle[aria-expanded="false"] + .app-nav {
+                display: none;
+            }
+
+            .app-nav {
+                flex-basis: 100%;
+            }
+
+            .nav-group {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                width: 100%;
+            }
+
+            .nav-group + .nav-group {
+                padding-top: 0.5rem;
+                border-top: 1px solid var(--border-light);
+            }
+
+            .app-nav a {
+                padding: 0.6rem 0.75rem;
+                font-size: 0.95rem;
+            }
         }
 
         .app-nav a:hover {
@@ -129,7 +199,7 @@
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.08em;
-            opacity: 0.55;
+            color: var(--text-muted);
             margin-bottom: 0.3rem;
         }
 
@@ -189,7 +259,36 @@
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.06em;
-            opacity: 0.55;
+            color: var(--text-muted);
+        }
+
+        .table td.amt,
+        .table th.col-amount {
+            text-align: right;
+        }
+
+        /* The edge shadow shows that more columns are out of view. */
+        .table {
+            min-width: 0;
+            background:
+                linear-gradient(to right, var(--table-surface, var(--background)) 30%, transparent) left / 2.5rem 100% no-repeat local,
+                linear-gradient(to left, var(--table-surface, var(--background)) 30%, transparent) right / 2.5rem 100% no-repeat local,
+                linear-gradient(to right, var(--scroll-shadow), transparent) left / 0.9rem 100% no-repeat scroll,
+                linear-gradient(to left, var(--scroll-shadow), transparent) right / 0.9rem 100% no-repeat scroll;
+        }
+
+        .card {
+            --table-surface: var(--card);
+        }
+
+        @media (max-width: 700px) {
+            .table .col-direction {
+                display: none;
+            }
+
+            .table :is(th, td) {
+                padding-inline: 0.5rem;
+            }
         }
 
         .table tbody tr:hover {
@@ -216,7 +315,7 @@
             gap: 0.5rem;
         }
 
-        .section-header h2 {
+        .section-header :is(h1, h2) {
             margin: 0;
             font-size: 1.3rem;
             font-weight: 700;
@@ -255,25 +354,106 @@
             margin-block-end: 0;
         }
 
-        /* ---------------------------------------------------------------
-           Status Badges
-        --------------------------------------------------------------- */
-        .badge-pending {
-            background: var(--clr-pending-bg);
-            color: var(--clr-pending-fg);
+        @media (max-width: 700px) {
+            .filter-bar {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+            }
+
+            .filter-bar label[data-field] {
+                min-width: 0;
+            }
+
+            .filter-bar label[data-field] > :is(select, input:not([type="checkbox"])) {
+                width: 100%;
+            }
+
+            .filter-bar > :not(label, a) {
+                grid-column: 1 / -1;
+            }
         }
 
-        .badge.success-outline {
-            background: transparent;
-            color: var(--clr-credit);
-            border: 1px solid var(--clr-credit);
+        /* A square button that clears the filters. */
+        .filter-clear {
+            align-self: end;
+            justify-self: start;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 2.5rem;
+            height: 2.5rem;
+            border: 1px solid var(--border-light);
+            border-radius: 6px;
+            color: var(--clr-debit);
+            text-decoration: none;
+            font-size: 1.1rem;
+            line-height: 1;
+        }
+
+        .filter-clear:hover {
+            background: var(--badge-bad-bg);
+        }
+
+        /* ---------------------------------------------------------------
+           Pagination
+        --------------------------------------------------------------- */
+        .pagination {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            margin-top: 1rem;
+            font-size: 0.85rem;
+        }
+
+        .pagination-links {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.25rem;
+        }
+
+        .pagination-links :is(a, strong) {
+            padding: 0.15rem 0.45rem;
+            border-radius: 4px;
+        }
+
+        .pagination-links strong {
+            background: var(--nav-pill-active-bg);
+            color: var(--nav-pill-active-fg);
+        }
+
+        /* ---------------------------------------------------------------
+           Status Badges: plain for a fact, coloured for a state
+        --------------------------------------------------------------- */
+        .badge {
+            padding: 0.05rem 0.45rem;
+            border-radius: 4px;
+            background: var(--badge-bg);
+            color: var(--badge-fg);
+        }
+
+        .badge.success {
+            background: var(--badge-good-bg);
+            color: var(--badge-good-fg);
+        }
+
+        .badge.danger {
+            background: var(--badge-bad-bg);
+            color: var(--badge-bad-fg);
+        }
+
+        .badge.badge-pending {
+            background: var(--clr-pending-bg);
+            color: var(--clr-pending-fg);
         }
 
         /* ---------------------------------------------------------------
            Utilities
         --------------------------------------------------------------- */
         .text-muted {
-            opacity: 0.55;
+            color: var(--text-muted);
         }
 
         .text-sm {
@@ -291,7 +471,7 @@
 
         .cell-counterparty small {
             display: block;
-            opacity: 0.5;
+            color: var(--text-muted);
             font-size: 0.78rem;
             line-height: 1.3;
         }
@@ -300,7 +480,7 @@
             font-family: var(--font-mono);
             font-size: 0.82rem;
             font-weight: 600;
-            opacity: 0.55;
+            color: var(--text-muted);
         }
 
         /* Strip button chrome so <button>s in action columns blend with
@@ -368,10 +548,10 @@
         }
         .btn-action.btn-ghost {
             border-color: transparent;
-            opacity: 0.75;
+            color: var(--text-muted);
         }
         .btn-action.btn-ghost:hover:not(:disabled) {
-            opacity: 1;
+            color: inherit;
             background: var(--surface-muted);
         }
         a.btn-action { text-decoration: none; }
@@ -423,7 +603,7 @@
         .cc-section table .cc-partial {
             display: block;
             font-size: 0.72rem;
-            opacity: 0.55;
+            color: var(--text-muted);
             font-weight: 400;
         }
 
@@ -441,14 +621,12 @@
             border: none;
             padding: 0;
             font: inherit;
-            color: inherit;
+            color: var(--text-muted);
             font-size: 0.82rem;
-            opacity: 0.55;
             cursor: pointer;
         }
 
         .cc-section table .cc-paid-toggle button:hover {
-            opacity: 0.85;
             text-decoration: underline;
         }
 
@@ -463,7 +641,7 @@
         }
 
         .cc-section tbody.cc-paid {
-            opacity: 0.6;
+            color: var(--text-muted);
         }
 
         .cc-section tbody.cc-paid[hidden] {
@@ -478,22 +656,22 @@
         .audit-row-link::after { content: ""; position: absolute; inset: 0; z-index: 1; }
         .audit-row-nested-link { position: relative; z-index: 2; }
         .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.75rem 1.25rem; margin: 0; }
-        .detail-grid dt, .audit-action-grid dt { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.55; margin: 0; }
+        .detail-grid dt, .audit-action-grid dt { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 0; }
         .detail-grid dd { margin: 0.15rem 0 0 0; font-size: 0.92rem; }
-        .detail-grid dd:empty::after { content: "\2014"; opacity: 0.35; }
+        .detail-grid dd:empty::after { content: "\2014"; color: var(--text-muted); }
         .auth-card { max-width: 24rem; margin: 4rem auto; padding: 2rem; border: 1px solid var(--border-light); border-radius: 12px; }
-        .auth-card h2 { font-size: 1.4rem; margin: 0 0 0.35rem; }
-        .auth-card .auth-lead { margin: 0 0 1.5rem; opacity: 0.65; font-size: 0.9rem; }
+        .auth-card h1 { font-size: 1.4rem; margin: 0 0 0.35rem; }
+        .auth-card .auth-lead { margin: 0 0 1.5rem; color: var(--text-muted); font-size: 0.9rem; }
         .auth-card form { display: grid; gap: 1.1rem; margin: 0; }
         .auth-card label { display: grid; gap: 0.4rem; margin: 0; font-weight: 600; font-size: 0.88rem; }
         .auth-card label input { margin: 0; font-weight: 400; }
-        .auth-card .auth-hint { font-weight: 400; font-size: 0.78rem; opacity: 0.6; line-height: 1.4; }
+        .auth-card .auth-hint { font-weight: 400; font-size: 0.78rem; color: var(--text-muted); line-height: 1.4; }
         .auth-card button[type=submit] { width: 100%; margin: 0.25rem 0 0; }
         .auth-card [data-status] { margin: 0; font-size: 0.85rem; color: var(--clr-debit); }
         .auth-card [data-status]:empty { display: none; }
-        .auth-card .auth-foot { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--border-light); font-size: 0.8rem; opacity: 0.6; }
+        .auth-card .auth-foot { margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--border-light); font-size: 0.8rem; color: var(--text-muted); }
         .audit-card { background: var(--surface-muted); border: 1px solid var(--border-light); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
-        .audit-section-title { font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.65; margin: 1.5rem 0 0.6rem 0; }
+        .audit-section-title { font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin: 1.5rem 0 0.6rem 0; }
         .audit-prose { white-space: pre-wrap; word-break: break-word; background: var(--surface-muted); border: 1px solid var(--border-light); padding: 0.85rem 1rem; border-radius: 8px; font-size: 0.9rem; line-height: 1.5; }
         .audit-json, .audit-error { white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 0.78rem; margin: 0; overflow-x: auto; }
         .audit-json { background: var(--surface-inset); border: 1px solid var(--border-light); padding: 0.75rem 0.9rem; border-radius: 6px; }
@@ -504,57 +682,58 @@
         .audit-action-grid dt { margin-bottom: 0.25rem; }
         .jv { border: 1px solid var(--border-light); border-radius: 6px; overflow: hidden; background: var(--surface-inset); }
         .jv-toolbar { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0.45rem 0.55rem; border-bottom: 1px solid var(--border-light); background: var(--surface-muted); }
-        .jv-btn { font-family: var(--font-body); font-size: 0.72rem; font-weight: 600; padding: 0.18rem 0.55rem; border-radius: 999px; border: 1px solid var(--border-light); background: transparent; color: inherit; cursor: pointer; opacity: 0.7; }
-        .jv-btn:hover { opacity: 1; background: var(--nav-pill-hover); }
-        .jv-btn.is-active { opacity: 1; background: var(--nav-pill-active-bg); color: var(--nav-pill-active-fg); border-color: transparent; }
+        .jv-btn { font-family: var(--font-body); font-size: 0.72rem; font-weight: 600; padding: 0.18rem 0.55rem; border-radius: 999px; border: 1px solid var(--border-light); background: transparent; color: var(--text-muted); cursor: pointer; }
+        .jv-btn:hover { background: var(--nav-pill-hover); }
+        .jv-btn.is-active { background: var(--nav-pill-active-bg); color: var(--nav-pill-active-fg); border-color: transparent; }
         .jv-tree { padding: 0.6rem 0.75rem; font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.55; max-height: 32rem; overflow: auto; }
         .jv-node, .jv-text { margin: 0.15rem 0; }
         .jv-summary { cursor: pointer; } .jv-summary::marker { opacity: 0.5; }
         .jv-children { margin-left: 0.85rem; padding-left: 0.65rem; border-left: 1px dashed var(--border-light); }
         .jv-row { padding-left: 1rem; white-space: pre-wrap; word-break: break-word; }
         .jv-key { color: var(--clr-credit); }
-        .jv-meta { opacity: 0.5; font-size: 0.7rem; margin-left: 0.4rem; }
+        .jv-meta { color: var(--text-muted); font-size: 0.7rem; margin-left: 0.4rem; }
         .jv-bracket { opacity: 0.6; }
         .jv-string { color: var(--clr-credit); }
         .jv-preview { opacity: 0.85; }
         .jv-number { color: var(--clr-debit); }
         .jv-bool { color: var(--clr-pending-fg); }
-        .jv-null { opacity: 0.5; font-style: italic; }
+        .jv-null { color: var(--text-muted); font-style: italic; }
         .jv-multiline { white-space: pre-wrap; word-break: break-word; margin: 0.3rem 0 0.5rem 1rem; padding: 0.5rem 0.65rem; border-radius: 4px; background: var(--surface-muted); border: 1px solid var(--border-light); font-family: var(--font-mono); font-size: 0.76rem; }
 
-        /* ---------------------------------------------------------------
-           Footer
-        --------------------------------------------------------------- */
-        .app-footer {
-            margin-top: 3rem;
-            padding: 1.25rem 0;
-            border-top: 1px solid var(--border-light);
-            text-align: center;
-            font-size: 0.78rem;
-            opacity: 0.4;
-        }
     </style>
 </head>
 <body>
     <header class="app-header">
-        <h1 class="app-title"><a href="/">Ledger</a></h1>
+        <a class="app-title" href="/">Ledger</a>
         {% if not hide_nav %}
-        <nav class="app-nav">
-            <a href="/" {% if active_page == "dashboard" %}aria-current="page"{% endif %}>Dashboard</a>
-            <a href="/transactions" {% if active_page == "transactions" %}aria-current="page"{% endif %}>Transactions</a>
-            <a href="/audit" {% if active_page == "audit" %}aria-current="page"{% endif %}>Audit</a>
-            <a href="/emails" {% if active_page == "emails" %}aria-current="page"{% endif %}>Emails</a>
-            <a href="/sms" {% if active_page == "sms" %}aria-current="page"{% endif %}>SMS</a>
-            <a href="/sources" {% if active_page == "sources" %}aria-current="page"{% endif %}>Sources</a>
-            <a href="/accounts" {% if active_page == "accounts" %}aria-current="page"{% endif %}>Accounts</a>
-            <a href="/cashflow" {% if active_page == "cashflow" %}aria-current="page"{% endif %}>Cashflow</a>
-            <a href="/networth" {% if active_page == "networth" %}aria-current="page"{% endif %}>Net Worth</a>
-            <a href="/receivables" {% if active_page == "receivables" %}aria-current="page"{% endif %}>Owed</a>
-            <a href="/transfer-pairs" {% if active_page == "transfer_pairs" %}aria-current="page"{% endif %}>Pairs</a>
-            <a href="/statements" {% if active_page == "statements" %}aria-current="page"{% endif %}>Statements</a>
-            <a href="/rules" {% if active_page == "rules" %}aria-current="page"{% endif %}>Rules</a>
-            <a href="/settings" {% if active_page == "settings" %}aria-current="page"{% endif %}>Settings</a>
-            <form method="post" action="/auth/logout" style="display: inline; margin: 0;">
+        {% macro nav_links(links) %}
+        <div class="nav-group">
+            {% for href, page, label in links %}
+            <a href="{{ href }}"{% if active_page == page %} aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+        </div>
+        {% endmacro %}
+        <button type="button" class="nav-toggle outline small" aria-controls="app-nav" aria-expanded="false" onclick="toggleExpanded(this)">Menu</button>
+        <nav class="app-nav" id="app-nav" aria-label="Main">
+            {{ nav_links([
+                ("/", "dashboard", "Dashboard"),
+                ("/transactions", "transactions", "Transactions"),
+                ("/cashflow", "cashflow", "Cashflow"),
+                ("/networth", "networth", "Net Worth"),
+                ("/statements", "statements", "Statements"),
+                ("/receivables", "receivables", "Owed"),
+            ]) }}
+            {{ nav_links([
+                ("/accounts", "accounts", "Accounts"),
+                ("/transfer-pairs", "transfer_pairs", "Pairs"),
+                ("/emails", "emails", "Emails"),
+                ("/sms", "sms", "SMS"),
+                ("/sources", "sources", "Sources"),
+                ("/rules", "rules", "Rules"),
+                ("/audit", "audit", "Audit"),
+                ("/settings", "settings", "Settings"),
+            ]) }}
+            <form method="post" action="/auth/logout">
                 <button type="submit" class="outline small">Sign out</button>
             </form>
         </nav>
@@ -565,14 +744,10 @@
         {% block content %}{% endblock %}
     </main>
 
-    <footer class="app-footer">
-        <small>Ledger &mdash; bank, CC, investments &amp; manual, in one place</small>
-    </footer>
-
     <dialog id="detail-modal" style="max-width: 700px; width: 90vw; max-height: 85vh; border-radius: 12px; padding: 0; border: 1px solid var(--border-light); position: relative; overflow: hidden;">
         <div style="position: sticky; top: 0; display: flex; justify-content: flex-end; padding: 0.5rem 0.75rem 0; z-index: 1;">
             <form method="dialog" style="margin: 0;">
-                <button type="submit" style="background: none; border: none; font-size: 1.2rem; cursor: pointer; opacity: 0.4; color: inherit; padding: 0.25rem 0.5rem; line-height: 1;">&times;</button>
+                <button type="submit" aria-label="Close" style="background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--text-muted); padding: 0.25rem 0.5rem; line-height: 1;">&times;</button>
             </form>
         </div>
         <div id="detail-modal-content" style="padding: 0 1.5rem 1.5rem; overflow-y: auto; max-height: calc(85vh - 3rem);">
@@ -581,6 +756,10 @@
     </dialog>
 
     <script>
+    function toggleExpanded(button) {
+        button.setAttribute('aria-expanded', button.getAttribute('aria-expanded') === 'false');
+    }
+
     const detailModal = document.getElementById('detail-modal');
     const detailContent = document.getElementById('detail-modal-content');
 

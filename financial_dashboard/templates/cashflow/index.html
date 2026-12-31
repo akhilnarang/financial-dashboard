@@ -23,6 +23,7 @@
     `.cf-tables .table` outranks base's bare `.table` on specificity, so this
     holds inside the >=1400px media query too — which is the whole point. -#}
 <style>
+    [data-bridge] td:first-child { white-space: normal; }
     .cf-tables {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
@@ -106,7 +107,7 @@
 
 <div class="section-header">
     <div>
-        <h2>Cashflow</h2>
+        <h1>Cashflow</h1>
         <p class="text-sm text-muted" style="margin: 0;">
             {{ summary.date_from.strftime("%d %b %Y") }} &ndash; {{ summary.date_to.strftime("%d %b %Y") }}
             &middot; bank accounts, cash basis
@@ -236,14 +237,14 @@
 </section>
 
 <section class="stats-grid">
-    <article class="stat-card card" data-tile="transfers_in" data-select="transfers_in" role="button" tabindex="0" aria-pressed="false" style="opacity: 0.85; cursor: pointer;">
+    <article class="stat-card card" data-tile="transfers_in" data-select="transfers_in" role="button" tabindex="0" aria-pressed="false" style="background: var(--surface-muted); cursor: pointer;">
         <dl>
             <dt>Transfers In</dt>
             <dd><a href="/transactions?category=repayment&amp;{{ core_qs }}" style="color: inherit;">{{ summary.transfers_in.total|inr_compact }}</a></dd>
         </dl>
         <p class="text-sm text-muted" style="margin: 0.35rem 0 0;">{{ summary.transfers_in.count }} txns &middot; kept out of income</p>
     </article>
-    <article class="stat-card card" data-tile="uncategorized" data-select="uncategorized" role="button" tabindex="0" aria-pressed="false" style="opacity: 0.85; cursor: pointer;">
+    <article class="stat-card card" data-tile="uncategorized" data-select="uncategorized" role="button" tabindex="0" aria-pressed="false" style="background: var(--surface-muted); cursor: pointer;">
         <dl>
             <dt>Uncategorized</dt>
             <dd><a href="/transactions?uncategorized=1&amp;{{ bank_qs }}" style="color: inherit;">{{ summary.uncategorized.total|inr_compact }}</a></dd>

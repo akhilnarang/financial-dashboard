@@ -3,7 +3,7 @@
 {% block content %}
 
 <div class="section-header">
-    <h2>Upload CAS</h2>
+    <h1>Upload CAS</h1>
     <a href="/networth">Back to Net Worth</a>
 </div>
 
@@ -14,7 +14,7 @@
 {% endif %}
 
 <form method="post" action="/cas/upload" enctype="multipart/form-data" class="filter-bar">
-    <label data-field>
+    <label data-field style="grid-column: 1 / -1;">
         CAS PDF
         <input type="file" name="file" accept="application/pdf" required>
     </label>
@@ -22,8 +22,8 @@
         PAN / password
         <input type="password" name="password" autocomplete="off">
     </label>
-    <label data-field style="display: flex; align-items: center; gap: 0.5rem;">
-        <input type="checkbox" name="force_replace" value="true">
+    <label data-field style="flex-flow: row nowrap; align-items: center; gap: 0.5rem; grid-column: 1 / -1;">
+        <input type="checkbox" name="force_replace" value="true" style="flex: none;">
         Replace existing CAS for the same PAN + period (override NSDL preference)
     </label>
     <button type="submit">Upload</button>

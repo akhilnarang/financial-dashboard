@@ -1,13 +1,13 @@
 <style>
     .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1.5rem; }
-    .detail-grid dt { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; margin-bottom: 0.1rem; }
+    .detail-grid dt { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 0.1rem; }
     .detail-grid dd { margin: 0 0 0.75rem 0; font-size: 0.92rem; }
-    .detail-grid dd:empty::after { content: "\2014"; opacity: 0.35; }
+    .detail-grid dd:empty::after { content: "\2014"; color: var(--text-muted); }
     .detail-title { font-size: 1.15rem; font-weight: 700; margin: 0 0 1.25rem 0; letter-spacing: -0.02em; }
     .sms-body { background: var(--surface-muted); color: inherit; border: 1px solid var(--border-light); border-radius: 6px; padding: 0.75rem; white-space: pre-wrap; word-break: break-word; max-height: 400px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.85rem; margin-top: 0.5rem; }
 </style>
 
-<h3 class="detail-title">SMS #{{ sms.id }}</h3>
+{% if not hide_title %}<h3 class="detail-title">SMS #{{ sms.id }}</h3>{% endif %}
 
 <dl class="detail-grid">
     <div>
@@ -24,7 +24,7 @@
             {% if sms.status == "parsed" %}
             <span class="badge success">parsed</span>
             {% elif sms.status == "enriched" %}
-            <span class="badge success-outline">enriched</span>
+            <span class="badge success">enriched</span>
             {% elif sms.status == "error" %}
             <span class="badge danger">error</span>
             {% elif sms.status == "pending" %}
@@ -60,7 +60,7 @@
         <dd>
             <a href="#" onclick="event.preventDefault(); openDetailModal('/transactions/{{ txn.id }}/detail');" style="font-weight: 600;">
                 Transaction #{{ txn.id }} &mdash;
-                {% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.currency|currency_symbol }}{{ "{:,.2f}".format(txn.amount) }}
+                {% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.amount|money_exact(txn.currency) }}
                 {% if txn.counterparty %}({{ txn.counterparty }}){% endif %}
             </a>
         </dd>

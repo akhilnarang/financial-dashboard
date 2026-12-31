@@ -16,11 +16,13 @@ const MONTH_NAMES = [
 
 /** Compact rupee text: ₹1.25Cr / ₹3.40L / ₹9.9K / ₹842. */
 export const fmtINR = (v) => {
-    const n = Math.round(Number(v));
-    if (Math.abs(n) >= 1e7) return "₹" + (n / 1e7).toFixed(2) + "Cr";
-    if (Math.abs(n) >= 1e5) return "₹" + (n / 1e5).toFixed(2) + "L";
-    if (Math.abs(n) >= 1e3) return "₹" + (n / 1e3).toFixed(1) + "K";
-    return "₹" + n.toLocaleString("en-IN");
+    const rounded = Math.round(Number(v));
+    const n = Math.abs(rounded);
+    const prefix = rounded < 0 ? "-₹" : "₹";
+    if (n >= 1e7) return prefix + (n / 1e7).toFixed(2) + "Cr";
+    if (n >= 1e5) return prefix + (n / 1e5).toFixed(2) + "L";
+    if (n >= 1e3) return prefix + (n / 1e3).toFixed(1) + "K";
+    return prefix + n;
 };
 
 /** "2026-07" -> "Jul 2026". */
@@ -188,4 +190,4 @@ export const bindHover = (svg, show, hide) => {
 /** Markup for the hover pill: a rounded background under a centred label. */
 export const tooltipMarkup = (id) =>
     `<rect id="${id}-bg" x="0" y="0" width="0" height="0" fill="currentColor" opacity="0.92" rx="3" />` +
-    `<text id="${id}-label" x="0" y="0" font-size="10" font-weight="600" text-anchor="middle" fill="var(--clr-bg, #000)"></text>`;
+    `<text id="${id}-label" x="0" y="0" font-size="10" font-weight="600" text-anchor="middle" fill="var(--background)"></text>`;

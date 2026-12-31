@@ -26,36 +26,6 @@
         min-height: 2.6rem;
         border-radius: 8px;
     }
-    .filter-caption {
-        display: flex;
-        align-items: baseline;
-        gap: 0.35rem;
-        white-space: nowrap;
-    }
-    .filter-clear {
-        align-self: end;
-        justify-self: start;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 2.6rem;
-        min-width: 2.6rem;
-        height: 2.6rem;
-        margin: 0;
-        padding: 0;
-        border: 1px solid color-mix(in srgb, #dc2626 70%, transparent);
-        border-radius: 9px;
-        color: #ef4444;
-        background: color-mix(in srgb, #dc2626 8%, transparent);
-        text-decoration: none;
-        font-size: 1.1rem;
-        line-height: 1;
-    }
-    .filter-clear:hover {
-        color: #fff;
-        background: #dc2626;
-        border-color: #dc2626;
-    }
     .date-presets {
         display: flex;
         flex-wrap: wrap;
@@ -78,8 +48,11 @@
     }
     .date-preset:hover,
     .date-preset.active {
-        border-color: var(--clr-credit);
-        color: var(--clr-credit);
+        border-color: var(--foreground);
+    }
+    .date-preset.active {
+        background: var(--nav-pill-active-bg);
+        color: var(--nav-pill-active-fg);
     }
     .table.transactions-table {
         overflow-x: auto;
@@ -97,7 +70,7 @@
         vertical-align: middle;
     }
     .transactions-table tr.is-selected {
-        background: color-mix(in srgb, var(--clr-credit) 10%, transparent);
+        background: var(--surface-muted);
     }
     .selected-totals-head {
         display: flex;
@@ -157,12 +130,22 @@
         line-height: 1.5;
     }
     .tag-pill:hover {
-        border-color: var(--clr-credit);
-        color: var(--clr-credit);
+        border-color: var(--foreground);
+    }
+    .filter-toggle {
+        display: none;
     }
     @media (max-width: 700px) {
         .transactions-filter {
-            grid-template-columns: 1fr;
+            grid-template-columns: 1fr 1fr;
+        }
+        .filter-toggle {
+            display: flex;
+            width: 100%;
+            margin-bottom: 0.5rem;
+        }
+        .filter-toggle[aria-expanded="false"] + .transactions-filter {
+            display: none;
         }
     }
 </style>
@@ -175,10 +158,15 @@
 {% endmacro %}
 
 <div class="section-header">
-    <h2>Transactions</h2>
+    <h1>Transactions</h1>
     <span class="result-count">{{ "{:,}".format(total_count) }} result{{ "s" if total_count != 1 }}</span>
 </div>
 
+{% set active_filters = [
+    filters.bank, filters.account_id, filters.card_id, filters.direction, filters.currency, filters.category,
+    filters.counterparty_search, filters.tag, filters.uncategorized, filters.provisional, filters.date_from, filters.date_to,
+]|select|list|length %}
+<button type="button" class="outline filter-toggle" aria-controls="transactions-filter-form" aria-expanded="false" onclick="toggleExpanded(this)">Filters{% if active_filters %} ({{ active_filters }} on){% endif %}</button>
 <form method="get" class="filter-bar transactions-filter" id="transactions-filter-form">
     <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="order" value="{{ order }}">
@@ -251,12 +239,12 @@
         Provisional only
     </label>
     <label data-field>
-        <span class="filter-caption">Date From <small class="text-muted">DD-MM-YYYY</small></span>
+        Date From
         <input type="hidden" name="date_from" id="date-from-iso" value="{{ filters.date_from or '' }}">
         <input type="text" id="date-from-display" value="{{ date_from_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
     <label data-field>
-        <span class="filter-caption">Date To <small class="text-muted">DD-MM-YYYY</small></span>
+        Date To
         <input type="hidden" name="date_to" id="date-to-iso" value="{{ filters.date_to or '' }}">
         <input type="text" id="date-to-display" value="{{ date_to_display }}" placeholder="DD-MM-YYYY" autocomplete="off">
     </label>
@@ -313,7 +301,7 @@
         <p class="text-sm text-muted" data-selected-total="approx" title="ECB reference rate of the day, without the card fee." style="margin: 0.45rem 0 0; display: none;"></p>
         <p class="text-sm text-muted" data-selected-total="foreign" style="margin: 0.45rem 0 0; display: none;"></p>
         <div class="selected-bulk-tags">
-            <input type="text" id="bulk-tag-input" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="65" autocomplete="off">
+            <input type="text" id="bulk-tag-input" aria-label="Tag for the selected transactions" list="known-tags-list" placeholder="Tag selected (e.g. 2026-trip)" maxlength="65" autocomplete="off">
             <datalist id="known-tags-list">{% for tag_name in all_tags %}<option value="{{ tag_name }}"></option>{% endfor %}</datalist>
             <button type="button" id="bulk-tag-add-btn">Add tag</button>
             <button type="button" id="bulk-tag-remove-btn" class="secondary">Remove</button>
@@ -332,8 +320,8 @@
                     <th class="col-select"><input type="checkbox" id="select-all-transactions" aria-label="Select all transactions on this page"></th>
                     <th>{{ sort_link('date', 'Date') }}</th>
                     <th>{{ sort_link('bank', 'Bank') }}</th>
-                    <th>Direction</th>
-                    <th>{{ sort_link('amount', 'Amount') }}</th>
+                    <th class="col-direction">Direction</th>
+                    <th class="col-amount">{{ sort_link('amount', 'Amount') }}</th>
                     <th>{{ sort_link('counterparty', 'Counterparty') }}</th>
                     <th>{{ sort_link('category', 'Category') }}</th>
                     <th>Note</th>
@@ -349,14 +337,14 @@
                     </td>
                     <td class="text-sm">{{ txn.transaction_date.strftime("%d %b %Y") if txn.transaction_date else "&mdash;"|safe }}</td>
                     <td><span class="badge">{{ txn.bank }}</span></td>
-                    <td>
+                    <td class="col-direction">
                         {% if txn.direction == "debit" %}
-                        <span class="badge danger">debit</span>
+                        <span class="badge">debit</span>
                         {% else %}
-                        <span class="badge success">credit</span>
+                        <span class="badge">credit</span>
                         {% endif %}
                     </td>
-                    <td class="amt {% if txn.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if txn.voided %}<s>{% endif %}{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.currency|currency_symbol }}{{ "{:,.2f}".format(txn.amount) }}{% if txn.voided %}</s> <span class="badge">Voided</span>{% endif %}{% if txn.source == "screenshot" and not txn.voided %} <span class="badge badge-pending" title="From a screenshot. No bank alert or statement confirms it yet.">Provisional</span>{% endif %}{% if txn.id in fx_inr %}<div class="text-sm text-muted" title="Approximate. ECB reference rate of the day, without the card fee.">&asymp; {{ fx_inr[txn.id]|inr_exact }}</div>{% endif %}</td>
+                    <td class="amt {% if txn.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if txn.voided %}<s>{% endif %}{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.amount|money_exact(txn.currency) }}{% if txn.voided %}</s> <span class="badge">Voided</span>{% endif %}{% if txn.source == "screenshot" and not txn.voided %} <span class="badge badge-pending" title="From a screenshot. No bank alert or statement confirms it yet.">Provisional</span>{% endif %}{% if txn.id in fx_inr %}<div class="text-sm text-muted" title="Approximate. ECB reference rate of the day, without the card fee.">&asymp; {{ fx_inr[txn.id]|inr_exact }}</div>{% endif %}</td>
                     <td class="cell-counterparty">
                         <span class="truncate" title="{{ txn.counterparty or '' }}">{{ txn.counterparty or "&mdash;"|safe }}</span>
                         {% if txn.channel %}<small>{{ txn.channel }}</small>{% endif %}
@@ -383,11 +371,11 @@
 </figure>
 
 {% if total_pages > 1 %}
-<nav style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; font-size: 0.85rem;">
+<nav class="pagination" aria-label="Pages">
     <span class="text-muted">
         Showing {{ "{:,}".format((page - 1) * page_size + 1) }}&ndash;{{ "{:,}".format([page * page_size, total_count]|min) }} of {{ "{:,}".format(total_count) }}
     </span>
-    <span style="display: flex; gap: 0.25rem; align-items: center;">
+    <span class="pagination-links">
         {% if page > 1 %}
         <a href="/transactions?{{ base_qs }}{% if base_qs %}&{% endif %}sort={{ sort }}&order={{ order }}&page={{ page - 1 }}">&laquo; Prev</a>
         {% endif %}
@@ -395,9 +383,9 @@
         {% for p in page_window %}
             {% if p - ns.prev > 1 %}<span class="text-muted">&hellip;</span>{% endif %}
             {% if p == page %}
-            <strong style="padding: 0.15rem 0.45rem; background: var(--bg-muted, #eee); border-radius: 4px;">{{ p }}</strong>
+            <strong aria-current="page">{{ p }}</strong>
             {% else %}
-            <a href="/transactions?{{ base_qs }}{% if base_qs %}&{% endif %}sort={{ sort }}&order={{ order }}&page={{ p }}" style="padding: 0.15rem 0.45rem;">{{ p }}</a>
+            <a href="/transactions?{{ base_qs }}{% if base_qs %}&{% endif %}sort={{ sort }}&order={{ order }}&page={{ p }}">{{ p }}</a>
             {% endif %}
             {% set ns.prev = p %}
         {% endfor %}
