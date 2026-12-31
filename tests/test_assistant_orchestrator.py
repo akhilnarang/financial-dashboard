@@ -571,6 +571,7 @@ async def reply_target(session, direction, account_type="bank_account", note=Non
     """Add a row that a reply is about, and the categories of the reply rules."""
     for slug in (
         "cashback_rewards",
+        "cc_payment",
         "credit_card_payment",
         "dining",
         "self_transfer",
@@ -606,14 +607,15 @@ async def reply_target(session, direction, account_type="bank_account", note=Non
             "Old note · credit card bill payment",
         ),
         (
-            "cc payment",
+            "cc bill payment",
             "debit",
-            "Old · CC payment",
+            "Old · CC bill payment",
             "credit_card_payment",
             None,
-            "Old · CC payment",
+            "Old · CC bill payment",
         ),
-        ("Self", "credit", None, "self_transfer", None, "Self"),
+        ("cc payment", "debit", None, None, "cc_payment", None),
+        ("Self", "credit", "By myself", "self_transfer", None, "By myself · Self"),
         ("cashback", "credit", None, "cashback_rewards", None, "cashback"),
         ("Self transfer", "debit", "Old note", None, "self_transfer", "Old note"),
     ],
@@ -645,13 +647,7 @@ async def test_a_reply_rule_corrects_the_category_that_the_bot_offered(session):
         FakeProvider([]),
         user_message="dining",
         transaction_id=txn.id,
-        history=[
-            {"role": "user", "text": "CC bill"},
-            {
-                "role": "assistant",
-                "text": f"Saved note for #{txn.id}. {first.response.explanation}",
-            },
-        ],
+        replied_text=_response_text(first, txn.id),
     )
 
     assert (txn.category, txn.note) == ("dining", "CC bill")
@@ -659,18 +655,19 @@ async def test_a_reply_rule_corrects_the_category_that_the_bot_offered(session):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("message", "direction", "account_type", "last_turn"),
+    ("message", "direction", "account_type", "replied_text"),
     [
         ("Mom paid my CC bill", "debit", "bank_account", None),
         ("CC bill?", "debit", "bank_account", None),
         ("CC bill", "credit", "bank_account", None),
         ("CC bill", "debit", "credit_card", None),
+        ("credit card payment", "debit", "credit_card", None),
         ("cashback", "debit", "bank_account", None),
         ("dining", "debit", "bank_account", "Which category must the rule set?"),
     ],
 )
 async def test_the_model_reads_a_reply_that_no_rule_fits(
-    session, message, direction, account_type, last_turn
+    session, message, direction, account_type, replied_text
 ):
     txn = await reply_target(session, direction, account_type)
     answer = Answer(outcome="answer", text="From the model.")
@@ -680,7 +677,7 @@ async def test_the_model_reads_a_reply_that_no_rule_fits(
         FakeProvider([answer]),
         user_message=message,
         transaction_id=txn.id,
-        history=[{"role": "assistant", "text": last_turn}] if last_turn else [],
+        replied_text=replied_text,
     )
 
     assert result.response == answer

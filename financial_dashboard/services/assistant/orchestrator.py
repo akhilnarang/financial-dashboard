@@ -138,10 +138,7 @@ from financial_dashboard.services.categorization.vocabulary import (
 from financial_dashboard.services.categorization.decision_lifecycle import (
     supersede_active_decisions,
 )
-from financial_dashboard.services.assistant.reply_rules import (
-    ReplyRuleProvider,
-    match_reply,
-)
+from financial_dashboard.services.assistant.reply_rules import match_reply
 from financial_dashboard.services.categorization.normalize import normalize_text
 from financial_dashboard.services.categorization.slugs import MANUAL_ONLY_SLUGS
 from financial_dashboard.services.screenshot_transactions import (
@@ -407,36 +404,23 @@ async def _account_type(session: AsyncSession, account_id: int | None) -> str | 
     return account.type if account is not None else None
 
 
-async def _rule_provider(
-    session: AsyncSession,
-    target: AssistantTransaction | None,
-    user_message: str,
-    fitting_slugs: Sequence[str],
-    history: Sequence[dict[str, str]],
-) -> ReplyRuleProvider | None:
-    """Find the reply rule that answers a turn.
+async def _replied_text(
+    session: AsyncSession, interaction_id: int | None
+) -> str | None:
+    """Read the bot text that the user replied to.
 
     Args:
         session: The database session to read from.
-        target: The trusted transaction target, or None.
-        user_message: The text of the current turn.
-        fitting_slugs: The categories that the target can take.
-        history: The earlier turns of the conversation.
+        interaction_id: The interaction that the user replied to, or None.
 
     Returns:
-        A provider that gives the change of the rule, or None when the model
-        must read the turn.
+        The text, which is empty when the bot stored none. None when the message
+        is not a turn, such as a transaction alert.
     """
-    if target is None:
+    if interaction_id is None:
         return None
-    change = match_reply(
-        user_message,
-        target,
-        account_type=await _account_type(session, target.account_id),
-        fitting_slugs=fitting_slugs,
-        history=history,
-    )
-    return ReplyRuleProvider(change) if change is not None else None
+    replied = await session.get(AuditInteraction, interaction_id)
+    return (replied.assistant_text if replied is not None else None) or ""
 
 
 async def current_transaction_state_hash(
@@ -536,6 +520,7 @@ async def run_turn(
     conversation_id: int | None = None,
     interaction_id: int | None = None,
     history: Sequence[dict[str, str]] = (),
+    replied_text: str | None = None,
     categories: Sequence[str] = (),
     direction_policy: DirectionPolicy = DirectionPolicy.INFERRED_STRICT,
     authorized_chat_id: int | None = None,
@@ -551,6 +536,7 @@ async def run_turn(
         conversation_id: The conversation of the turn, or None.
         interaction_id: The audit interaction of the turn, or None.
         history: The earlier turns of the conversation.
+        replied_text: The text of the bot turn that the user replied to, or None.
         categories: The category slugs to offer. Empty means the active slugs.
         direction_policy: How to treat a category that does not fit the direction of the
             transaction.
@@ -650,9 +636,16 @@ async def run_turn(
         if target is not None
         else ()
     )
-    provider = (
-        await _rule_provider(session, target, user_message, fitting_categories, history)
-        or provider
+    rule_result = (
+        match_reply(
+            user_message,
+            target,
+            account_type=await _account_type(session, target.account_id),
+            fitting_slugs=fitting_categories,
+            replied_text=replied_text,
+        )
+        if target is not None
+        else None
     )
     packs: frozenset[PackName] = choose_packs(
         [user_message, *(turn["text"] for turn in history if turn["role"] == "user")],
@@ -681,7 +674,7 @@ async def run_turn(
             )
         calls_used += 1
         try:
-            result = await provider.complete(prompt_context)
+            result = rule_result or await provider.complete(prompt_context)
             last_result = result
             prompt_records.append(result.prompt)
             output_records.append(
@@ -2695,6 +2688,9 @@ async def _process_text_interaction(
                         conversation_id=conversation.id,
                         interaction_id=interaction_id,
                         history=await _history(session, conversation.id),
+                        replied_text=await _replied_text(
+                            session, replied_to_interaction_id
+                        ),
                         authorized_chat_id=recipient_chat_id,
                         renew_lease=renew_owned_lease,
                     )

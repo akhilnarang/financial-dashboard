@@ -4,7 +4,7 @@ A rule reads the whole reply. A reply with other words goes to the model.
 """
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection
 
 from financial_dashboard.services.assistant.contracts import (
     AppendTextValue,
@@ -13,7 +13,6 @@ from financial_dashboard.services.assistant.contracts import (
     ToolCalls,
     TransactionChanges,
 )
-from financial_dashboard.services.assistant.prompt import PromptContext
 from financial_dashboard.services.assistant.transaction_reads import (
     AssistantTransaction,
 )
@@ -36,44 +35,8 @@ _CATEGORY_BY_PHRASE = {
 }
 # What the bot says after it saves a change or offers a category. A reply to any
 # other text can be the answer to a different question.
-_CATEGORY_TURN = re.compile(
-    r"(?:Saved [\w, ]+ for #\d+\.)? ?(?:Is '\w+' the right category\?)?"
-)
-
-
-class ReplyRuleProvider:
-    """Answer a turn with the change of a reply rule, and call no model.
-
-    The turn then has the same checks, writes and audit row as a model turn.
-    """
-
-    def __init__(self, change: ToolCalls) -> None:
-        """Keep the change to answer with.
-
-        Args:
-            change: The change that ``match_reply`` built.
-        """
-        self._change = change
-
-    async def complete(self, context: PromptContext) -> StructuredResult:
-        """Return the change of the rule.
-
-        Args:
-            context: The data of the step. A rule does not read it.
-
-        Returns:
-            The change, with the rules named as the provider.
-        """
-        return StructuredResult(
-            response=self._change,
-            prompt="",
-            output_mode="rule",
-            provider="rules",
-            model="reply-rules",
-            latency_ms=0,
-            raw_payload=self._change.model_dump(mode="json"),
-            prompt_version=REPLY_RULES_VERSION,
-        )
+_OFFER = r"Is '\w+' the right category\?"
+_CATEGORY_TURN = re.compile(rf"Saved [\w, ]+ for #\d+\.(?: {_OFFER})?|{_OFFER}")
 
 
 def match_reply(
@@ -82,9 +45,9 @@ def match_reply(
     *,
     account_type: str | None,
     fitting_slugs: Collection[str],
-    history: Sequence[Mapping[str, str]],
-) -> ToolCalls | None:
-    """Build the change for a reply that a fixed rule can read.
+    replied_text: str | None,
+) -> StructuredResult | None:
+    """Answer a reply that a fixed rule can read.
 
     Two rules exist: a reply that is only a category name, and a reply that is
     only a known phrase, such as "CC bill". The change holds the reply as the
@@ -96,24 +59,27 @@ def match_reply(
         target: The transaction that the reply is about.
         account_type: The type of the account of the transaction, or None.
         fitting_slugs: The categories that the transaction can take.
-        history: The earlier turns of the conversation.
+        replied_text: The text of the bot turn that the user replied to, or None
+            for a message that is not a turn, such as a transaction alert.
 
     Returns:
-        The change of the target, or None when the model must read the reply.
+        The change of the target in place of a model answer, or None when the
+        model must read the reply.
     """
-    if history and not _CATEGORY_TURN.fullmatch(history[-1]["text"]):
+    if replied_text is not None and not _CATEGORY_TURN.fullmatch(replied_text):
         return None
     words = " ".join(text.lower().split())
-    phrase_slug = _CATEGORY_BY_PHRASE.get(words)
-    slug = phrase_slug or words.replace(" ", "_")
+    slug = words.replace(" ", "_")
+    if slug not in fitting_slugs:
+        slug = _CATEGORY_BY_PHRASE.get(words)
     if slug not in fitting_slugs:
         return None
-    if phrase_slug == CREDIT_CARD_PAYMENT_SLUG and (
+    if slug == CREDIT_CARD_PAYMENT_SLUG and (
         target.direction != "debit" or account_type == CREDIT_CARD_ACCOUNT_TYPE
     ):
         return None
-    has_note = words in (target.note or "").lower()
-    return ToolCalls(
+    has_note = re.search(rf"\b{re.escape(words)}\b", (target.note or "").lower())
+    change = ToolCalls(
         outcome="tool_calls",
         calls=[
             ApplyTransactionChanges(
@@ -127,4 +93,14 @@ def match_reply(
                 ),
             )
         ],
+    )
+    return StructuredResult(
+        response=change,
+        prompt="",
+        output_mode="rule",
+        provider="rules",
+        model="reply-rules",
+        latency_ms=0,
+        raw_payload=change.model_dump(mode="json"),
+        prompt_version=REPLY_RULES_VERSION,
     )

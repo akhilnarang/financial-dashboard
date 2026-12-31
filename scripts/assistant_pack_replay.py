@@ -98,7 +98,12 @@ def read_turns(lines: Iterable[str]) -> Iterator[ReplayTurn]:
         outputs = row["model_output"]
         conversation = row["conversation_id"]
         earlier = prior[conversation] if conversation is not None else []
-        if row["trigger"] in TEXT_TRIGGERS and isinstance(outputs, list) and outputs:
+        if (
+            row["trigger"] in TEXT_TRIGGERS
+            and row["provider"] != "rules"
+            and isinstance(outputs, list)
+            and outputs
+        ):
             yield ReplayTurn(
                 trigger=row["trigger"],
                 has_target=row["transaction_id"] is not None,

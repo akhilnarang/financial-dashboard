@@ -14,7 +14,9 @@ set an existing category, create a category after a Yes tap, exclude a transacti
 explicitly requested merchant rule. Aggregate financial questions are rejected
 until the assistant has a report-backed totals tool. Clear
 requests are applied directly; ambiguity produces a question or category
-buttons. Category-button choices and every assistant mutation are audited.
+buttons. A reply that is only a category name or a known phrase, such as "CC
+bill", is read by fixed rules (`services/assistant/reply_rules.py`) before the
+model. Category-button choices and every assistant mutation are audited.
 Assistant category assignment accepts only active vocabulary entries. Existing
 web/API manual assignment remains compatible with historical inactive category
 slugs; the assistant rejects unknown slugs.
