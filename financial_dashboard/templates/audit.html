@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Assistant Audit - Ledger{% endblock %}
 {% block content %}
-<div class="section-header"><h2>Assistant audit</h2></div>
+<div class="section-header"><h1>Assistant audit</h1></div>
 
 <form method="get" class="filter-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.7rem;margin-bottom:1rem;">
     <label>Status<input name="status" value="{{ filters.status or '' }}"></label>

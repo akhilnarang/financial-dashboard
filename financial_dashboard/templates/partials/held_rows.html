@@ -14,7 +14,7 @@
         <div class="table">
             <table>
                 <thead>
-                    <tr><th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th><th>Status</th><th>Action</th></tr>
+                    <tr><th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Narration</th><th>Status</th><th>Action</th></tr>
                 </thead>
                 <tbody>
                     {% for entry in recon.missing if entry.row_key and (entry.held_unreconciled or entry.ignored) %}
@@ -22,9 +22,9 @@
                         <td class="text-sm">{{ entry.date }}</td>
                         <td>
                             {% if entry.direction == "debit" %}
-                            <span class="badge danger">debit</span>
+                            <span class="badge">debit</span>
                             {% else %}
-                            <span class="badge success">credit</span>
+                            <span class="badge">credit</span>
                             {% endif %}
                         </td>
                         <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>

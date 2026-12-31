@@ -3,7 +3,7 @@
 {% block content %}
 
 <div class="section-header">
-    <h2>Fetch Rules</h2>
+    <h1>Fetch Rules</h1>
     <span class="result-count">{{ rules|length }} rule{{ "s" if rules|length != 1 }}</span>
 </div>
 
@@ -39,7 +39,7 @@
         href="/rules"
         aria-label="Clear filters"
         title="Clear filters"
-        style="display: inline-flex; align-items: center; justify-content: center; width: 2rem; min-width: 2rem; height: 2rem; padding: 0; border-radius: 999px; border: 1px solid #dc2626; color: #dc2626; text-decoration: none; font-size: 1rem; line-height: 1; align-self: flex-end;"
+        class="filter-clear"
     >&times;</a>
     {% endif %}
 </form>

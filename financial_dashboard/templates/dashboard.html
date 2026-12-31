@@ -3,7 +3,7 @@
 {% block content %}
 
 <div class="section-header">
-    <h2>Dashboard</h2>
+    <h1>Dashboard</h1>
     <form method="post" action="/poll" id="poll-form">
         <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
             <span
@@ -64,10 +64,10 @@
         <td class="amt cc-right {% if not is_paid and row.outstanding and row.outstanding > 0 %}amt-debit{% endif %}">
             {%- set display_amount = row.amount_due if is_paid else row.outstanding -%}
             {%- if display_amount is not none -%}
-                {% if display_amount < 0 %}&minus;&#x20B9;{{ "{:,.2f}".format(-display_amount) }}{% else %}&#x20B9;{{ "{:,.2f}".format(display_amount) }}{% endif %}
+                {{ display_amount|inr_exact }}
             {%- else -%}&mdash;{%- endif -%}
             {% if row.status == "partially_paid" and row.paid_amount %}
-            <span class="cc-partial">&#x20B9;{{ "{:,.2f}".format(row.paid_amount) }} paid</span>
+            <span class="cc-partial">{{ row.paid_amount|inr_exact }} paid</span>
             {% endif %}
         </td>
     </tr>
@@ -84,7 +84,7 @@
                     {% elif cc_outstanding.summary.cards_with_outstanding == 0 %}
                     <span class="text-muted">No card has a balance due.</span>
                     {% else %}
-                    <span class="cc-total">&#x20B9;{{ "{:,.2f}".format(cc_outstanding.summary.grand_total) }}</span>
+                    <span class="cc-total">{{ cc_outstanding.summary.grand_total|inr_exact }}</span>
                     <span class="text-muted">across {{ cc_outstanding.summary.cards_with_outstanding }} card{{ "s" if cc_outstanding.summary.cards_with_outstanding != 1 else "" }}{% if cc_outstanding.summary.cards_paid %} &middot; {{ cc_outstanding.summary.cards_paid }} paid{% endif %}</span>
                     {% endif %}
                 </span>
@@ -128,8 +128,8 @@
                     <tr>
                         <th>Date</th>
                         <th>Bank</th>
-                        <th>Direction</th>
-                        <th>Amount</th>
+                        <th class="col-direction">Direction</th>
+                        <th class="col-amount">Amount</th>
                         <th>Counterparty</th>
                         <th>Card / Account</th>
                     </tr>
@@ -139,14 +139,14 @@
                     <tr onclick="openDetailModal('/transactions/{{ txn.id }}/detail')" style="cursor: pointer;">
                         <td class="text-sm">{{ txn.transaction_date.strftime("%d %b %Y") if txn.transaction_date else "&mdash;"|safe }}</td>
                         <td><span class="badge">{{ txn.bank }}</span></td>
-                        <td>
+                        <td class="col-direction">
                             {% if txn.direction == "debit" %}
-                            <span class="badge danger">debit</span>
+                            <span class="badge">debit</span>
                             {% else %}
-                            <span class="badge success">credit</span>
+                            <span class="badge">credit</span>
                             {% endif %}
                         </td>
-                        <td class="amt {% if txn.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.currency|currency_symbol }}{{ "{:,.2f}".format(txn.amount) }}</td>
+                        <td class="amt {% if txn.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.amount|money_exact(txn.currency) }}</td>
                         <td class="cell-counterparty">
                             {{ txn.counterparty or "&mdash;"|safe }}
                             {% if txn.channel %}<small>{{ txn.channel }}</small>{% endif %}
@@ -187,7 +187,7 @@
             if (Number.isNaN(date.getTime())) {
                 return value;
             }
-            return date.toLocaleString();
+            return date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
         };
 
         const renderStatus = (status) => {

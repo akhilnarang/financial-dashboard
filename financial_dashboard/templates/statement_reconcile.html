@@ -21,9 +21,9 @@
     <td class="text-sm">{{ entry.date }}</td>
     <td>
         {% if entry.direction == "debit" %}
-        <span class="badge danger">debit</span>
+        <span class="badge">debit</span>
         {% else %}
-        <span class="badge success">credit</span>
+        <span class="badge">credit</span>
         {% endif %}
     </td>
     <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
@@ -38,9 +38,9 @@
     <td class="text-sm">{{ entry.date }}</td>
     <td>
         {% if entry.direction == "debit" %}
-        <span class="badge danger">debit</span>
+        <span class="badge">debit</span>
         {% else %}
-        <span class="badge success">credit</span>
+        <span class="badge">credit</span>
         {% endif %}
     </td>
     <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
@@ -57,7 +57,7 @@
         <table>
             <thead>
                 <tr>
-                    <th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th><th>Category</th><th>Note</th><th>Txn ID</th>
+                    <th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Narration</th><th>Category</th><th>Note</th><th>Txn ID</th>
                 </tr>
             </thead>
             <tbody>
@@ -76,7 +76,7 @@
         <table>
             <thead>
                 <tr>
-                    <th>Date</th><th>Direction</th><th>Amount</th><th>Narration</th>
+                    <th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Narration</th>
                 </tr>
             </thead>
             <tbody>
@@ -85,9 +85,9 @@
                     <td class="text-sm">{{ entry.date }}</td>
                     <td>
                         {% if entry.direction == "debit" %}
-                        <span class="badge danger">debit</span>
+                        <span class="badge">debit</span>
                         {% else %}
-                        <span class="badge success">credit</span>
+                        <span class="badge">credit</span>
                         {% endif %}
                     </td>
                     <td class="amt {% if entry.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}">{% if entry.direction == "debit" %}&minus;{% else %}+{% endif %}&#8377;{{ entry.amount }}</td>
@@ -107,7 +107,7 @@
         <table>
             <thead>
                 <tr>
-                    <th>Date</th><th>Direction</th><th>Amount</th><th>Statement Narration</th><th>DB Counterparty</th><th>Category</th><th>Note</th>{% if has_ref %}<th>Reference</th>{% endif %}
+                    <th>Date</th><th>Direction</th><th class="col-amount">Amount</th><th>Statement Narration</th><th>DB Counterparty</th><th>Category</th><th>Note</th>{% if has_ref %}<th>Reference</th>{% endif %}
                 </tr>
             </thead>
             <tbody>
@@ -131,7 +131,7 @@
         margin-bottom: 2rem;
         gap: 0.5rem;
     }
-    .stmt-header h2 { margin: 0; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
+    .stmt-header h1 { margin: 0; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
     .stmt-header-actions {
         display: flex;
         gap: 0.75rem;
@@ -161,7 +161,7 @@
     .stmt-info .card-num {
         font-family: var(--font-mono);
         font-size: 0.72rem;
-        opacity: 0.3;
+        color: var(--text-muted);
         letter-spacing: 0.04em;
     }
     .stmt-info .stmt-name {
@@ -174,13 +174,13 @@
         flex-wrap: wrap;
         gap: 1.25rem;
         font-size: 0.82rem;
-        opacity: 0.5;
+        color: var(--text-muted);
     }
-    .stmt-info .meta-secondary b { opacity: 1; font-weight: 600; }
+    .stmt-info .meta-secondary b { color: var(--foreground); font-weight: 600; }
     .stmt-info .stmt-filename {
         font-family: var(--font-mono);
-        font-size: 0.68rem;
-        opacity: 0.2;
+        font-size: 0.72rem;
+        color: var(--text-muted);
         margin-top: 0.6rem;
         word-break: break-all;
         max-width: 350px;
@@ -198,11 +198,11 @@
         padding-right: 1.75rem;
     }
     .stmt-hero dt {
-        font-size: 0.62rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.1em;
-        opacity: 0.4;
+        color: var(--text-muted);
         margin-bottom: 0.3rem;
     }
     .stmt-hero dd {
@@ -220,11 +220,11 @@
     }
     .stmt-count { text-align: right; }
     .stmt-count dt {
-        font-size: 0.62rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        opacity: 0.4;
+        color: var(--text-muted);
         margin-bottom: 0.2rem;
     }
     .stmt-count dd {
@@ -236,17 +236,20 @@
     }
     .stmt-count.is-matched dd { color: var(--clr-credit); }
     .stmt-count .count-sub {
-        font-size: 0.65rem;
-        opacity: 0.4;
+        font-size: 0.72rem;
+        color: var(--text-muted);
         font-weight: 500;
         margin-top: 0.15rem;
     }
 
     @media (max-width: 768px) {
         .stmt-summary { flex-direction: column; align-items: flex-start; padding: 1.25rem; gap: 1.25rem; }
-        .stmt-metrics { width: 100%; justify-content: space-between; }
+        .stmt-info { flex: none; }
+        .stmt-metrics { width: 100%; flex-wrap: wrap; gap: 1.25rem; }
+        .stmt-hero { padding-right: 0; text-align: left; }
         .stmt-hero dd { font-size: 1.6rem; }
-        .stmt-counts { padding-left: 1.25rem; }
+        .stmt-counts { padding-left: 0; border-left: 0; }
+        .stmt-count { text-align: left; }
     }
 
     .stmt-payments-card {
@@ -288,11 +291,11 @@
 
     .stmt-payments-metric dt {
         margin-bottom: 0.25rem;
-        font-size: 0.62rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.08em;
-        opacity: 0.45;
+        color: var(--text-muted);
     }
 
     .stmt-payments-metric dd {
@@ -309,7 +312,6 @@
         background: var(--surface-inset);
         color: inherit;
         border: 1px solid var(--border-light);
-        opacity: 0.7;
     }
 
     .stmt-payments-section {
@@ -364,7 +366,7 @@
         margin-top: 0.15rem;
         font-size: 0.72rem;
         line-height: 1.2;
-        opacity: 0.55;
+        color: var(--text-muted);
     }
 
     .stmt-payments-action-heading,
@@ -436,7 +438,7 @@
 {% endif %}
 
 <div class="stmt-header">
-    <h2>Statement #{{ upload.id }}</h2>
+    <h1>Statement #{{ upload.id }}</h1>
     <div class="stmt-header-actions">
         {% if upload.source_kind != "email_summary" %}
         <form method="post" action="/statements/{{ upload.id }}/reprocess" style="margin: 0;">
@@ -561,7 +563,7 @@
     <div class="stmt-payments-status">
         <dl class="stmt-payments-metric">
             <dt>Paid</dt>
-            <dd class="amt amt-credit">&#8377;{{ "%.2f"|format(upload.payment_paid_amount or 0) }}</dd>
+            <dd class="amt amt-credit">{{ upload.payment_paid_amount|inr_exact }}</dd>
         </dl>
         <dl class="stmt-payments-metric">
             <dt>Total due</dt>
@@ -575,7 +577,7 @@
             <dt>Status</dt>
             <dd>
                 {% if upload.payment_status == "paid" %}
-                <span class="badge success-outline">paid</span>
+                <span class="badge success">paid</span>
                 {% elif upload.payment_status == "partially_paid" %}
                 <span class="badge badge-pending">partially paid</span>
                 {% elif upload.payment_status == "late" %}
@@ -680,7 +682,7 @@
                         <th>Card</th>
                         <th>Txns</th>
                         <th>Reward Points</th>
-                        <th>Total</th>
+                        <th class="col-amount">Total</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -718,11 +720,11 @@
         <span class="text-sm text-muted">({{ payment_matched|length + payment_imported|length }} transactions)</span>
     </h3>
     {% if payment_imported %}
-    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Imported</h4>
+    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Imported</h4>
     {{ imported_table(payment_imported) }}
     {% endif %}
     {% if payment_matched %}
-    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Matched</h4>
+    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Matched</h4>
     {{ matched_table(payment_matched) }}
     {% endif %}
     {% if recon.payments_refunds_total is defined and recon.payments_refunds_total %}
@@ -757,7 +759,7 @@
                     {% else %}<span class="badge danger">{{ p.confidence|default("low") }}</span>{% endif %}
                 </td>
                 <td class="text-sm">{{ p.debit_date|default("&mdash;") }}</td>
-                <td><span class="badge danger">debit</span></td>
+                <td><span class="badge">debit</span></td>
                 <td class="amt amt-debit" style="text-align: right;">{% if p.debit_amount %}&#8377;{{ p.debit_amount }}{% else %}&mdash;{% endif %}</td>
                 <td class="text-sm">{{ p.debit_narration|default("&mdash;") }}</td>
                 <td rowspan="{{ 2 if p.credit_narration else 1 }}" class="amt" style="text-align: right;">&#8377;{{ p.amount_delta|default("0.00") }}</td>
@@ -766,7 +768,7 @@
             {% if p.credit_narration %}
             <tr>
                 <td class="text-sm">{{ p.credit_date|default("&mdash;") }}</td>
-                <td><span class="badge success">credit</span></td>
+                <td><span class="badge">credit</span></td>
                 <td class="amt amt-credit" style="text-align: right;">&#8377;{{ p.credit_amount }}</td>
                 <td class="text-sm">{{ p.credit_narration }}</td>
             </tr>
@@ -786,11 +788,11 @@
         <span class="text-sm text-muted">({{ adj_matched|length + adj_imported|length }} transactions)</span>
     </h3>
     {% if adj_imported %}
-    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Imported</h4>
+    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Imported</h4>
     {{ imported_table(adj_imported) }}
     {% endif %}
     {% if adj_matched %}
-    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Matched</h4>
+    <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Matched</h4>
     {{ matched_table(adj_matched) }}
     {% endif %}
     {% if recon.adjustments_debit_total or recon.adjustments_credit_total %}
@@ -826,12 +828,12 @@
         </h3>
 
         {% if group.imported %}
-        <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Imported <span class="text-sm text-muted">({{ group.imported|length }})</span></h4>
+        <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Imported <span class="text-sm text-muted">({{ group.imported|length }})</span></h4>
         {{ imported_table(group.imported) }}
         {% endif %}
 
         {% if group.matched %}
-        <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; opacity: 0.7;">Matched <span class="text-sm text-muted">({{ group.matched|length }})</span></h4>
+        <h4 style="font-size: 0.92rem; font-weight: 600; margin-bottom: 0.5rem; color: var(--text-muted);">Matched <span class="text-sm text-muted">({{ group.matched|length }})</span></h4>
         {{ matched_table(group.matched) }}
         {% endif %}
 

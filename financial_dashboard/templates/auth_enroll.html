@@ -2,7 +2,7 @@
 {% block title %}Add a passkey - Ledger{% endblock %}
 {% block content %}
 <article class="auth-card">
-    <h2>Add a passkey</h2>
+    <h1>Add a passkey</h1>
     <p class="auth-lead">{% if signed_in %}Add a passkey for another device.{% else %}Type the code from the server, then follow the prompt on your device.{% endif %}</p>
     <form data-passkey="enroll" data-next="{{ '/settings#passkeys' if signed_in else '/' }}">
         {% if not signed_in %}

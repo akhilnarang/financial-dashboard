@@ -4,12 +4,12 @@
 
 <div class="section-header">
     <div>
-        <h2>Net Worth</h2>
+        <h1>Net Worth</h1>
         <p class="text-sm text-muted" style="margin: 0;">As of {{ summary.as_of.strftime("%d %b %Y") }}</p>
     </div>
     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-        <a href="/cas/upload" role="button">Upload CAS</a>
-        <a href="/networth/manual" role="button" class="secondary">Manual Items</a>
+        <a href="/cas/upload" class="button">Upload CAS</a>
+        <a href="/networth/manual" class="button outline">Manual Items</a>
     </div>
 </div>
 
@@ -52,7 +52,7 @@
     {% for group in summary.groups %}
     <article style="margin-bottom: 1.5rem;">
         <div class="section-header" style="margin-bottom: 0.5rem;">
-            <h3 style="margin: 0; font-size: 1.05rem;">{{ group.category.replace("_", " ").title() }}</h3>
+            <h3 style="margin: 0; font-size: 1.05rem;">{{ group.category.replace("_", " ").title().replace("Cc ", "CC ") }}</h3>
             <span class="amt {% if group.kind == 'liability' %}amt-debit{% else %}amt-credit{% endif %}">{{ group.total|inr_compact }}</span>
         </div>
         <div class="table">

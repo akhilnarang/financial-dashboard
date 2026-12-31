@@ -3,7 +3,7 @@
 {% block content %}
 
 <div class="section-header">
-    <h2>Email Processing Log</h2>
+    <h1>Email Processing Log</h1>
     <div style="display: flex; align-items: center; gap: 1rem;">
         {% if failed_count > 0 %}
         <button
@@ -63,7 +63,7 @@
         href="/emails"
         aria-label="Clear filters"
         title="Clear filters"
-        style="display: inline-flex; align-items: center; justify-content: center; width: 2rem; min-width: 2rem; height: 2rem; padding: 0; border-radius: 999px; border: 1px solid #dc2626; color: #dc2626; text-decoration: none; font-size: 1rem; line-height: 1; align-self: flex-end;"
+        class="filter-clear"
     >&times;</a>
     {% endif %}
 </form>
@@ -126,11 +126,11 @@
 </figure>
 
 {% if total_pages > 1 %}
-<nav style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; font-size: 0.85rem;">
+<nav class="pagination" aria-label="Pages">
     <span class="text-muted">
         Showing {{ "{:,}".format((page - 1) * page_size + 1) }}&ndash;{{ "{:,}".format([page * page_size, total_count]|min) }} of {{ "{:,}".format(total_count) }}
     </span>
-    <span style="display: flex; gap: 0.25rem; align-items: center;">
+    <span class="pagination-links">
         {% if page > 1 %}
         <a href="/emails?{{ base_qs }}{% if base_qs %}&{% endif %}page={{ page - 1 }}">&laquo; Prev</a>
         {% endif %}
@@ -138,9 +138,9 @@
         {% for p in page_window %}
             {% if p - ns.prev > 1 %}<span class="text-muted">&hellip;</span>{% endif %}
             {% if p == page %}
-            <strong style="padding: 0.15rem 0.45rem; background: var(--bg-muted, #eee); border-radius: 4px;">{{ p }}</strong>
+            <strong aria-current="page">{{ p }}</strong>
             {% else %}
-            <a href="/emails?{{ base_qs }}{% if base_qs %}&{% endif %}page={{ p }}" style="padding: 0.15rem 0.45rem;">{{ p }}</a>
+            <a href="/emails?{{ base_qs }}{% if base_qs %}&{% endif %}page={{ p }}">{{ p }}</a>
             {% endif %}
             {% set ns.prev = p %}
         {% endfor %}

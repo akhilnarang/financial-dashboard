@@ -1,14 +1,14 @@
 <style>
     .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem 1.5rem; }
-    .detail-grid dt { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.45; margin-bottom: 0; }
+    .detail-grid dt { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 0; }
     .detail-grid dd { margin: 0 0 0.6rem 0; font-size: 0.9rem; }
-    .detail-grid dd:empty::after { content: "\2014"; opacity: 0.35; }
+    .detail-grid dd:empty::after { content: "\2014"; color: var(--text-muted); }
     .detail-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 0.75rem 0; letter-spacing: -0.02em; }
     .note-area { width: 100%; box-sizing: border-box; font-family: inherit; font-size: 0.88rem; padding: 0.5rem 0.65rem; border: 1px solid var(--border-light); border-radius: 6px; background: var(--surface-muted); resize: vertical; }
-    .note-status { font-size: 0.75rem; opacity: 0.5; margin-top: 0.25rem; min-height: 1.1em; }
+    .note-status { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.25rem; min-height: 1.1em; }
 </style>
 
-<h3 class="detail-title">Transaction #{{ txn.id }}</h3>
+{% if not hide_title %}<h3 class="detail-title">Transaction #{{ txn.id }}</h3>{% endif %}
 
 <dl class="detail-grid">
     <div>
@@ -23,16 +23,16 @@
         <dt>Direction</dt>
         <dd>
             {% if txn.direction == "debit" %}
-            <span class="badge danger">debit</span>
+            <span class="badge">debit</span>
             {% else %}
-            <span class="badge success">credit</span>
+            <span class="badge">credit</span>
             {% endif %}
         </dd>
     </div>
     <div>
         <dt>Amount</dt>
         <dd class="amt {% if txn.direction == 'debit' %}amt-debit{% else %}amt-credit{% endif %}" style="font-size: 1.1rem;">
-            {% if txn.voided %}<s>{% endif %}{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.currency|currency_symbol }}{{ "{:,.2f}".format(txn.amount) }}{% if txn.voided %}</s> <span class="badge">Voided</span>{% endif %}
+            {% if txn.voided %}<s>{% endif %}{% if txn.direction == "debit" %}&minus;{% else %}+{% endif %}{{ txn.amount|money_exact(txn.currency) }}{% if txn.voided %}</s> <span class="badge">Voided</span>{% endif %}
         </dd>
     </div>
     <div>
@@ -90,24 +90,24 @@
 
 {% if txn.account_id is none %}
 <div id="relink-block" style="margin-top: 1rem; padding: 0.75rem; border: 1px dashed var(--border-light); border-radius: 6px; background: var(--surface-muted);">
-    <label style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.4rem;">Link this transaction</label>
+    <div style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); display: block; margin-bottom: 0.4rem;">Link this transaction</div>
     {% if bank_accounts %}
     <script type="application/json" id="relink-bank-accounts">{{ bank_accounts | tojson }}</script>
     <div style="display: flex; gap: 0.5rem; align-items: stretch; flex-wrap: wrap;">
-        <select id="relink-account" class="note-area" style="flex: 1 1 12rem; min-width: 0;">
+        <select id="relink-account" aria-label="Account" class="note-area" style="flex: 1 1 12rem; min-width: 0;">
             <option value="">— pick {{ txn.bank }} account —</option>
             {% for a in bank_accounts %}
             <option value="{{ a.id }}">{{ a.label }}</option>
             {% endfor %}
         </select>
-        <select id="relink-card" class="note-area" style="flex: 1 1 10rem; min-width: 0;" disabled>
+        <select id="relink-card" aria-label="Card" class="note-area" style="flex: 1 1 10rem; min-width: 0;" disabled>
             <option value="">— no card —</option>
         </select>
         <button id="relink-submit" type="button" class="note-area" style="flex: 0 0 auto; cursor: pointer; padding: 0.4rem 1rem;" disabled>Link</button>
     </div>
     <div id="relink-status" class="note-status"></div>
     {% else %}
-    <div class="note-status" style="opacity: 0.8;">
+    <div class="note-status">
         No active {{ txn.bank }} accounts. <a href="/accounts">Create or re-enable one.</a>
     </div>
     {% endif %}
@@ -115,7 +115,7 @@
 {% endif %}
 
 <div style="margin-top: 1rem;">
-    <label style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.3rem;">Category</label>
+    <label for="txn-category" style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Category</label>
     <input id="txn-category" class="note-area" type="text" placeholder="e.g. Food & Dining" value="{{ txn.category or '' }}">
     <div id="category-status" class="note-status"></div>
     <div style="display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.35rem; align-items: center;">
@@ -128,7 +128,7 @@
         {% if txn.review_status == "pending" %}
         <span class="badge badge-pending">Needs review</span>
         {% elif txn.review_status == "resolved" %}
-        <span class="badge success-outline">Reviewed</span>
+        <span class="badge success">Reviewed</span>
         {% elif txn.review_status == "notified" %}
         <span class="badge">Notified</span>
         {% endif %}
@@ -142,13 +142,13 @@
 </div>
 
 <div style="margin-top: 1rem;">
-    <label for="detail-tags-{{ txn.id }}" style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.3rem;">Tags</label>
+    <label for="detail-tags-{{ txn.id }}" style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Tags</label>
     <input id="detail-tags-{{ txn.id }}" class="note-area" type="text" placeholder="e.g. 2026-trip, reimbursable" value="{{ txn.tags | map(attribute='tag') | join(', ') }}">
     <div id="tags-status" class="note-status"></div>
 </div>
 
 <div style="margin-top: 1rem;">
-    <label style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.55; display: block; margin-bottom: 0.3rem;">Note</label>
+    <label for="txn-note" style="font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); display: block; margin-bottom: 0.3rem;">Note</label>
     <textarea id="txn-note" class="note-area" rows="3" placeholder="Add a note...">{{ txn.note or '' }}</textarea>
     <div id="note-status" class="note-status"></div>
 </div>

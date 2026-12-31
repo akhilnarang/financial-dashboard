@@ -13,34 +13,34 @@
     .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
     .toggle .slider {
         position: absolute; inset: 0;
-        background: var(--border-light); border-radius: 999px;
+        border: 1px solid var(--text-muted); border-radius: 999px;
         cursor: pointer; transition: background 0.2s;
     }
     .toggle .slider::before {
-        content: ""; position: absolute; left: 3px; top: 3px;
-        width: 16px; height: 16px; background: white;
+        content: ""; position: absolute; left: 2px; top: 2px;
+        width: 16px; height: 16px; background: var(--text-muted);
         border-radius: 50%; transition: transform 0.2s;
     }
-    .toggle input:checked + .slider { background: var(--clr-credit); }
-    .toggle input:checked + .slider::before { transform: translateX(16px); }
-    .toggle input:focus-visible + .slider { outline: 2px solid var(--clr-credit); outline-offset: 2px; }
+    .toggle input:checked + .slider { background: var(--foreground); border-color: var(--foreground); }
+    .toggle input:checked + .slider::before { background: var(--background); transform: translateX(16px); }
+    .toggle input:focus-visible + .slider { outline: 2px solid var(--foreground); outline-offset: 2px; }
 
     .setting-row { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.5rem 0; }
     .setting-row + .setting-row { border-top: 1px solid var(--border-light); }
     .setting-label { flex: 1; min-width: 0; }
     .setting-label strong { font-size: 0.88rem; font-weight: 600; }
-    .setting-label small { display: block; margin-top: 0.1rem; opacity: 0.5; font-size: 0.78rem; line-height: 1.35; }
+    .setting-label small { display: block; margin-top: 0.1rem; color: var(--text-muted); font-size: 0.78rem; line-height: 1.35; }
 
     .pw-wrap { position: relative; }
     .pw-wrap input { padding-right: 2.75rem; width: 100%; }
     .pw-toggle {
         position: absolute; right: 0.5rem; top: 50%; transform: translateY(-50%);
-        background: none; border: none; cursor: pointer; color: inherit;
-        opacity: 0.4; padding: 0.25rem; font-size: 0.82rem; line-height: 1;
+        background: none; border: none; cursor: pointer; color: var(--text-muted);
+        padding: 0.25rem; font-size: 0.82rem; line-height: 1;
         z-index: 2; user-select: none; display: none;
     }
     .pw-wrap.has-value .pw-toggle { display: block; }
-    .pw-toggle:hover { opacity: 0.8; }
+    .pw-toggle:hover { color: inherit; }
 
     .inline-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; }
     .inline-fields label[data-field] { margin-block-end: 0; }
@@ -48,7 +48,7 @@
     .toast {
         position: fixed; bottom: 1.5rem; right: 1.5rem;
         padding: 0.65rem 1.25rem; border-radius: 8px;
-        font-size: 0.85rem; font-weight: 600; color: white;
+        font-size: 0.85rem; font-weight: 600; color: var(--background);
         z-index: 9999; opacity: 0; transform: translateY(0.5rem);
         transition: opacity 0.3s, transform 0.3s; pointer-events: none;
     }
@@ -57,7 +57,7 @@
 </style>
 
 <div class="section-header">
-    <h2>Settings</h2>
+    <h1>Settings</h1>
 </div>
 
 {% if errors %}
@@ -118,11 +118,11 @@
                 {% for s in toggle_fields %}
                 <div class="setting-row">
                     <label class="toggle">
-                        <input type="checkbox" name="{{ s.key }}" value="true" {% if s.value == "true" %}checked{% endif %}>
+                        <input type="checkbox" id="setting-{{ s.key|replace('.', '-') }}" name="{{ s.key }}" value="true" {% if s.value == "true" %}checked{% endif %}>
                         <span class="slider"></span>
                     </label>
                     <div class="setting-label">
-                        <strong>{{ s.label }}</strong>
+                        <label for="setting-{{ s.key|replace('.', '-') }}"><strong>{{ s.label }}</strong></label>
                         {% if s.description %}<small>{{ s.description }}</small>{% endif %}
                     </div>
                 </div>
@@ -209,7 +209,7 @@
         </table>
         {% endif %}
         <div style="display: flex; gap: 0.5rem; margin-top: 0.75rem;">
-            <a href="/auth/enroll" role="button">Add a passkey</a>
+            <a href="/auth/enroll" class="button">Add a passkey</a>
             <form method="post" action="/settings/sessions/end" style="margin: 0;" onsubmit="return confirm('Sign out every browser?');">
                 <button type="submit" class="outline">Sign out everywhere</button>
             </form>

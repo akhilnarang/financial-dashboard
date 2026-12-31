@@ -18,13 +18,12 @@
         font-size: 0.78rem; font-weight: 600; cursor: pointer;
         padding: 0.3rem 0.75rem; border-radius: 6px;
         margin: 0; transition: background 0.15s ease, color 0.15s ease;
-        opacity: 0.65;
+        color: var(--text-muted);
     }
     .type-toggle input { position: absolute; opacity: 0; pointer-events: none; }
     .type-toggle label:has(input:checked) {
         background: var(--nav-pill-active-bg);
         color: var(--nav-pill-active-fg);
-        opacity: 1;
     }
 
     .compact-form {
@@ -47,10 +46,10 @@
         position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%;
     }
     .file-picker .file-name {
-        flex: 1; opacity: 0.6; white-space: nowrap;
+        flex: 1; color: var(--text-muted); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis;
     }
-    .file-picker.has-file .file-name { opacity: 1; }
+    .file-picker.has-file .file-name { color: inherit; }
     .file-picker .browse-chip {
         font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
         letter-spacing: 0.04em; padding: 0.2rem 0.5rem; border-radius: 4px;
@@ -72,7 +71,7 @@
 </style>
 
 <div class="section-header">
-    <h2>Statements</h2>
+    <h1>Statements</h1>
     <div style="display: flex; align-items: center; gap: 0.75rem;">
         <span class="result-count">{{ uploads|length }} result{{ "s" if uploads|length != 1 }}</span>
         <form method="post" action="/statements/reprocess-failed" style="margin: 0;">
@@ -178,7 +177,7 @@
         href="/statements"
         aria-label="Clear filters"
         title="Clear filters"
-        style="display: inline-flex; align-items: center; justify-content: center; width: 2rem; min-width: 2rem; height: 2rem; padding: 0; border-radius: 999px; border: 1px solid #dc2626; color: #dc2626; text-decoration: none; font-size: 1rem; line-height: 1; align-self: flex-end;"
+        class="filter-clear"
     >&times;</a>
     {% endif %}
 </form>
@@ -210,7 +209,7 @@
                 {% set delete_url = '/statements/bank/' ~ u.id ~ '/delete' if is_bank else '/statements/' ~ u.id ~ '/delete' %}
                 <tr class="row-link">
                     <td class="text-sm"><a href="{{ detail_url }}" class="row-link-anchor">{{ u.created_at.strftime("%d %b %Y %H:%M") if u.created_at else "&mdash;"|safe }}</a></td>
-                    <td><span class="badge{% if is_bank %} badge-pending{% endif %}">{{ "Bank" if is_bank else "CC" }}</span></td>
+                    <td><span class="badge">{{ "Bank" if is_bank else "CC" }}</span></td>
                     <td><span class="badge">{{ u.bank }}</span></td>
                     <td class="text-sm">{% if u.account %}<a href="/accounts/{{ u.account.id }}/edit" onclick="event.stopPropagation()">{{ u.account.label }}</a>{% else %}&mdash;{% endif %}</td>
                     <td class="text-sm text-muted">

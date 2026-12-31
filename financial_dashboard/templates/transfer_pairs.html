@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Transfer pairs - Ledger{% endblock %}
 {% block content %}
-<div class="section-header"><h2>Unpaired self-transfers</h2></div>
+<div class="section-header"><h1>Unpaired self-transfers</h1></div>
 <p class="text-sm text-muted">Each leg has no other leg on your bank accounts. A candidate has the same amount, the opposite direction and a date within 3 days. Pair makes the candidate a self-transfer.</p>
 
 {% if error %}
@@ -12,7 +12,7 @@
 
 <div class="table" style="overflow-x:auto;">
 <table>
-    <thead><tr><th>Date</th><th>Row</th><th>Account</th><th>Direction</th><th>Amount</th><th>Category</th><th>Counterparty</th><th></th></tr></thead>
+    <thead><tr><th>Date</th><th>Row</th><th>Account</th><th>Direction</th><th class="col-amount">Amount</th><th>Category</th><th>Counterparty</th><th></th></tr></thead>
     <tbody>
     {% for s in suggestions %}
     <tr>

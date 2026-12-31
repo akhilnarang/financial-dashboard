@@ -127,16 +127,16 @@ const trend = async () => {
         // three stacked "₹0" labels on one gridline read as a rendering fault
         // rather than as an empty month.
         const ticks = [...new Set([max, (max + min) / 2, min])].map((t) =>
-            `<text x="${padLeft - 5}" y="${(yOf(t) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="currentColor" opacity="0.55">${fmtINR(t)}</text>` +
+            `<text x="${padLeft - 5}" y="${(yOf(t) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtINR(t)}</text>` +
             `<line x1="${padLeft}" x2="${width - padRight}" y1="${yOf(t).toFixed(1)}" y2="${yOf(t).toFixed(1)}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="2 3" />`
         ).join("");
         const zeroLine = `<line x1="${padLeft}" x2="${width - padRight}" y1="${zeroY.toFixed(1)}" y2="${zeroY.toFixed(1)}" stroke="currentColor" stroke-opacity="0.25" />`;
         const xLabels =
-            `<text x="${padLeft}" y="${height - 12}" text-anchor="start" font-size="9" fill="currentColor" opacity="0.55">${fmtMonth(values[0].month)}</text>` +
-            `<text x="${width - padRight}" y="${height - 12}" text-anchor="end" font-size="9" fill="currentColor" opacity="0.55">${fmtMonth(values[values.length - 1].month)}</text>`;
+            `<text x="${padLeft}" y="${height - 12}" text-anchor="start" font-size="9" fill="var(--text-muted)">${fmtMonth(values[0].month)}</text>` +
+            `<text x="${width - padRight}" y="${height - 12}" text-anchor="end" font-size="9" fill="var(--text-muted)">${fmtMonth(values[values.length - 1].month)}</text>`;
         const legend = series.map((s, j) =>
             `<rect x="${(padLeft + j * 96).toFixed(1)}" y="${height - 8}" width="7" height="7" fill="${s.color}" opacity="0.85" />` +
-            `<text x="${(padLeft + j * 96 + 11).toFixed(1)}" y="${height - 2}" font-size="9" fill="currentColor" opacity="0.55">${s.label}</text>`
+            `<text x="${(padLeft + j * 96 + 11).toFixed(1)}" y="${height - 2}" font-size="9" fill="var(--text-muted)">${s.label}</text>`
         ).join("");
 
         // One transparent, full-height hit area per month, laid over the bars and
@@ -173,7 +173,7 @@ const trend = async () => {
     caption.innerHTML =
         `<span>${fmtMonth(values[0].month)} &rarr; ${fmtMonth(values[values.length - 1].month)} &middot; bank accounts, cash basis</span>` +
         `<span>` + series.map((s, j) => `${s.label}: <strong>${fmtINR(totals[j])}</strong>`).join(" &middot; ") +
-        ` &middot; <span class="text-sm text-muted">hover to inspect &middot; click a month to set the range</span></span>`;
+        ` &middot; hover to inspect &middot; click a month to set the range</span>`;
 
     const showHover = (clientX, clientY) => {
         if (!bars.length) return;
@@ -374,9 +374,9 @@ const breakdown = () => {
             const opacity = r.total < 0 ? 0.45 : 0.85;
             const inner =
                 `<rect x="0" y="${y.toFixed(1)}" width="${width}" height="${rowH}" fill="transparent" />` +
-                `<text x="${labelW - 6}" y="${(y + barH - 1).toFixed(1)}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.75">${esc(clip(r.label))}</text>` +
+                `<text x="${labelW - 6}" y="${(y + barH - 1).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text-muted)">${esc(clip(r.label))}</text>` +
                 `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(w, 1).toFixed(1)}" height="${barH}" fill="${r.color}" opacity="${opacity}" rx="2" />` +
-                `<text x="${(r.total >= 0 ? x + w + 4 : x - 4).toFixed(1)}" y="${(y + barH - 1).toFixed(1)}" text-anchor="${r.total >= 0 ? "start" : "end"}" font-size="9" fill="currentColor" opacity="0.6">${esc(amount)}</text>`;
+                `<text x="${(r.total >= 0 ? x + w + 4 : x - 4).toFixed(1)}" y="${(y + barH - 1).toFixed(1)}" text-anchor="${r.total >= 0 ? "start" : "end"}" font-size="9" fill="var(--text-muted)">${esc(amount)}</text>`;
             const aria = `${esc(r.label)}: ${esc(amount)}, ${r.count} transactions`;
             // A bar with no rendered row to take its link from still gets drawn — a
             // silently missing bar would be money off the chart — it just is not

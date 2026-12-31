@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from financial_dashboard.core.templating import format_inr_exact
+from financial_dashboard.core.templating import format_inr_compact, format_inr_exact
 
 
 @pytest.mark.parametrize(
@@ -27,3 +27,15 @@ def test_format_inr_exact_rejects_float():
     with pytest.raises(TypeError):
         format_inr_exact(2.675)
     assert format_inr_exact(Decimal("2.675")) == "₹2.68"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("-77"), "-₹77.00"),
+        (Decimal("-340000"), "-₹3.4L"),
+        (Decimal("12500000"), "₹1.25Cr"),
+    ],
+)
+def test_format_inr_compact_puts_the_sign_before_the_symbol(value, expected):
+    assert format_inr_compact(value) == expected

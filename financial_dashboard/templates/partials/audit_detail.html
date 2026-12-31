@@ -4,7 +4,7 @@
 {% set row = detail.interaction %}
 {% macro json_view(raw) %}{% set block = json_block(raw) %}<pre class="audit-json"{% if block.tree is not none %} data-json-viewer data-compact="{{ block.compact }}" data-tree="{{ block.tree }}"{% endif %}>{{ block.text }}</pre>{% endmacro %}
 <div class="section-header" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem;">
-    <h2 style="margin:0;">Audit interaction #{{ row.id }}</h2>
+    <h1 style="margin:0;">Audit interaction #{{ row.id }}</h1>
     <a href="/audit">&larr; All audit interactions</a>
 </div>
 
