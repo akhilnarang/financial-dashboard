@@ -90,6 +90,7 @@ from financial_dashboard.services.assistant.intent_policy import (
     has_global_no_change,
     has_non_mutating_intent,
     is_assistant_write_request,
+    is_card_bill_only,
     is_confirmation_only,
     is_direct_affirmative,
     parse_instruction,
@@ -139,7 +140,11 @@ from financial_dashboard.services.categorization.decision_lifecycle import (
     supersede_active_decisions,
 )
 from financial_dashboard.services.categorization.normalize import normalize_text
-from financial_dashboard.services.categorization.slugs import MANUAL_ONLY_SLUGS
+from financial_dashboard.services.categorization.slugs import (
+    CREDIT_CARD_ACCOUNT_TYPE,
+    CREDIT_CARD_PAYMENT_SLUG,
+    MANUAL_ONLY_SLUGS,
+)
 from financial_dashboard.services.screenshot_transactions import (
     ACCOUNT_FIELD,
     ScreenshotReview,
@@ -389,6 +394,61 @@ def _without(call: ApplyTransactionChanges, field: str) -> ApplyTransactionChang
     return call.model_copy(update={"changes": changes})
 
 
+async def _account_type(session: AsyncSession, account_id: int | None) -> str | None:
+    """Read the type of an account.
+
+    Args:
+        session: The database session to read from.
+        account_id: The id of the account, or None.
+
+    Returns:
+        The account type, or None when there is no account.
+    """
+    account = await session.get(Account, account_id) if account_id is not None else None
+    return account.type if account is not None else None
+
+
+async def _card_bill_change(
+    session: AsyncSession, target: AssistantTransaction | None, user_message: str
+) -> ToolCalls | None:
+    """Build the change for a reply that says only "CC bill".
+
+    The model can give a different answer for the same reply, so the server does
+    not use that answer.
+
+    Args:
+        session: The database session to read from.
+        target: The trusted transaction target, or None.
+        user_message: The text of the current turn.
+
+    Returns:
+        The change of the note and the category for a bank debit, else None. A
+        note that already holds the reply stays the same.
+    """
+    if (
+        target is None
+        or not is_card_bill_only(user_message)
+        or target.direction != "debit"
+        or await _account_type(session, target.account_id) == CREDIT_CARD_ACCOUNT_TYPE
+    ):
+        return None
+    text = user_message.strip()
+    has_note = text.lower() in (target.note or "").lower()
+    return ToolCalls(
+        outcome="tool_calls",
+        calls=[
+            ApplyTransactionChanges(
+                name="apply_transaction_changes",
+                transaction_id=target.id,
+                changes=TransactionChanges(
+                    note=None if has_note else AppendTextValue(op="append", value=text),
+                    category=CategoryPatch(op="set", value=CREDIT_CARD_PAYMENT_SLUG),
+                ),
+            )
+        ],
+    )
+
+
 async def current_transaction_state_hash(
     session: AsyncSession, transaction_id: int
 ) -> str | None:
@@ -404,10 +464,7 @@ async def current_transaction_state_hash(
     txn = await session.get(Transaction, transaction_id)
     if txn is None:
         return None
-    account_type = None
-    if txn.account_id is not None:
-        account = await session.get(Account, txn.account_id)
-        account_type = account.type if account is not None else None
+    account_type = await _account_type(session, txn.account_id)
     return compute_input_hash(build_input_payload(txn, account_type))
 
 
@@ -648,6 +705,7 @@ async def run_turn(
         if isinstance(response, RequestPacks):
             packs |= set(response.packs)
             continue
+        response = await _card_bill_change(session, target, user_message) or response
         writes_target = (
             isinstance(response, CategoryProposal)
             or isinstance(response, Clarification)
@@ -1406,10 +1464,7 @@ async def _fitting_slugs(
 
     A manual-only slug never fits a guess; the owner sets it by naming it.
     """
-    account_type = None
-    if target.account_id is not None:
-        account = await session.get(Account, target.account_id)
-        account_type = account.type if account is not None else None
+    account_type = await _account_type(session, target.account_id)
     return [
         slug
         for slug in slugs

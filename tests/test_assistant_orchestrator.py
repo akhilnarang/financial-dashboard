@@ -34,6 +34,7 @@ from financial_dashboard.services.assistant.contracts import (
     Error,
     RequestPacks,
     ToolCalls,
+    parse_response,
 )
 from financial_dashboard.services.assistant.conversations import start_conversation
 from financial_dashboard.services.assistant.message_context import (
@@ -565,6 +566,143 @@ async def test_unnamed_category_is_offered_as_a_button(session, message, note, s
     assert isinstance(result.response, CategoryProposal)
     assert [c.slug for c in result.response.candidates] == ["food"]
     assert result.decision_id is not None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    (
+        "message",
+        "direction",
+        "account_type",
+        "old_note",
+        "outcome",
+        "guess",
+        "offered",
+        "note",
+    ),
+    [
+        (
+            "CC bill",
+            "debit",
+            "bank_account",
+            None,
+            "tool_calls",
+            ("Card dues", "expense"),
+            "credit_card_payment",
+            "CC bill",
+        ),
+        (
+            "credit card bill payment",
+            "debit",
+            "bank_account",
+            "Old note",
+            "category_proposal",
+            (None, "expense"),
+            "credit_card_payment",
+            "Old note · credit card bill payment",
+        ),
+        (
+            "cc payment",
+            "debit",
+            "bank_account",
+            "Old note · CC payment",
+            "tool_calls",
+            ("cc payment", "expense"),
+            "credit_card_payment",
+            "Old note · CC payment",
+        ),
+        (
+            "Mom paid my CC bill",
+            "debit",
+            "bank_account",
+            None,
+            "tool_calls",
+            ("Mom paid my CC bill", "family"),
+            "family",
+            "Mom paid my CC bill",
+        ),
+        (
+            "CC bill?",
+            "debit",
+            "bank_account",
+            None,
+            "category_proposal",
+            (None, "expense"),
+            "expense",
+            None,
+        ),
+        (
+            "CC bill",
+            "credit",
+            "bank_account",
+            None,
+            "tool_calls",
+            ("CC bill", "repayment"),
+            "repayment",
+            "CC bill",
+        ),
+        (
+            "CC bill",
+            "debit",
+            "credit_card",
+            None,
+            "tool_calls",
+            ("CC bill", "shopping"),
+            "shopping",
+            "CC bill",
+        ),
+    ],
+)
+async def test_a_card_bill_reply_offers_the_card_payment_category(
+    session, message, direction, account_type, old_note, outcome, guess, offered, note
+):
+    guessed_note, guessed_slug = guess
+    for slug in {guessed_slug, "credit_card_payment"}:
+        await ensure_category(session, slug)
+    account = Account(bank="testbank", label="Account", type=account_type)
+    session.add(account)
+    await session.flush()
+    txn = Transaction(
+        bank="testbank",
+        email_type="test",
+        direction=direction,
+        amount=10,
+        account_id=account.id,
+        note=old_note,
+    )
+    session.add(txn)
+    await session.flush()
+    answers = {
+        "tool_calls": {
+            "calls": [
+                {
+                    "name": "apply_transaction_changes",
+                    "transaction_id": txn.id,
+                    "changes": {
+                        "note": {"op": "set", "value": guessed_note},
+                        "category": {"op": "set", "value": guessed_slug},
+                    },
+                }
+            ]
+        },
+        "category_proposal": {
+            "transaction_id": txn.id,
+            "explanation": "Which one?",
+            "candidates": [
+                {"slug": guessed_slug, "reason": "Guess.", "confidence": 0.5}
+            ],
+        },
+    }
+    provider = FakeProvider([parse_response({"outcome": outcome, **answers[outcome]})])
+
+    result = await run_turn(
+        session, provider, user_message=message, transaction_id=txn.id
+    )
+
+    assert isinstance(result.response, CategoryProposal)
+    assert [c.slug for c in result.response.candidates] == [offered]
+    assert txn.note == note
+    assert txn.category is None
 
 
 @pytest.mark.anyio
