@@ -34,7 +34,6 @@ from financial_dashboard.services.assistant.contracts import (
     Error,
     RequestPacks,
     ToolCalls,
-    parse_response,
 )
 from financial_dashboard.services.assistant.conversations import start_conversation
 from financial_dashboard.services.assistant.message_context import (
@@ -568,96 +567,15 @@ async def test_unnamed_category_is_offered_as_a_button(session, message, note, s
     assert result.decision_id is not None
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    (
-        "message",
-        "direction",
-        "account_type",
-        "old_note",
-        "outcome",
-        "guess",
-        "offered",
-        "note",
-    ),
-    [
-        (
-            "CC bill",
-            "debit",
-            "bank_account",
-            None,
-            "tool_calls",
-            ("Card dues", "expense"),
-            "credit_card_payment",
-            "CC bill",
-        ),
-        (
-            "credit card bill payment",
-            "debit",
-            "bank_account",
-            "Old note",
-            "category_proposal",
-            (None, "expense"),
-            "credit_card_payment",
-            "Old note · credit card bill payment",
-        ),
-        (
-            "cc payment",
-            "debit",
-            "bank_account",
-            "Old note · CC payment",
-            "tool_calls",
-            ("cc payment", "expense"),
-            "credit_card_payment",
-            "Old note · CC payment",
-        ),
-        (
-            "Mom paid my CC bill",
-            "debit",
-            "bank_account",
-            None,
-            "tool_calls",
-            ("Mom paid my CC bill", "family"),
-            "family",
-            "Mom paid my CC bill",
-        ),
-        (
-            "CC bill?",
-            "debit",
-            "bank_account",
-            None,
-            "category_proposal",
-            (None, "expense"),
-            "expense",
-            None,
-        ),
-        (
-            "CC bill",
-            "credit",
-            "bank_account",
-            None,
-            "tool_calls",
-            ("CC bill", "repayment"),
-            "repayment",
-            "CC bill",
-        ),
-        (
-            "CC bill",
-            "debit",
-            "credit_card",
-            None,
-            "tool_calls",
-            ("CC bill", "shopping"),
-            "shopping",
-            "CC bill",
-        ),
-    ],
-)
-async def test_a_card_bill_reply_offers_the_card_payment_category(
-    session, message, direction, account_type, old_note, outcome, guess, offered, note
-):
-    guessed_note, guessed_slug = guess
-    for slug in {guessed_slug, "credit_card_payment"}:
+async def reply_target(session, direction, account_type="bank_account", note=None):
+    """Add a row that a reply is about, and the categories of the reply rules."""
+    for slug in (
+        "cashback_rewards",
+        "cc_payment",
+        "credit_card_payment",
+        "dining",
+        "self_transfer",
+    ):
         await ensure_category(session, slug)
     account = Account(bank="testbank", label="Account", type=account_type)
     session.add(account)
@@ -668,41 +586,102 @@ async def test_a_card_bill_reply_offers_the_card_payment_category(
         direction=direction,
         amount=10,
         account_id=account.id,
-        note=old_note,
+        note=note,
     )
     session.add(txn)
     await session.flush()
-    answers = {
-        "tool_calls": {
-            "calls": [
-                {
-                    "name": "apply_transaction_changes",
-                    "transaction_id": txn.id,
-                    "changes": {
-                        "note": {"op": "set", "value": guessed_note},
-                        "category": {"op": "set", "value": guessed_slug},
-                    },
-                }
-            ]
-        },
-        "category_proposal": {
-            "transaction_id": txn.id,
-            "explanation": "Which one?",
-            "candidates": [
-                {"slug": guessed_slug, "reason": "Guess.", "confidence": 0.5}
-            ],
-        },
-    }
-    provider = FakeProvider([parse_response({"outcome": outcome, **answers[outcome]})])
+    return txn
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("message", "direction", "old_note", "offered", "saved", "note"),
+    [
+        ("CC bill", "debit", None, "credit_card_payment", None, "CC bill"),
+        (
+            "credit card bill payment",
+            "debit",
+            "Old note",
+            "credit_card_payment",
+            None,
+            "Old note · credit card bill payment",
+        ),
+        (
+            "cc bill payment",
+            "debit",
+            "Old · CC bill payment",
+            "credit_card_payment",
+            None,
+            "Old · CC bill payment",
+        ),
+        ("cc payment", "debit", None, None, "cc_payment", None),
+        ("Self", "credit", "By myself", "self_transfer", None, "By myself · Self"),
+        ("cashback", "credit", None, "cashback_rewards", None, "cashback"),
+        ("Self transfer", "debit", "Old note", None, "self_transfer", "Old note"),
+    ],
+)
+async def test_a_reply_rule_answers_without_the_model(
+    session, message, direction, old_note, offered, saved, note
+):
+    txn = await reply_target(session, direction, note=old_note)
 
     result = await run_turn(
-        session, provider, user_message=message, transaction_id=txn.id
+        session, FakeProvider([]), user_message=message, transaction_id=txn.id
     )
 
-    assert isinstance(result.response, CategoryProposal)
-    assert [c.slug for c in result.response.candidates] == [offered]
-    assert txn.note == note
-    assert txn.category is None
+    candidates = getattr(result.response, "candidates", [])
+    assert [c.slug for c in candidates] == ([offered] if offered else [])
+    assert (txn.category, txn.note) == (saved, note)
+    assert result.provider == "rules"
+
+
+@pytest.mark.anyio
+async def test_a_reply_rule_corrects_the_category_that_the_bot_offered(session):
+    txn = await reply_target(session, "debit")
+    first = await run_turn(
+        session, FakeProvider([]), user_message="CC bill", transaction_id=txn.id
+    )
+
+    await run_turn(
+        session,
+        FakeProvider([]),
+        user_message="dining",
+        transaction_id=txn.id,
+        replied_text=_response_text(first, txn.id),
+    )
+
+    assert (txn.category, txn.note) == ("dining", "CC bill")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("message", "direction", "account_type", "replied_text"),
+    [
+        ("Mom paid my CC bill", "debit", "bank_account", None),
+        ("CC bill?", "debit", "bank_account", None),
+        ("CC bill", "credit", "bank_account", None),
+        ("CC bill", "debit", "credit_card", None),
+        ("credit card payment", "debit", "credit_card", None),
+        ("cashback", "debit", "bank_account", None),
+        ("dining", "debit", "bank_account", "Which category must the rule set?"),
+    ],
+)
+async def test_the_model_reads_a_reply_that_no_rule_fits(
+    session, message, direction, account_type, replied_text
+):
+    txn = await reply_target(session, direction, account_type)
+    answer = Answer(outcome="answer", text="From the model.")
+
+    result = await run_turn(
+        session,
+        FakeProvider([answer]),
+        user_message=message,
+        transaction_id=txn.id,
+        replied_text=replied_text,
+    )
+
+    assert result.response == answer
+    assert (txn.category, txn.note) == (None, None)
 
 
 @pytest.mark.anyio

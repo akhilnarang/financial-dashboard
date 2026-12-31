@@ -90,7 +90,6 @@ from financial_dashboard.services.assistant.intent_policy import (
     has_global_no_change,
     has_non_mutating_intent,
     is_assistant_write_request,
-    is_card_bill_only,
     is_confirmation_only,
     is_direct_affirmative,
     parse_instruction,
@@ -139,12 +138,9 @@ from financial_dashboard.services.categorization.vocabulary import (
 from financial_dashboard.services.categorization.decision_lifecycle import (
     supersede_active_decisions,
 )
+from financial_dashboard.services.assistant.reply_rules import match_reply
 from financial_dashboard.services.categorization.normalize import normalize_text
-from financial_dashboard.services.categorization.slugs import (
-    CREDIT_CARD_ACCOUNT_TYPE,
-    CREDIT_CARD_PAYMENT_SLUG,
-    MANUAL_ONLY_SLUGS,
-)
+from financial_dashboard.services.categorization.slugs import MANUAL_ONLY_SLUGS
 from financial_dashboard.services.screenshot_transactions import (
     ACCOUNT_FIELD,
     ScreenshotReview,
@@ -408,45 +404,23 @@ async def _account_type(session: AsyncSession, account_id: int | None) -> str | 
     return account.type if account is not None else None
 
 
-async def _card_bill_change(
-    session: AsyncSession, target: AssistantTransaction | None, user_message: str
-) -> ToolCalls | None:
-    """Build the change for a reply that says only "CC bill".
-
-    The model can give a different answer for the same reply, so the server does
-    not use that answer.
+async def _replied_text(
+    session: AsyncSession, interaction_id: int | None
+) -> str | None:
+    """Read the bot text that the user replied to.
 
     Args:
         session: The database session to read from.
-        target: The trusted transaction target, or None.
-        user_message: The text of the current turn.
+        interaction_id: The interaction that the user replied to, or None.
 
     Returns:
-        The change of the note and the category for a bank debit, else None. A
-        note that already holds the reply stays the same.
+        The text, which is empty when the bot stored none. None when the message
+        is not a turn, such as a transaction alert.
     """
-    if (
-        target is None
-        or not is_card_bill_only(user_message)
-        or target.direction != "debit"
-        or await _account_type(session, target.account_id) == CREDIT_CARD_ACCOUNT_TYPE
-    ):
+    if interaction_id is None:
         return None
-    text = user_message.strip()
-    has_note = text.lower() in (target.note or "").lower()
-    return ToolCalls(
-        outcome="tool_calls",
-        calls=[
-            ApplyTransactionChanges(
-                name="apply_transaction_changes",
-                transaction_id=target.id,
-                changes=TransactionChanges(
-                    note=None if has_note else AppendTextValue(op="append", value=text),
-                    category=CategoryPatch(op="set", value=CREDIT_CARD_PAYMENT_SLUG),
-                ),
-            )
-        ],
-    )
+    replied = await session.get(AuditInteraction, interaction_id)
+    return (replied.assistant_text if replied is not None else None) or ""
 
 
 async def current_transaction_state_hash(
@@ -546,6 +520,7 @@ async def run_turn(
     conversation_id: int | None = None,
     interaction_id: int | None = None,
     history: Sequence[dict[str, str]] = (),
+    replied_text: str | None = None,
     categories: Sequence[str] = (),
     direction_policy: DirectionPolicy = DirectionPolicy.INFERRED_STRICT,
     authorized_chat_id: int | None = None,
@@ -555,12 +530,13 @@ async def run_turn(
 
     Args:
         session: The database session. The caller commits.
-        provider: The model provider.
+        provider: The model provider. A turn that a reply rule answers does not use it.
         user_message: The text of the current user turn.
         transaction_id: The transaction that the turn is about, or None.
         conversation_id: The conversation of the turn, or None.
         interaction_id: The audit interaction of the turn, or None.
         history: The earlier turns of the conversation.
+        replied_text: The text of the bot turn that the user replied to, or None.
         categories: The category slugs to offer. Empty means the active slugs.
         direction_policy: How to treat a category that does not fit the direction of the
             transaction.
@@ -660,6 +636,17 @@ async def run_turn(
         if target is not None
         else ()
     )
+    rule_result = (
+        match_reply(
+            user_message,
+            target,
+            account_type=await _account_type(session, target.account_id),
+            fitting_slugs=fitting_categories,
+            replied_text=replied_text,
+        )
+        if target is not None
+        else None
+    )
     packs: frozenset[PackName] = choose_packs(
         [user_message, *(turn["text"] for turn in history if turn["role"] == "user")],
         has_target=target is not None,
@@ -687,7 +674,7 @@ async def run_turn(
             )
         calls_used += 1
         try:
-            result = await provider.complete(prompt_context)
+            result = rule_result or await provider.complete(prompt_context)
             last_result = result
             prompt_records.append(result.prompt)
             output_records.append(
@@ -705,7 +692,6 @@ async def run_turn(
         if isinstance(response, RequestPacks):
             packs |= set(response.packs)
             continue
-        response = await _card_bill_change(session, target, user_message) or response
         writes_target = (
             isinstance(response, CategoryProposal)
             or isinstance(response, Clarification)
@@ -2702,6 +2688,9 @@ async def _process_text_interaction(
                         conversation_id=conversation.id,
                         interaction_id=interaction_id,
                         history=await _history(session, conversation.id),
+                        replied_text=await _replied_text(
+                            session, replied_to_interaction_id
+                        ),
                         authorized_chat_id=recipient_chat_id,
                         renew_lease=renew_owned_lease,
                     )

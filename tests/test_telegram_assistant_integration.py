@@ -631,6 +631,74 @@ async def test_chat_change_during_provider_work_cancels_interaction(
 
 
 @pytest.mark.anyio
+async def test_a_category_name_that_answers_an_older_question_goes_to_the_model(
+    session, monkeypatch
+):
+    """A newer saved turn must not let a rule take the answer to that question."""
+    transaction = Transaction(
+        bank="hdfc", email_type="purchase", direction="debit", amount="10.00"
+    )
+    conversation = TelegramConversation(
+        chat_id=77,
+        started_by="reply",
+        status="active",
+        expires_at=datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1),
+    )
+    session.add_all(
+        [
+            Setting(key="telegram.chat_id", value="77"),
+            Category(slug="dining", active=True),
+            transaction,
+            conversation,
+        ]
+    )
+    await session.flush()
+    question, saved, reply = (
+        AuditInteraction(
+            inbound_chat_id=77,
+            trigger="reply",
+            conversation_id=conversation.id,
+            transaction_id=transaction.id,
+            **values,
+        )
+        for values in (
+            {"status": "delivered", "assistant_text": "Which category for the rule?"},
+            {
+                "status": "delivered",
+                "assistant_text": f"Saved note for #{transaction.id}.",
+            },
+            {"status": "processing", "worker_token": "worker"},
+        )
+    )
+    session.add_all([question, saved, reply])
+    await session.commit()
+    maker = async_sessionmaker(
+        session.bind, class_=AsyncSession, expire_on_commit=False
+    )
+    monkeypatch.setattr(db_package, "async_session", maker)
+    monkeypatch.setattr(
+        "financial_dashboard.services.assistant.orchestrator._provider_from_application_settings",
+        _answer_provider,
+    )
+    monkeypatch.setattr(telegram, "tg_app", None)
+
+    await _process_text_interaction(
+        interaction_id=reply.id,
+        worker_token="worker",
+        conversation_id=conversation.id,
+        transaction_id=transaction.id,
+        user_text="dining",
+        replied_to_interaction_id=question.id,
+        recipient_chat_id=77,
+    )
+
+    async with maker() as verification:
+        assert (await verification.get(Transaction, transaction.id)).category is None
+        answered = await verification.get(AuditInteraction, reply.id)
+    assert answered.assistant_text == _ANSWER
+
+
+@pytest.mark.anyio
 async def test_provider_configuration_failure_is_persisted_for_delivery(
     session, monkeypatch
 ):
