@@ -23,6 +23,8 @@ _CONFIRMATION_ONLY = re.compile(
     r"(?:no|ok|okay|yes|yeah|yep|yup|sure|correct|right|exactly|same"
     r"|it|that|that one|the one)"
 )
+# A reply that says only "card bill". Match on normalized text.
+_CARD_BILL_ONLY = re.compile(r"(?:cc|credit card) bill(?: payment)?")
 _REFERENCE_DIGITS = re.compile(r"\d{7,}")
 _ASSISTANT_WRITE_CUE = re.compile(
     r"\b(?:create|make|add|record|log|track|link|settle|settled|mark|write\s+off|"
@@ -279,6 +281,18 @@ def is_confirmation_only(text: str) -> bool:
         True when the reply holds no other words.
     """
     return bool(_CONFIRMATION_ONLY.fullmatch(normalize_text(text)))
+
+
+def is_card_bill_only(text: str) -> bool:
+    """Tell if a reply only says that the payment is a card bill, such as "CC bill".
+
+    Args:
+        text: The text of the user turn.
+
+    Returns:
+        True when the reply holds no other words.
+    """
+    return bool(_CARD_BILL_ONLY.fullmatch(normalize_text(text)))
 
 
 def _safe_shorthand_note(payload: str) -> bool:
