@@ -570,40 +570,94 @@ async def test_unnamed_category_is_offered_as_a_button(session, message, note, s
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("message", "direction", "account_type", "outcome", "guess", "offered"),
+    (
+        "message",
+        "direction",
+        "account_type",
+        "old_note",
+        "outcome",
+        "guess",
+        "offered",
+        "note",
+    ),
     [
         (
             "CC bill",
             "debit",
             "bank_account",
+            None,
             "tool_calls",
-            "expense",
+            ("Card dues", "expense"),
             "credit_card_payment",
+            "CC bill",
         ),
         (
-            "credit card bill",
+            "credit card bill payment",
             "debit",
             "bank_account",
+            "Old note",
             "category_proposal",
-            "expense",
+            (None, "expense"),
             "credit_card_payment",
+            "Old note · credit card bill payment",
+        ),
+        (
+            "cc payment",
+            "debit",
+            "bank_account",
+            "Old note · CC payment",
+            "tool_calls",
+            ("cc payment", "expense"),
+            "credit_card_payment",
+            "Old note · CC payment",
         ),
         (
             "Mom paid my CC bill",
             "debit",
             "bank_account",
+            None,
             "tool_calls",
+            ("Mom paid my CC bill", "family"),
             "family",
-            "family",
+            "Mom paid my CC bill",
         ),
-        ("CC bill", "credit", "bank_account", "tool_calls", "repayment", "repayment"),
-        ("CC bill", "debit", "credit_card", "tool_calls", "shopping", "shopping"),
+        (
+            "CC bill?",
+            "debit",
+            "bank_account",
+            None,
+            "category_proposal",
+            (None, "expense"),
+            "expense",
+            None,
+        ),
+        (
+            "CC bill",
+            "credit",
+            "bank_account",
+            None,
+            "tool_calls",
+            ("CC bill", "repayment"),
+            "repayment",
+            "CC bill",
+        ),
+        (
+            "CC bill",
+            "debit",
+            "credit_card",
+            None,
+            "tool_calls",
+            ("CC bill", "shopping"),
+            "shopping",
+            "CC bill",
+        ),
     ],
 )
 async def test_a_card_bill_reply_offers_the_card_payment_category(
-    session, message, direction, account_type, outcome, guess, offered
+    session, message, direction, account_type, old_note, outcome, guess, offered, note
 ):
-    for slug in {guess, "credit_card_payment"}:
+    guessed_note, guessed_slug = guess
+    for slug in {guessed_slug, "credit_card_payment"}:
         await ensure_category(session, slug)
     account = Account(bank="testbank", label="Account", type=account_type)
     session.add(account)
@@ -614,6 +668,7 @@ async def test_a_card_bill_reply_offers_the_card_payment_category(
         direction=direction,
         amount=10,
         account_id=account.id,
+        note=old_note,
     )
     session.add(txn)
     await session.flush()
@@ -624,8 +679,8 @@ async def test_a_card_bill_reply_offers_the_card_payment_category(
                     "name": "apply_transaction_changes",
                     "transaction_id": txn.id,
                     "changes": {
-                        "note": {"op": "set", "value": message},
-                        "category": {"op": "set", "value": guess},
+                        "note": {"op": "set", "value": guessed_note},
+                        "category": {"op": "set", "value": guessed_slug},
                     },
                 }
             ]
@@ -633,7 +688,9 @@ async def test_a_card_bill_reply_offers_the_card_payment_category(
         "category_proposal": {
             "transaction_id": txn.id,
             "explanation": "Which one?",
-            "candidates": [{"slug": guess, "reason": "Guess.", "confidence": 0.5}],
+            "candidates": [
+                {"slug": guessed_slug, "reason": "Guess.", "confidence": 0.5}
+            ],
         },
     }
     provider = FakeProvider([parse_response({"outcome": outcome, **answers[outcome]})])
@@ -644,7 +701,7 @@ async def test_a_card_bill_reply_offers_the_card_payment_category(
 
     assert isinstance(result.response, CategoryProposal)
     assert [c.slug for c in result.response.candidates] == [offered]
-    assert txn.note == message
+    assert txn.note == note
     assert txn.category is None
 
 

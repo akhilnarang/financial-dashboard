@@ -408,25 +408,22 @@ async def _account_type(session: AsyncSession, account_id: int | None) -> str | 
     return account.type if account is not None else None
 
 
-async def _with_card_bill_category(
-    session: AsyncSession,
-    response: AssistantResponse,
-    target: AssistantTransaction | None,
-    user_message: str,
-) -> AssistantResponse:
-    """Set the card payment category when the reply says only "CC bill".
+async def _card_bill_change(
+    session: AsyncSession, target: AssistantTransaction | None, user_message: str
+) -> ToolCalls | None:
+    """Build the change for a reply that says only "CC bill".
 
-    The model can give a different answer for the same reply.
+    The model can give a different answer for the same reply, so the server does
+    not use that answer.
 
     Args:
         session: The database session to read from.
-        response: The answer of the model.
         target: The trusted transaction target, or None.
         user_message: The text of the current turn.
 
     Returns:
-        A change of the note and the category for a bank debit, else the same
-        answer. Tool calls that do not change the target also stay the same.
+        The change of the note and the category for a bank debit, else None. A
+        note that already holds the reply stays the same.
     """
     if (
         target is None
@@ -434,34 +431,19 @@ async def _with_card_bill_category(
         or target.direction != "debit"
         or await _account_type(session, target.account_id) == CREDIT_CARD_ACCOUNT_TYPE
     ):
-        return response
-    if isinstance(response, ToolCalls):
-        changes = next(
-            (
-                call.changes
-                for call in response.calls
-                if isinstance(call, ApplyTransactionChanges)
-                and call.transaction_id == target.id
-            ),
-            None,
-        )
-        if changes is None:
-            return response
-    else:
-        text = user_message.strip()
-        changes = TransactionChanges(
-            note=AppendTextValue(op="append", value=text)
-            if target.note
-            else SetTextValue(op="set", value=text)
-        )
-    category = CategoryPatch(op="set", value=CREDIT_CARD_PAYMENT_SLUG)
+        return None
+    text = user_message.strip()
+    has_note = text.lower() in (target.note or "").lower()
     return ToolCalls(
         outcome="tool_calls",
         calls=[
             ApplyTransactionChanges(
                 name="apply_transaction_changes",
                 transaction_id=target.id,
-                changes=changes.model_copy(update={"category": category}),
+                changes=TransactionChanges(
+                    note=None if has_note else AppendTextValue(op="append", value=text),
+                    category=CategoryPatch(op="set", value=CREDIT_CARD_PAYMENT_SLUG),
+                ),
             )
         ],
     )
@@ -723,9 +705,7 @@ async def run_turn(
         if isinstance(response, RequestPacks):
             packs |= set(response.packs)
             continue
-        response = await _with_card_bill_category(
-            session, response, target, user_message
-        )
+        response = await _card_bill_change(session, target, user_message) or response
         writes_target = (
             isinstance(response, CategoryProposal)
             or isinstance(response, Clarification)
